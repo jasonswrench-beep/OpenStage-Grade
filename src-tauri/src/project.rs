@@ -4,6 +4,7 @@
 //! crash or a force-quit loses nothing that was entered. The database carries a format version (`PRAGMA user_version`) so later releases can
 //! migrate it.
 
+use crate::crypto::{self, Cipher, KeyBox};
 use crate::score::{self, CriterionInput, Milli, Rounding, RowInput, Total};
 use rusqlite::{params, Connection, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 3;
+pub const FORMAT_VERSION: i32 = 4;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -105,9 +106,13 @@ ALTER TABLE scores ADD COLUMN liberal_milli INTEGER;
 ALTER TABLE student_notes ADD COLUMN use_read TEXT;
 "#;
 
+/// Format 4: a course may be locked (encryption at rest). The tables do not change; locked values are marked in place, and the lock
+/// record sits in the meta table. The step exists so earlier releases, which cannot read locked values, refuse the file.
+const MIGRATE_4: &str = "";
+
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -122,10 +127,12 @@ fn migrate(conn: &Connection, from: i32) -> Result<()> {
 pub struct Project {
     pub dir: PathBuf,
     pub conn: Connection,
+    /// Present while a locked course is open.
+    pub cipher: Option<Cipher>,
 }
 
 fn configure(conn: &Connection) -> Result<()> {
-    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;").map_err(err)
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;").map_err(err)
 }
 
 impl Project {
@@ -142,10 +149,16 @@ impl Project {
         conn.pragma_update(None, "user_version", 1).map_err(err)?;
         migrate(&conn, 1)?;
         conn.execute("INSERT INTO meta(key, value) VALUES ('course_name', ?1), ('app', 'OpenStage Grade')", params![course_name]).map_err(err)?;
-        Ok(Project { dir: dir.to_path_buf(), conn })
+        Ok(Project { dir: dir.to_path_buf(), conn, cipher: None })
     }
 
+    /// Opens a course that is not locked. A locked one gives `crypto::NEEDS_PASSPHRASE`.
     pub fn open(dir: &Path) -> Result<Project> {
+        Self::open_with(dir, None)
+    }
+
+    /// Opens a course, unlocking it with `passphrase` if it is locked.
+    pub fn open_with(dir: &Path, passphrase: Option<&str>) -> Result<Project> {
         let db = dir.join(DB_NAME);
         if !db.is_file() {
             return Err(format!("No course was found in {}. Pick the course folder (the one that holds {DB_NAME}).", dir.display()));
@@ -157,8 +170,43 @@ impl Project {
             return Err(format!("This course was saved by a newer OpenStage Grade (format {version}). Update the app to open it."));
         }
         migrate(&conn, version)?;
+        let cipher = match key_box(&conn)? {
+            Some(kb) => match passphrase {
+                Some(pass) => Some(Cipher::unlock(&kb, pass)?.0),
+                None => return Err(crypto::NEEDS_PASSPHRASE.into()),
+            },
+            None => None,
+        };
         std::fs::create_dir_all(dir.join(ORIGINALS)).map_err(err)?;
-        Ok(Project { dir: dir.to_path_buf(), conn })
+        Ok(Project { dir: dir.to_path_buf(), conn, cipher })
+    }
+
+    /// True when the course folder holds a locked course (read without opening it).
+    pub fn is_locked_at(dir: &Path) -> Result<bool> {
+        let conn = Connection::open_with_flags(dir.join(DB_NAME), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        let has_meta: bool = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'meta'", [], |r| r.get::<_, i64>(0)).map_err(err)? > 0;
+        Ok(has_meta && key_box(&conn)?.is_some())
+    }
+
+    pub fn is_locked(&self) -> bool {
+        self.cipher.is_some()
+    }
+
+    /// A student-data value as stored: sealed when the course is locked.
+    fn put(&self, field: &str, s: &str) -> Result<String> {
+        match &self.cipher {
+            Some(c) => c.seal_text(field, s),
+            None => Ok(s.to_string()),
+        }
+    }
+
+    /// A stored student-data value as text.
+    fn get(&self, field: &str, s: String) -> Result<String> {
+        match &self.cipher {
+            Some(c) => c.open_text(field, &s),
+            None if s.starts_with(crypto::TEXT_PREFIX) => Err(crypto::NEEDS_PASSPHRASE.into()),
+            None => Ok(s),
+        }
     }
 
     pub fn course_name(&self) -> Result<String> {
@@ -167,6 +215,214 @@ impl Project {
 
     pub fn set_course_name(&self, name: &str) -> Result<()> {
         self.conn.execute("UPDATE meta SET value = ?1 WHERE key = 'course_name'", params![name]).map_err(err)?;
+        Ok(())
+    }
+}
+
+fn key_box(conn: &Connection) -> Result<Option<KeyBox>> {
+    let v: Option<String> = conn.query_row("SELECT value FROM meta WHERE key = 'encryption'", [], |r| r.get(0)).optional().map_err(err)?;
+    match v {
+        Some(v) => Ok(Some(serde_json::from_str(&v).map_err(|_| "The course's lock record is damaged.".to_string())?)),
+        None => Ok(None),
+    }
+}
+
+/// A file name in `folder` that is not taken: `name`, or "stem (2).ext" and so on.
+fn free_name(folder: &Path, name: &str) -> PathBuf {
+    let mut target = folder.join(name);
+    let mut n = 2;
+    while target.exists() {
+        let stem = Path::new(name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let ext = Path::new(name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+        target = folder.join(format!("{stem} ({n}){ext}"));
+        n += 1;
+    }
+    target
+}
+
+/// A random name for a sealed file, which says nothing about the student or the original file.
+fn sealed_name() -> String {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    let a = h.finish();
+    let mut h2 = RandomState::new().build_hasher();
+    h2.write_u64(a);
+    format!("{:016x}{:016x}.osgenc", a, h2.finish())
+}
+
+/// Overwrites a file's bytes with zeros before removing it. On solid-state drives the old blocks may survive; the lock is the protection.
+fn wipe(path: &Path) {
+    if let Ok(meta) = std::fs::metadata(path) {
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) {
+            use std::io::Write;
+            let zeros = vec![0u8; 64 * 1024];
+            let mut left = meta.len();
+            while left > 0 {
+                let n = left.min(zeros.len() as u64) as usize;
+                if f.write_all(&zeros[..n]).is_err() {
+                    break;
+                }
+                left -= n as u64;
+            }
+            let _ = f.sync_all();
+        }
+    }
+    let _ = std::fs::remove_file(path);
+}
+
+const STUDENT_FIELDS: [&str; 9] = [
+    "students.name",
+    "students.sort_name",
+    "students.first_name",
+    "students.last_name",
+    "students.sis_id",
+    "students.email",
+    "students.username",
+    "students.lms_id",
+    "students.section",
+];
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Locking (encryption at rest)
+
+impl Project {
+    /// Locks the course with a passphrase: every piece of student data in the project file and every student file is sealed, the plain
+    /// copies are overwritten and removed, and the project file is rebuilt so no plain text is left in it.
+    pub fn lock(&mut self, passphrase: &str) -> Result<()> {
+        if self.cipher.is_some() {
+            return Err("This course is already locked.".into());
+        }
+        let (c, kb) = Cipher::create(passphrase)?;
+        self.rewrite(Some(c), Some(&kb))
+    }
+
+    /// Removes the lock: the student data and files are stored plainly again. The passphrase must be given.
+    pub fn unlock_permanently(&mut self, passphrase: &str) -> Result<()> {
+        let kb = key_box(&self.conn)?.ok_or("This course is not locked.")?;
+        Cipher::unlock(&kb, passphrase)?;
+        self.rewrite(None, None)
+    }
+
+    /// Changes the passphrase. The data stays sealed with the same course key; only the key's own seal changes.
+    pub fn change_passphrase(&self, old: &str, new: &str) -> Result<()> {
+        let kb = key_box(&self.conn)?.ok_or("This course is not locked.")?;
+        let kb2 = Cipher::rekey(&kb, old, new)?;
+        self.conn
+            .execute("UPDATE meta SET value = ?1 WHERE key = 'encryption'", params![serde_json::to_string(&kb2).map_err(err)?])
+            .map_err(err)?;
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
+        Ok(())
+    }
+
+    /// Reads every piece of student data with the current key and writes it back with `to` (None stores it plainly).
+    fn rewrite(&mut self, to: Option<Cipher>, kb: Option<&KeyBox>) -> Result<()> {
+        // Everything, read under the current key.
+        let students = self.student_list()?;
+        let files = self.work_query("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files", [])?;
+        let mut contents = Vec::with_capacity(files.len());
+        for w in &files {
+            contents.push(self.work_bytes(w)?);
+        }
+        let texts = |sql: &str| -> Result<Vec<(i64, String, String)>> {
+            let mut st = self.conn.prepare(sql).map_err(err)?;
+            let v = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(err)?.collect::<std::result::Result<_, _>>().map_err(err)?;
+            Ok(v)
+        };
+        let mut scores = Vec::new();
+        for (id, c, a) in texts("SELECT rowid, comment, auto_text FROM scores")? {
+            scores.push((id, self.get("scores.comment", c)?, self.get("scores.auto_text", a)?));
+        }
+        let mut notes = Vec::new();
+        for (id, a, _) in texts("SELECT rowid, additional, '' FROM student_notes")? {
+            notes.push((id, self.get("student_notes.additional", a)?));
+        }
+
+        // New copies of the files first, so a failure part-way leaves the course as it was.
+        let old_cipher = std::mem::replace(&mut self.cipher, to);
+        let mut new_paths = Vec::with_capacity(files.len());
+        let written: Result<()> = (|| {
+            for (w, bytes) in files.iter().zip(&contents) {
+                let folder = Path::new(&w.path).parent().map(Path::to_path_buf).unwrap_or_else(|| self.dir.join(ORIGINALS));
+                let target = match &self.cipher {
+                    Some(c) => {
+                        let t = free_name(&folder, &sealed_name());
+                        std::fs::write(&t, c.seal_file(bytes)?).map_err(err)?;
+                        t
+                    }
+                    None => {
+                        let t = free_name(&folder, &w.original_name);
+                        std::fs::write(&t, bytes).map_err(err)?;
+                        t
+                    }
+                };
+                new_paths.push(target);
+            }
+            Ok(())
+        })();
+        let db: Result<()> = written.and_then(|_| {
+            self.conn.execute_batch("BEGIN").map_err(err)?;
+            let r: Result<()> = (|| {
+                for s in &students {
+                    let vals = [&s.name, &s.sort_name, &s.first_name, &s.last_name, &s.sis_id, &s.email, &s.username, &s.lms_id, &s.section];
+                    let mut v: Vec<String> = Vec::with_capacity(9);
+                    for (f, x) in STUDENT_FIELDS.iter().zip(vals) {
+                        v.push(self.put(f, x)?);
+                    }
+                    self.conn
+                        .execute(
+                            "UPDATE students SET name=?1, sort_name=?2, first_name=?3, last_name=?4, sis_id=?5, email=?6, username=?7, lms_id=?8, section=?9 WHERE id=?10",
+                            params![v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], s.id],
+                        )
+                        .map_err(err)?;
+                }
+                for (w, t) in files.iter().zip(&new_paths) {
+                    let rel = t.strip_prefix(&self.dir).map_err(err)?.to_string_lossy().replace('\\', "/");
+                    self.conn
+                        .execute(
+                            "UPDATE work_files SET rel_path = ?1, original_name = ?2 WHERE id = ?3",
+                            params![self.put("work_files.rel_path", &rel)?, self.put("work_files.original_name", &w.original_name)?, w.id],
+                        )
+                        .map_err(err)?;
+                }
+                for (id, c, a) in &scores {
+                    self.conn
+                        .execute("UPDATE scores SET comment = ?1, auto_text = ?2 WHERE rowid = ?3", params![self.put("scores.comment", c)?, self.put("scores.auto_text", a)?, id])
+                        .map_err(err)?;
+                }
+                for (id, a) in &notes {
+                    self.conn.execute("UPDATE student_notes SET additional = ?1 WHERE rowid = ?2", params![self.put("student_notes.additional", a)?, id]).map_err(err)?;
+                }
+                match kb {
+                    Some(kb) => self
+                        .conn
+                        .execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('encryption', ?1)", params![serde_json::to_string(kb).map_err(err)?])
+                        .map_err(err)?,
+                    None => self.conn.execute("DELETE FROM meta WHERE key = 'encryption'", []).map_err(err)?,
+                };
+                Ok(())
+            })();
+            match r {
+                Ok(()) => self.conn.execute_batch("COMMIT").map_err(err),
+                Err(e) => {
+                    let _ = self.conn.execute_batch("ROLLBACK");
+                    Err(e)
+                }
+            }
+        });
+        if let Err(e) = db {
+            self.cipher = old_cipher;
+            for t in &new_paths {
+                let _ = std::fs::remove_file(t);
+            }
+            return Err(e);
+        }
+        for w in &files {
+            wipe(Path::new(&w.path));
+        }
+        // Rebuild the project file so no earlier (plain or sealed) copy of a value is left in free pages or the log.
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
         Ok(())
     }
 }
@@ -518,28 +774,29 @@ impl Project {
     pub fn student_list(&self) -> Result<Vec<Student>> {
         let mut st = self
             .conn
-            .prepare(
-                "SELECT id, name, sort_name, first_name, last_name, sis_id, email, username, lms_id, section FROM students
-                 ORDER BY CASE WHEN sort_name <> '' THEN sort_name ELSE name END COLLATE NOCASE, id",
-            )
+            .prepare("SELECT id, name, sort_name, first_name, last_name, sis_id, email, username, lms_id, section FROM students")
             .map_err(err)?;
-        let rows = st
+        let raw: Vec<(i64, [String; 9])> = st
             .query_map([], |r| {
-                Ok(Student {
-                    id: Some(r.get(0)?),
-                    name: r.get(1)?,
-                    sort_name: r.get(2)?,
-                    first_name: r.get(3)?,
-                    last_name: r.get(4)?,
-                    sis_id: r.get(5)?,
-                    email: r.get(6)?,
-                    username: r.get(7)?,
-                    lms_id: r.get(8)?,
-                    section: r.get(9)?,
-                })
+                Ok((r.get(0)?, [r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?]))
             })
+            .map_err(err)?
+            .collect::<std::result::Result<_, _>>()
             .map_err(err)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(err)
+        let mut out = Vec::with_capacity(raw.len());
+        for (id, cells) in raw {
+            let mut v = Vec::with_capacity(9);
+            for (f, c) in STUDENT_FIELDS.iter().zip(cells) {
+                v.push(self.get(f, c)?);
+            }
+            let mut it = v.into_iter();
+            let mut n = || it.next().unwrap_or_default();
+            out.push(Student { id: Some(id), name: n(), sort_name: n(), first_name: n(), last_name: n(), sis_id: n(), email: n(), username: n(), lms_id: n(), section: n() });
+        }
+        // Sorted here, not by the database, because locked names are not readable to it.
+        let key = |s: &Student| (if s.sort_name.is_empty() { &s.name } else { &s.sort_name }).to_lowercase();
+        out.sort_by(|a, b| key(a).cmp(&key(b)).then(a.id.cmp(&b.id)));
+        Ok(out)
     }
 
     /// Adds or updates a student. A student whose SIS ID, LMS ID or email matches an existing one updates that row instead of duplicating it.
@@ -556,22 +813,23 @@ impl Project {
         }
         let id = match s.id {
             Some(id) => Some(id),
-            None => self
-                .conn
-                .query_row(
-                    "SELECT id FROM students WHERE (?1 <> '' AND sis_id = ?1) OR (?2 <> '' AND lms_id = ?2) OR (?3 <> '' AND lower(email) = lower(?3)) LIMIT 1",
-                    params![s.sis_id, s.lms_id, s.email],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(err)?,
+            None => self.student_list()?.into_iter().find(|x| {
+                (!s.sis_id.is_empty() && x.sis_id == s.sis_id)
+                    || (!s.lms_id.is_empty() && x.lms_id == s.lms_id)
+                    || (!s.email.is_empty() && x.email.to_lowercase() == s.email.to_lowercase())
+            }).and_then(|x| x.id),
         };
+        let vals = [&s.name, &s.sort_name, &s.first_name, &s.last_name, &s.sis_id, &s.email, &s.username, &s.lms_id, &s.section];
+        let mut v: Vec<String> = Vec::with_capacity(9);
+        for (f, x) in STUDENT_FIELDS.iter().zip(vals) {
+            v.push(self.put(f, x)?);
+        }
         match id {
             Some(id) => {
                 self.conn
                     .execute(
                         "UPDATE students SET name=?1, sort_name=?2, first_name=?3, last_name=?4, sis_id=?5, email=?6, username=?7, lms_id=?8, section=?9 WHERE id=?10",
-                        params![s.name, s.sort_name, s.first_name, s.last_name, s.sis_id, s.email, s.username, s.lms_id, s.section, id],
+                        params![v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], id],
                     )
                     .map_err(err)?;
                 Ok(id)
@@ -580,7 +838,7 @@ impl Project {
                 self.conn
                     .execute(
                         "INSERT INTO students(name, sort_name, first_name, last_name, sis_id, email, username, lms_id, section) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
-                        params![s.name, s.sort_name, s.first_name, s.last_name, s.sis_id, s.email, s.username, s.lms_id, s.section],
+                        params![v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8]],
                     )
                     .map_err(err)?;
                 Ok(self.conn.last_insert_rowid())
@@ -612,63 +870,72 @@ pub struct WorkFile {
 }
 
 impl Project {
-    /// Copies a file into originals/<assignment>/<student>/ and records it. The source file is only read.
+    /// Copies a file into originals/<assignment>/<student>/ and records it. The source file is only read. In a locked course the copy is
+    /// sealed and given a random name, since file names often hold the student's name.
     pub fn work_add(&self, assignment_id: i64, student_id: i64, source: &Path) -> Result<WorkFile> {
         let name = source.file_name().ok_or("That is not a file.")?.to_string_lossy().into_owned();
         let folder = self.dir.join(ORIGINALS).join(assignment_id.to_string()).join(student_id.to_string());
         std::fs::create_dir_all(&folder).map_err(err)?;
-        let mut target = folder.join(&name);
-        let mut n = 2;
-        while target.exists() {
-            let stem = Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let ext = Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
-            target = folder.join(format!("{stem} ({n}){ext}"));
-            n += 1;
-        }
-        std::fs::copy(source, &target).map_err(err)?;
+        let target = match &self.cipher {
+            Some(c) => {
+                let t = free_name(&folder, &sealed_name());
+                std::fs::write(&t, c.seal_file(&std::fs::read(source).map_err(err)?)?).map_err(err)?;
+                t
+            }
+            None => {
+                let t = free_name(&folder, &name);
+                std::fs::copy(source, &t).map_err(err)?;
+                t
+            }
+        };
         let rel = target.strip_prefix(&self.dir).map_err(err)?.to_string_lossy().replace('\\', "/");
         self.conn
             .execute(
                 "INSERT INTO work_files(assignment_id, student_id, rel_path, original_name) VALUES (?1, ?2, ?3, ?4)",
-                params![assignment_id, student_id, rel, name],
+                params![assignment_id, student_id, self.put("work_files.rel_path", &rel)?, self.put("work_files.original_name", &name)?],
             )
             .map_err(err)?;
         Ok(WorkFile { id: self.conn.last_insert_rowid(), assignment_id, student_id, original_name: name, path: target.to_string_lossy().into_owned() })
     }
 
-    pub fn work_list(&self, assignment_id: i64) -> Result<Vec<WorkFile>> {
-        let mut st = self
-            .conn
-            .prepare("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files WHERE assignment_id = ?1 ORDER BY student_id, id")
+    fn work_query(&self, sql: &str, p: impl rusqlite::Params) -> Result<Vec<WorkFile>> {
+        let mut st = self.conn.prepare(sql).map_err(err)?;
+        let raw: Vec<(i64, i64, i64, String, String)> = st
+            .query_map(p, |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .map_err(err)?
+            .collect::<std::result::Result<_, _>>()
             .map_err(err)?;
-        let rows = st
-            .query_map(params![assignment_id], |r| {
-                let rel: String = r.get(4)?;
+        raw.into_iter()
+            .map(|(id, assignment_id, student_id, name, rel)| {
                 Ok(WorkFile {
-                    id: r.get(0)?,
-                    assignment_id: r.get(1)?,
-                    student_id: r.get(2)?,
-                    original_name: r.get(3)?,
-                    path: self.dir.join(rel).to_string_lossy().into_owned(),
+                    id,
+                    assignment_id,
+                    student_id,
+                    original_name: self.get("work_files.original_name", name)?,
+                    path: self.dir.join(self.get("work_files.rel_path", rel)?).to_string_lossy().into_owned(),
                 })
             })
-            .map_err(err)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(err)
+            .collect()
+    }
+
+    pub fn work_list(&self, assignment_id: i64) -> Result<Vec<WorkFile>> {
+        self.work_query("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files WHERE assignment_id = ?1 ORDER BY student_id, id", params![assignment_id])
     }
 
     pub fn work_get(&self, id: i64) -> Result<WorkFile> {
-        self.conn
-            .query_row("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files WHERE id = ?1", params![id], |r| {
-                let rel: String = r.get(4)?;
-                Ok(WorkFile {
-                    id: r.get(0)?,
-                    assignment_id: r.get(1)?,
-                    student_id: r.get(2)?,
-                    original_name: r.get(3)?,
-                    path: self.dir.join(rel).to_string_lossy().into_owned(),
-                })
-            })
-            .map_err(err)
+        self.work_query("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files WHERE id = ?1", params![id])?
+            .pop()
+            .ok_or_else(|| "That file is no longer in the course.".to_string())
+    }
+
+    /// The contents of a student's file, unsealed if the course is locked.
+    pub fn work_bytes(&self, w: &WorkFile) -> Result<Vec<u8>> {
+        let bytes = std::fs::read(&w.path).map_err(|e| format!("The copy of {} could not be read: {e}", w.original_name))?;
+        match &self.cipher {
+            Some(c) => c.open_file(&bytes),
+            None if bytes.starts_with(crypto::FILE_MAGIC) => Err(crypto::NEEDS_PASSPHRASE.into()),
+            None => Ok(bytes),
+        }
     }
 
     pub fn work_remove(&self, id: i64) -> Result<()> {
@@ -679,9 +946,11 @@ impl Project {
     }
 
     fn work_paths_for_student(&self, student_id: i64) -> Result<Vec<PathBuf>> {
-        let mut st = self.conn.prepare("SELECT rel_path FROM work_files WHERE student_id = ?1").map_err(err)?;
-        let rows = st.query_map(params![student_id], |r| r.get::<_, String>(0)).map_err(err)?;
-        Ok(rows.filter_map(|r| r.ok()).map(|rel| self.dir.join(rel)).collect())
+        Ok(self
+            .work_query("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files WHERE student_id = ?1", params![student_id])?
+            .into_iter()
+            .map(|w| PathBuf::from(w.path))
+            .collect())
     }
 }
 
@@ -780,7 +1049,7 @@ impl Project {
             .conn
             .prepare("SELECT criterion_id, subrow_id, level_id, score_milli, comment, liberal_level_id, liberal_milli FROM scores WHERE assignment_id = ?1 AND student_id = ?2")
             .map_err(err)?;
-        let rows = st
+        let rows: Vec<ScoreRow> = st
             .query_map(params![assignment_id, student_id], |r| {
                 Ok(ScoreRow {
                     criterion_id: r.get(0)?,
@@ -792,8 +1061,10 @@ impl Project {
                     liberal_score: r.get(6)?,
                 })
             })
+            .map_err(err)?
+            .collect::<std::result::Result<_, _>>()
             .map_err(err)?;
-        rows.collect::<std::result::Result<_, _>>().map_err(err)
+        rows.into_iter().map(|r| Ok(ScoreRow { comment: self.get("scores.comment", r.comment.clone())?, ..r })).collect()
     }
 
     /// The total for one student, from the rubric the assignment uses.
@@ -843,7 +1114,7 @@ impl Project {
     }
 
     fn note(&self, assignment_id: i64, student_id: i64) -> Result<Note> {
-        Ok(self
+        let n: Note = self
             .conn
             .query_row(
                 "SELECT additional, final_override, use_read FROM student_notes WHERE assignment_id = ?1 AND student_id = ?2",
@@ -852,7 +1123,8 @@ impl Project {
             )
             .optional()
             .map_err(err)?
-            .unwrap_or_default())
+            .unwrap_or_default();
+        Ok(Note { additional: self.get("student_notes.additional", n.additional)?, ..n })
     }
 
     pub fn grade_get(&self, assignment_id: i64, student_id: i64) -> Result<GradeSheet> {
@@ -977,6 +1249,8 @@ impl Project {
             .optional()
             .map_err(err)?;
         let (mut comment, mut auto) = existing.unwrap_or_default();
+        comment = self.get("scores.comment", comment)?;
+        auto = self.get("scores.auto_text", auto)?;
         if let Some(l) = level_id {
             let fill: Option<(i64, String)> = self
                 .conn
@@ -1006,7 +1280,7 @@ impl Project {
                  ON CONFLICT(assignment_id, student_id, criterion_id, subrow_id) DO UPDATE SET
                    level_id = excluded.level_id, score_milli = excluded.score_milli, comment = excluded.comment, auto_text = excluded.auto_text,
                    updated = excluded.updated",
-                params![assignment_id, student_id, criterion_id, subrow_id, level_id, score, comment, auto],
+                params![assignment_id, student_id, criterion_id, subrow_id, level_id, score, self.put("scores.comment", &comment)?, self.put("scores.auto_text", &auto)?],
             )
             .map_err(err)?;
         self.grade_get(assignment_id, student_id)
@@ -1017,7 +1291,7 @@ impl Project {
             .execute(
                 "INSERT INTO scores(assignment_id, student_id, criterion_id, subrow_id, comment, updated) VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))
                  ON CONFLICT(assignment_id, student_id, criterion_id, subrow_id) DO UPDATE SET comment = excluded.comment, updated = excluded.updated",
-                params![assignment_id, student_id, criterion_id, subrow_id, text],
+                params![assignment_id, student_id, criterion_id, subrow_id, self.put("scores.comment", text)?],
             )
             .map_err(err)?;
         Ok(())
@@ -1028,7 +1302,7 @@ impl Project {
             .execute(
                 "INSERT INTO student_notes(assignment_id, student_id, additional, updated) VALUES (?1, ?2, ?3, datetime('now'))
                  ON CONFLICT(assignment_id, student_id) DO UPDATE SET additional = excluded.additional, updated = excluded.updated",
-                params![assignment_id, student_id, text],
+                params![assignment_id, student_id, self.put("student_notes.additional", text)?],
             )
             .map_err(err)?;
         Ok(())
@@ -1511,6 +1785,84 @@ mod tests {
             p.feedback_paragraph(a.id, s).unwrap(),
             "What worked: Introduction (Thesis).\nWhat was lacking: Introduction (Attention): Weak work; Delivery: Fair work."
         );
+    }
+
+    /// Fails if any file under `dir`, or any file name, holds one of `needles`.
+    fn assert_absent(dir: &Path, needles: &[&str]) {
+        let mut stack = vec![dir.to_path_buf()];
+        while let Some(x) = stack.pop() {
+            for e in std::fs::read_dir(&x).unwrap().flatten() {
+                let path = e.path();
+                for n in needles {
+                    assert!(!path.to_string_lossy().contains(n), "{} is named after student data", path.display());
+                }
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    let hay = String::from_utf8_lossy(&bytes);
+                    for n in needles {
+                        assert!(!hay.contains(n), "{} still holds \"{n}\"", path.display());
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn locked_course_keeps_no_plain_student_data() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("course");
+        let mut p = Project::create(&dir, "C").unwrap();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        let a = p.assignment_create("A", r.id).unwrap();
+        let s = p.student_save(&Student { first_name: "Zebulon".into(), last_name: "Quizzically".into(), sis_id: "778899".into(), email: "zq@example.edu".into(), ..Default::default() }).unwrap();
+        let src = d.path().join("quizzically-paper.txt");
+        std::fs::write(&src, "Thesis: owls are underrated.").unwrap();
+        p.work_add(a.id, s, &src).unwrap();
+        let cid = r.criteria[1].id.unwrap();
+        p.grade_set_comment(a.id, s, cid, 0, "Nice work, Zebulon.").unwrap();
+        p.grade_set_additional(a.id, s, "See me, Quizzically.").unwrap();
+
+        assert!(p.lock("short").is_err());
+        p.lock("owls are underrated, truly").unwrap();
+        assert!(p.lock("owls are underrated, truly").is_err());
+        // Still usable while open, and new data goes in sealed.
+        let s2 = p.student_save(&Student { name: "Yolanda Xenakis".into(), sis_id: "112233".into(), ..Default::default() }).unwrap();
+        assert_eq!(p.student_save(&Student { name: "Y. Xenakis".into(), sis_id: "112233".into(), ..Default::default() }).unwrap(), s2);
+        let src2 = d.path().join("xenakis.txt");
+        std::fs::write(&src2, "Owls again.").unwrap();
+        let w2 = p.work_add(a.id, s2, &src2).unwrap();
+        assert!(!w2.path.contains("xenakis"));
+        assert_eq!(p.work_bytes(&w2).unwrap(), b"Owls again.");
+        assert_eq!(p.student_list().unwrap()[0].name, "Zebulon Quizzically");
+        drop(p);
+        assert!(Project::is_locked_at(&dir).unwrap());
+        let needles = ["Zebulon", "Quizzically", "778899", "zq@example", "owls are", "Xenakis", "112233", "Owls again", "See me"];
+        assert_absent(&dir, &needles);
+
+        assert_eq!(Project::open(&dir).err().unwrap(), crypto::NEEDS_PASSPHRASE);
+        assert_eq!(Project::open_with(&dir, Some("not the passphrase")).err().unwrap(), crypto::WRONG_PASSPHRASE);
+        let p = Project::open_with(&dir, Some("owls are underrated, truly")).unwrap();
+        let g = p.grade_get(a.id, s).unwrap();
+        assert_eq!(g.rows[0].comment, "Nice work, Zebulon.");
+        assert_eq!(g.additional, "See me, Quizzically.");
+        let w = p.work_list(a.id).unwrap();
+        assert_eq!(w[0].original_name, "quizzically-paper.txt");
+        assert_eq!(p.work_bytes(&w[0]).unwrap(), b"Thesis: owls are underrated.");
+
+        p.change_passphrase("owls are underrated, truly", "a different long passphrase").unwrap();
+        drop(p);
+        assert!(Project::open_with(&dir, Some("owls are underrated, truly")).is_err());
+        let mut p = Project::open_with(&dir, Some("a different long passphrase")).unwrap();
+        p.unlock_permanently("a different long passphrase").unwrap();
+        drop(p);
+        let p = Project::open(&dir).unwrap();
+        assert!(!p.is_locked());
+        let w = p.work_list(a.id).unwrap();
+        assert!(w[0].path.ends_with("quizzically-paper.txt"));
+        assert_eq!(std::fs::read(&w[0].path).unwrap(), b"Thesis: owls are underrated.");
+        assert_eq!(p.grade_get(a.id, s).unwrap().additional, "See me, Quizzically.");
     }
 
     #[test]

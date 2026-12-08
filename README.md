@@ -42,6 +42,9 @@ From Phase 2, already in:
   assignment, or per student, or a final score typed by hand.
 - Feedback paragraph: "what worked" and "what was lacking", built from the chosen levels and added to Additional comments for editing.
 - Grading workbook import: a rubric from one sheet (one row per level, columns mapped on import) and canned comments from another.
+- Course lock (encryption at rest): a passphrase seals each piece of student data in the project file and each student file with
+  AES-256-GCM, under a course key that Argon2id derives the passphrase key for. A forgotten passphrase cannot be recovered. Exports are
+  not encrypted.
 
 ## Building
 

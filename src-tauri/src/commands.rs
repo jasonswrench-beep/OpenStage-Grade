@@ -68,6 +68,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         apa_palette,
         blind_codes,
         course_purge,
+        course_lock,
+        course_change_passphrase,
+        course_remove_lock,
     ]
 }
 
@@ -83,10 +86,12 @@ pub struct CourseInfo {
     name: String,
     dir: String,
     sync_warning: Option<SyncWarning>,
+    /// The course is locked with a passphrase (encryption at rest).
+    locked: bool,
 }
 
 fn info(p: &Project) -> Result<CourseInfo> {
-    Ok(CourseInfo { name: p.course_name()?, dir: p.dir.to_string_lossy().into_owned(), sync_warning: privacy::sync_warning(&p.dir) })
+    Ok(CourseInfo { name: p.course_name()?, dir: p.dir.to_string_lossy().into_owned(), sync_warning: privacy::sync_warning(&p.dir), locked: p.is_locked() })
 }
 
 /// Lets the window show the course's own student files (PDFs, images) and nothing else.
@@ -104,14 +109,18 @@ fn course_create(app: AppHandle, state: State<AppState>, dir: String, name: Stri
 }
 
 #[tauri::command]
-fn course_open(app: AppHandle, state: State<AppState>, dir: String) -> Result<CourseInfo> {
+/// Opens a course. A locked course without `passphrase` fails with `crypto::NEEDS_PASSPHRASE`, which the window answers by asking for it.
+fn course_open(app: AppHandle, state: State<AppState>, dir: String, passphrase: Option<String>) -> Result<CourseInfo> {
     let mut path = PathBuf::from(&dir);
     // Picking the database file itself is fine too.
     if path.is_file() {
         path = path.parent().map(Path::to_path_buf).unwrap_or(path);
     }
-    let p = Project::open(&path)?;
-    allow_originals(&app, &p.dir);
+    let p = Project::open_with(&path, passphrase.as_deref())?;
+    // A locked course's files are sealed; the window gets them in memory, so the folder is not opened to it.
+    if !p.is_locked() {
+        allow_originals(&app, &p.dir);
+    }
     let i = info(&p)?;
     *state.course.lock().map_err(project::err)? = Some(p);
     Ok(i)
@@ -281,8 +290,15 @@ fn work_remove(state: State<AppState>, id: i64) -> Result<()> {
 
 #[tauri::command]
 fn work_view(state: State<AppState>, id: i64) -> Result<View> {
-    let path = with(&state, |p| p.work_get(id))?.path;
-    work::view(Path::new(&path))
+    with(&state, |p| work_view_of(p, id))
+}
+
+/// The view of one work file, read through the course's lock if it has one.
+fn work_view_of(p: &Project, id: i64) -> Result<View> {
+    let w = p.work_get(id)?;
+    let ext = work::kind_of(Path::new(&w.original_name));
+    let bytes = p.work_bytes(&w)?;
+    work::view_bytes(&ext, &bytes, if p.is_locked() { None } else { Some(Path::new(&w.path)) })
 }
 
 #[tauri::command]
@@ -721,8 +737,7 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
 /// The APA 7 review of one work file (.docx, .txt, .md). Findings are advice for the instructor; nothing is changed.
 #[tauri::command]
 fn apa_review(state: State<AppState>, work_id: i64) -> Result<Vec<apa7::Finding>> {
-    let path = with(&state, |p| p.work_get(work_id))?.path;
-    match work::view(Path::new(&path))? {
+    match with(&state, |p| work_view_of(p, work_id))? {
         View::Text { paragraphs, .. } => Ok(apa7::review(&work::to_apa(&paragraphs))),
         _ => Err("APA review reads .docx, .txt and .md files.".into()),
     }
@@ -747,6 +762,28 @@ fn blind_codes(state: State<AppState>, assignment_id: i64) -> Result<Vec<BlindCo
 }
 
 /// Removes all student data from the open course. The course name must be typed exactly, as a check.
+#[tauri::command]
+fn course_lock(state: State<AppState>, passphrase: String) -> Result<CourseInfo> {
+    with(&state, |p| {
+        p.lock(&passphrase)?;
+        info(p)
+    })
+}
+
+#[tauri::command]
+fn course_change_passphrase(state: State<AppState>, old: String, new: String) -> Result<()> {
+    with(&state, |p| p.change_passphrase(&old, &new))
+}
+
+#[tauri::command]
+fn course_remove_lock(app: AppHandle, state: State<AppState>, passphrase: String) -> Result<CourseInfo> {
+    with(&state, |p| {
+        p.unlock_permanently(&passphrase)?;
+        allow_originals(&app, &p.dir);
+        info(p)
+    })
+}
+
 #[tauri::command]
 fn course_purge(state: State<AppState>, confirm_name: String) -> Result<usize> {
     with(&state, |p| {

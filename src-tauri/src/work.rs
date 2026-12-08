@@ -35,6 +35,8 @@ pub enum View {
     Text { paragraphs: Vec<Para>, formatted: bool },
     /// A file the window shows directly (PDF, image).
     File { path: String, mime: String },
+    /// A file the window shows from memory (a locked course's PDF or image), as base64.
+    Data { data: String, mime: String },
     Unsupported { message: String },
 }
 
@@ -43,13 +45,25 @@ pub fn kind_of(path: &Path) -> String {
 }
 
 pub fn view(path: &Path) -> Result<View> {
-    let ext = kind_of(path);
+    view_bytes(&kind_of(path), &std::fs::read(path).map_err(err)?, Some(path))
+}
+
+/// The view of a file's contents. `ext` is the original file's extension. With `on_disk`, PDFs and images are shown from that plain
+/// file; without it (a locked course) they are passed to the window in memory and never written out unsealed.
+pub fn view_bytes(ext: &str, bytes: &[u8], on_disk: Option<&Path>) -> Result<View> {
+    use base64::Engine;
+    let ext = ext.to_lowercase();
+    let file = |mime: String| match on_disk {
+        Some(p) => View::File { path: p.to_string_lossy().into_owned(), mime },
+        None => View::Data { data: base64::engine::general_purpose::STANDARD.encode(bytes), mime },
+    };
     match ext.as_str() {
-        "docx" => Ok(View::Text { paragraphs: read_docx(path)?, formatted: true }),
-        "txt" | "text" => Ok(View::Text { paragraphs: read_text(&std::fs::read(path).map_err(err)?, false), formatted: false }),
-        "md" | "markdown" => Ok(View::Text { paragraphs: read_text(&std::fs::read(path).map_err(err)?, true), formatted: false }),
-        "pdf" => Ok(View::File { path: path.to_string_lossy().into_owned(), mime: "application/pdf".into() }),
-        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => Ok(View::File { path: path.to_string_lossy().into_owned(), mime: format!("image/{ext}") }),
+        "docx" => Ok(View::Text { paragraphs: read_docx_bytes(bytes)?, formatted: true }),
+        "txt" | "text" => Ok(View::Text { paragraphs: read_text(bytes, false), formatted: false }),
+        "md" | "markdown" => Ok(View::Text { paragraphs: read_text(bytes, true), formatted: false }),
+        "pdf" => Ok(file("application/pdf".into())),
+        "png" | "gif" | "webp" | "bmp" => Ok(file(format!("image/{ext}"))),
+        "jpg" | "jpeg" => Ok(file("image/jpeg".into())),
         _ => Ok(View::Unsupported { message: format!("Files of type .{ext} cannot be shown yet. The file is kept in the course folder.") }),
     }
 }
@@ -138,9 +152,8 @@ struct Style {
     props: Props,
 }
 
-fn zip_part(path: &Path, name: &str) -> Result<Option<String>> {
-    let f = std::fs::File::open(path).map_err(err)?;
-    let mut z = zip::ZipArchive::new(f).map_err(|_| "This .docx file could not be opened. It may be damaged or not a Word file.".to_string())?;
+fn zip_part(bytes: &[u8], name: &str) -> Result<Option<String>> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|_| "This .docx file could not be opened. It may be damaged or not a Word file.".to_string())?;
     let r = match z.by_name(name) {
         Ok(mut part) => {
             let mut s = String::new();
@@ -264,8 +277,12 @@ fn heading_from_name(name: &str) -> Option<u8> {
 }
 
 pub fn read_docx(path: &Path) -> Result<Vec<Para>> {
-    let doc = zip_part(path, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
-    let (defaults, styles, default_para) = zip_part(path, "word/styles.xml")?.map(|s| read_styles(&s)).unwrap_or_default();
+    read_docx_bytes(&std::fs::read(path).map_err(err)?)
+}
+
+pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
+    let doc = zip_part(bytes, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
+    let (defaults, styles, default_para) = zip_part(bytes, "word/styles.xml")?.map(|s| read_styles(&s)).unwrap_or_default();
     let mut out = Vec::new();
     let mut r = Reader::from_str(&doc);
     // State for the paragraph being read.

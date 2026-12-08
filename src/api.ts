@@ -5,7 +5,9 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type Milli = number;
 
-export interface CourseInfo { name: string; dir: string; syncWarning: SyncWarning | null }
+export interface CourseInfo { name: string; dir: string; syncWarning: SyncWarning | null; locked: boolean }
+/** The error a locked course gives when opened without its passphrase (crypto.rs NEEDS_PASSPHRASE). */
+export const NEEDS_PASSPHRASE = "This course is locked. Enter its passphrase to open it.";
 export interface SyncWarning { service: string; message: string }
 export interface Level { id: number | null; label: string; score: Milli; description: string }
 export interface Subrow { id: number | null; letter: string; title: string; max: Milli; levels: Level[] }
@@ -26,6 +28,7 @@ export interface Para {
 export type View =
   | { kind: "text"; paragraphs: Para[]; formatted: boolean }
   | { kind: "file"; path: string; mime: string }
+  | { kind: "data"; data: string; mime: string }
   | { kind: "unsupported"; message: string };
 export interface ScoreRow { criterionId: number; subrowId: number; levelId: number | null; score: Milli | null; comment: string; liberalLevelId: number | null; liberalScore: Milli | null }
 export interface CriterionResult { score: Milli | null; complete: boolean }
@@ -52,7 +55,10 @@ export interface PaletteComment { code: string; title: string; text: string; tag
 
 export const api = {
   courseCreate: (dir: string, name: string) => invoke<CourseInfo>("course_create", { dir, name }),
-  courseOpen: (dir: string) => invoke<CourseInfo>("course_open", { dir }),
+  courseOpen: (dir: string, passphrase: string | null = null) => invoke<CourseInfo>("course_open", { dir, passphrase }),
+  courseLock: (passphrase: string) => invoke<CourseInfo>("course_lock", { passphrase }),
+  courseChangePassphrase: (old: string, newPassphrase: string) => invoke<void>("course_change_passphrase", { old, new: newPassphrase }),
+  courseRemoveLock: (passphrase: string) => invoke<CourseInfo>("course_remove_lock", { passphrase }),
   courseClose: () => invoke<void>("course_close"),
   courseInfo: () => invoke<CourseInfo | null>("course_info"),
   courseRename: (name: string) => invoke<void>("course_rename", { name }),

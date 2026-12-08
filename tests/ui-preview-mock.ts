@@ -5,7 +5,7 @@
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const db: Any = {
-  course: { name: "COMM 101 (sample)", dir: "C:/Grading/COMM 101", syncWarning: null },
+  course: { name: "COMM 101 (sample)", dir: "C:/Grading/COMM 101", syncWarning: null, locked: false },
   rubrics: [
     {
       id: 1, name: "Informative speech outline", weighted: false,
@@ -85,6 +85,21 @@ const paper = [
 
 const handlers: Record<string, (args: Any) => Any> = {
   course_info: () => db.course,
+  course_close: () => null,
+  // The sample course is locked after "Lock this course"; reopening it asks for the passphrase.
+  course_open: ({ passphrase }) => {
+    if (db.course.locked && passphrase == null) throw "This course is locked. Enter its passphrase to open it.";
+    if (db.course.locked && passphrase !== db.pass) throw "That passphrase does not open this course. Check it and try again.";
+    return db.course;
+  },
+  course_lock: ({ passphrase }) => {
+    if (passphrase.length < 10) throw "Use a passphrase of at least 10 characters. A short sentence works well.";
+    db.pass = passphrase;
+    db.course.locked = true;
+    return db.course;
+  },
+  course_change_passphrase: ({ old, new: n }) => { if (old !== db.pass) throw "That passphrase does not open this course. Check it and try again."; db.pass = n; },
+  course_remove_lock: ({ passphrase }) => { if (passphrase !== db.pass) throw "That passphrase does not open this course. Check it and try again."; db.course.locked = false; return db.course; },
   privacy_status: () => ({ localOnly: true, syncWarning: null }),
   rubric_list: () => db.rubrics.map((r: Any) => ({ id: r.id, name: r.name, criteria: r.criteria.length, max: 30000, weighted: r.weighted })),
   rubric_get: ({ id }) => structuredClone(db.rubrics.find((r: Any) => r.id === id)),

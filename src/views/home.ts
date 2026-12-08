@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Start: create a course folder or open one.
 
-import { api, type CourseInfo } from "../api.ts";
+import { api, NEEDS_PASSPHRASE, type CourseInfo } from "../api.ts";
 import { app, go, prefs } from "../state.ts";
-import { dialog, fail, field, h, pickFolder, status } from "../ui.ts";
+import { dialog, errorText, fail, field, h, pickFolder, status } from "../ui.ts";
 
 export async function opened(info: CourseInfo): Promise<void> {
   app.course = info;
@@ -21,8 +21,42 @@ export async function openCourse(dir?: string): Promise<void> {
   try {
     await opened(await api.courseOpen(folder));
   } catch (e) {
-    fail(e);
+    if (errorText(e) === NEEDS_PASSPHRASE) await askPassphrase(folder);
+    else fail(e);
   }
+}
+
+/** Asks for a locked course's passphrase and opens it; a wrong one keeps the dialog open. */
+async function askPassphrase(folder: string): Promise<void> {
+  const pass = h("input", { type: "password", autocomplete: "off", spellcheck: "false" });
+  // Enter opens the course, as in any sign-in box.
+  pass.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      pass.closest("dialog")?.querySelector<HTMLButtonElement>("button.primary")?.click();
+    }
+  });
+  let info: CourseInfo | null = null;
+  await dialog("This course is locked", h("div", {},
+    h("p", {}, "Its student data is encrypted. Enter the passphrase that was set when it was locked."),
+    field("Passphrase", pass),
+  ), [
+    {
+      label: "Open course",
+      primary: true,
+      run: async () => {
+        try {
+          info = await api.courseOpen(folder, pass.value);
+        } catch (e) {
+          status(errorText(e), "error");
+          pass.select();
+          return true;
+        }
+      },
+    },
+    { label: "Cancel", run: () => undefined },
+  ]);
+  if (info) await opened(info);
 }
 
 async function createCourse(): Promise<void> {

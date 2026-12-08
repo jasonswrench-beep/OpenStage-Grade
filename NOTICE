@@ -12,6 +12,8 @@ Third-party components built into the program (all permissive licences):
 - csv (MIT or Unlicense)
 - zip (MIT), quick-xml (MIT)
 - pdf-writer, subsetter (MIT or Apache 2.0), ttf-parser (MIT or Apache 2.0)
+- For course locking: aes-gcm, argon2, zeroize and their RustCrypto dependencies (MIT or Apache 2.0), subtle (BSD 3-Clause),
+  base64 (MIT or Apache 2.0)
 - In the APA 7 review (crates/apa7): regex, unicode-normalization (MIT or Apache 2.0; Unicode tables under the
   Unicode-3.0 data licence), aho-corasick, memchr (MIT or Unlicense), tinyvec (MIT, Zlib or Apache 2.0)
 - @tauri-apps/api and @tauri-apps/plugin-dialog (MIT or Apache 2.0)

@@ -368,9 +368,15 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const apaOut = h("div", { class: "apa-findings" });
   let currentWork: WorkFile | null = mine[0] ?? null;
   let currentView: View | null = null;
+  /** A locked course's PDF or image, held in memory only; released when another file is shown. */
+  let blobUrl: string | null = null;
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
     apaOut.replaceChildren();
+    if (blobUrl) {
+      URL.revokeObjectURL(blobUrl);
+      blobUrl = null;
+    }
     if (!w) {
       viewer.replaceChildren(h("p", { class: "notice" }, "No work file for this student yet. Add one from the assignment page."));
       return;
@@ -390,8 +396,15 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           if (p.bold) el.classList.add("bold");
           return el;
         })));
-      } else if (v.kind === "file") {
-        const src = convertFileSrc(v.path);
+      } else if (v.kind === "file" || v.kind === "data") {
+        let src: string;
+        if (v.kind === "file") src = convertFileSrc(v.path);
+        else {
+          const bin = atob(v.data);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          src = blobUrl = URL.createObjectURL(new Blob([bytes], { type: v.mime }));
+        }
         const label = fileLabel(w, mine.indexOf(w));
         viewer.replaceChildren(v.mime === "application/pdf" ? h("iframe", { src, title: `${label}, PDF`, class: "pdf-frame" }) : h("img", { src, alt: `${label}, submitted image` }));
       } else viewer.replaceChildren(h("p", { class: "notice" }, v.message));
