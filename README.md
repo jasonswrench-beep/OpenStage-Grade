@@ -84,8 +84,9 @@ a Developer prompt; the build fails under Git Bash. `src-tauri/.cargo/config.tom
 no separate Visual C++ runtime. The test that runs a real model is ignored by default; run it with `GRADE_AI_MODEL` set to a
 model file and `cargo test -- --ignored`.
 
-On a Mac (not yet built or tested there): install the Xcode command line tools, CMake and Node.js, then
-`npm run tauri build -- --bundles app,dmg`. The Mac settings and icon are in `src-tauri/tauri.conf.json` and `src-tauri/icons/`.
+On a Mac: install the Xcode command line tools, CMake and Node.js, then `npm run tauri build -- --bundles app,dmg`. Or use the
+"Mac build" GitHub Actions workflow (`.github/workflows/mac-build.yml`): run by hand it tests and compiles on a Mac; on a release
+tag it also makes the .dmg. The Mac settings and icon are in `src-tauri/tauri.conf.json` and `src-tauri/icons/`.
 
 ## Design
 
