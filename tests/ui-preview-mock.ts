@@ -226,7 +226,7 @@ function emit(event: string, payload: Any) {
   for (const l of listeners) if (l.event === event) callbacks[l.handler]?.({ event, payload, id: 0 });
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const aiStatus = () => ({ present: db.aiPresent, name: "Qwen3 4B", file: "Qwen3-4B-Q4_K_M.gguf", size: 2497280256, licence: "Apache 2.0", page: "https://huggingface.co/Qwen/Qwen3-4B-GGUF/blob/main/Qwen3-4B-Q4_K_M.gguf", sha256: "7485fe6f" });
+const aiStatus = () => ({ present: db.aiPresent, name: "Qwen3.5 4B", file: "Qwen3.5-4B-Q4_K_M.gguf", size: 2740937888, licence: "Apache 2.0", page: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", sha256: "00fe7986" });
 Object.assign(handlers, {
   "plugin:event|listen": ({ event, handler }: Any) => { listeners.push({ event, handler }); return listeners.length; },
   "plugin:event|unlisten": () => undefined,

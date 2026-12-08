@@ -62,9 +62,10 @@ From Phase 3, already in:
 - Local AI assist (optional, off until you turn it on). After you add the model file, the grading screen can suggest a level for
   each rubric row with a one-line reason and what the work seems to lack, and draft a feedback paragraph from the levels and
   comments you chose. Nothing is applied until you click it, and the draft goes into Additional comments only when you add it.
-  The model is Qwen3 4B (Apache 2.0), run on the computer's processor by llama.cpp. The app has no network code: you download
-  the 2.5 GB file in your browser from the page Settings links to, then add it, and the app checks its size and SHA-256
-  fingerprint before copying it into its own folder. Suggestions read Word, text and Markdown work.
+  The model is Qwen3.5 4B (Apache 2.0), the same file OpenStage Studio uses, run on the computer's processor by llama.cpp. The
+  app has no network code: you download the 2.7 GB file in your browser from the page Settings links to, then add it, and the
+  app checks its size and SHA-256 fingerprint before copying it into its own folder. Suggestions read Word, text and Markdown
+  work.
 
 ## Building
 
