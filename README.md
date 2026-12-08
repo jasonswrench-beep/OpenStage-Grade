@@ -45,6 +45,9 @@ From Phase 2, already in:
 - Course lock (encryption at rest): a passphrase seals each piece of student data in the project file and each student file with
   AES-256-GCM, under a course key that Argon2id derives the passphrase key for. A forgotten passphrase cannot be recovered. Exports are
   not encrypted.
+- Annotated Word copies: a copy of each student's Word file with the rubric feedback as Word comments at the start and, if chosen,
+  the APA 7 findings as comments on the exact text and the certain fixes as tracked changes, all under the author name from Settings.
+  Rejecting every change gives back the student's text. The student's own file is never changed.
 
 ## Building
 

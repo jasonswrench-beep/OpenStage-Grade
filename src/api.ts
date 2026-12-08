@@ -50,6 +50,7 @@ export interface Mapping {
 export interface Preview { headers: string[]; sample: string[][]; rows: number; mapping: Mapping }
 export interface Profile { id: string; name: string; description: string; columnHint: string }
 export interface ExportReport { path: string; rows: number; unscored: string[]; incomplete: string[]; missingIds: string[] }
+export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number }
 export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
 export interface PaletteComment { code: string; title: string; text: string; tags: string[] }
 
@@ -119,6 +120,8 @@ export const api = {
   exportSummary: (assignmentId: number, path: string) => invoke<void>("export_summary", { assignmentId, path }),
   exportForms: (assignmentId: number, folder: string, combined: boolean, studentIds: number[] | null) =>
     invoke<{ files: string[] }>("export_forms", { assignmentId, folder, combined, studentIds }),
+  exportAnnotated: (assignmentId: number, folder: string, author: string, includeApa: boolean, studentIds: number[] | null) =>
+    invoke<AnnotatedReport>("export_annotated", { assignmentId, folder, author, includeApa, studentIds }),
 
   apaReview: (workId: number) => invoke<Finding[]>("apa_review", { workId }),
   apaPalette: () => invoke<PaletteComment[]>("apa_palette"),

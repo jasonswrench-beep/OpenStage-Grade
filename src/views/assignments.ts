@@ -3,7 +3,7 @@
 
 import { api, type Assignment, type OverviewRow, type Profile, type RubricSummary, type WorkFile } from "../api.ts";
 import { formatFixed, formatMilli, gradingStatus } from "../logic.ts";
-import { go } from "../state.ts";
+import { go, prefs } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickFolder, pickSave, status } from "../ui.ts";
 
 const WORK_EXTS = ["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "gif", "webp"];
@@ -212,6 +212,51 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
   );
 }
 
+function annotatedPanel(a: Assignment): HTMLElement {
+  const apa = h("input", { type: "checkbox", checked: true });
+  return h(
+    "div",
+    { class: "panel" },
+    h("h3", {}, "Annotated Word copies"),
+    h("p", {}, "A copy of each scored student's Word file with the rubric feedback as comments. The students' own files are not changed."),
+    h("label", { class: "check" }, apa, " Include APA 7 review comments and suggested fixes (as tracked changes)"),
+    h("button", {
+      type: "button",
+      onclick: async () => {
+        const author = prefs.authorName.trim();
+        if (!author) {
+          await dialog(
+            "Your name is needed first",
+            h("p", {}, "Comments and tracked changes carry the author name from Settings and privacy. Add your name there, then export again."),
+            [
+              { label: "Open Settings", primary: true, run: () => go({ view: "settings" }) },
+              { label: "Cancel", run: () => undefined },
+            ],
+          );
+          return;
+        }
+        const folder = await pickFolder("Folder for the annotated Word copies");
+        if (!folder) return;
+        status("Writing annotated Word copies…");
+        try {
+          const r = await api.exportAnnotated(a.id, folder, author, apa.checked, null);
+          const parts = [`Wrote ${r.files.length} annotated file(s) to ${folder}`, `${r.comments} comment(s)`];
+          if (apa.checked) parts.push(`${r.changes} suggested fix(es) as tracked changes`);
+          status(parts.join(", ") + ".");
+          if (r.skipped.length || r.fixesSkipped) {
+            const body = h("div", {});
+            if (r.skipped.length) body.append(h("p", {}, "Left out:"), h("ul", {}, r.skipped.map((s) => h("li", {}, s))));
+            if (r.fixesSkipped) body.append(h("p", {}, `${r.fixesSkipped} suggested fix(es) were added as comments only, because the text spans formatting or a link.`));
+            await dialog("Annotated copies written, with notes", body, [{ label: "OK", primary: true, run: () => undefined }]);
+          }
+        } catch (e) {
+          fail(e);
+        }
+      },
+    }, "Write annotated copies…"),
+  );
+}
+
 function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[]): HTMLElement {
   const combined = h("input", { type: "checkbox" });
   const profile = h("select", {}, profiles.map((p) => h("option", { value: p.id }, p.name)));
@@ -254,6 +299,7 @@ function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[]):
           },
         }, "Write PDF forms…"),
       ),
+      annotatedPanel(a),
       h(
         "div",
         { class: "panel" },

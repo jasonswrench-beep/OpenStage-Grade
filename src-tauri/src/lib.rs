@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! OpenStage Grade: rubric-based grading that keeps every file, score and comment on the instructor's own computer.
 
+pub mod annotate;
 pub mod crypto;
 pub mod export;
 pub mod office;

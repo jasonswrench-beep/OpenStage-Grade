@@ -2,7 +2,7 @@
 //! reference list.
 
 use crate::references::RefEntry;
-use crate::rules::make;
+use crate::rules::{make, make_fix};
 use crate::structure::Structure;
 use crate::text::{
     analyze_authors, is_etal, is_group_word, is_name_word, is_particle, normalize_name,
@@ -486,12 +486,13 @@ fn check_etal(para: usize, text: &str, out: &mut Vec<Finding>) {
         let whole = c.get(0).unwrap();
         let ok = c.get(1).is_none() && &c[2] == " " && c.get(3).is_some();
         if !ok {
-            out.push(make(
+            out.push(make_fix(
                 "cite.et-al-format",
                 Some(para),
                 text,
-                Some((whole.start(), whole.end())),
+                (whole.start(), whole.end()),
                 format!("\"{}\" should be written \"et al.\" (no period after \"et\", a period after \"al\").", whole.as_str()),
+                "et al.".to_string(),
             ));
         }
     }
@@ -674,27 +675,24 @@ pub fn check(doc: &Document, st: &Structure, entries: &[RefEntry], out: &mut Vec
         // Form of the author names.
         if c.kind == Kind::Narrative {
             if let Some(a) = run.amp {
-                out.push(make(
-                    "cite.narrative-ampersand",
-                    Some(c.para),
-                    text,
-                    Some(a),
-                    "In a narrative citation (names in the sentence), spell out \"and\" instead of using \"&\".".to_string(),
-                ));
+                let msg = "In a narrative citation (names in the sentence), spell out \"and\" instead of using \"&\".".to_string();
+                out.push(if text.get(a.0..a.1) == Some("&") {
+                    make_fix("cite.narrative-ampersand", Some(c.para), text, a, msg, "and".to_string())
+                } else {
+                    make("cite.narrative-ampersand", Some(c.para), text, Some(a), msg)
+                });
             }
         } else if let Some(a) = run.and_word {
             let is_group = entries
                 .iter()
                 .any(|e| e.is_group && e.first_key == run.full_key);
             if !is_group {
-                out.push(make(
-                    "cite.parenthetical-and",
-                    Some(c.para),
-                    text,
-                    Some(a),
-                    "Inside parentheses, join author names with \"&\" instead of \"and\"."
-                        .to_string(),
-                ));
+                let msg = "Inside parentheses, join author names with \"&\" instead of \"and\".".to_string();
+                out.push(if text.get(a.0..a.1) == Some("and") {
+                    make_fix("cite.parenthetical-and", Some(c.para), text, a, msg, "&".to_string())
+                } else {
+                    make("cite.parenthetical-and", Some(c.para), text, Some(a), msg)
+                });
             }
         }
         if run.count >= 3 && !run.et_al {

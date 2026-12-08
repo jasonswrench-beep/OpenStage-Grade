@@ -151,6 +151,9 @@ pub struct Finding {
     pub message: String,
     /// Code of the matching palette comment, if any. Always a code that exists in [`palette`].
     pub palette_code: Option<&'static str>,
+    /// Text that replaces `start..end` to correct the problem. Given only where the correction is certain (an ampersand, "et al.", the
+    /// reference list label, a DOI link), so it can be offered as a tracked change for the student to accept or reject.
+    pub fix: Option<String>,
 }
 
 /// Deserialises only known rule ids and palette codes, so `rule` and `palette_code` can

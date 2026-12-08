@@ -1,6 +1,6 @@
 //! Reference list parsing and per-entry checks.
 
-use crate::rules::make;
+use crate::rules::{make, make_fix};
 use crate::structure::Structure;
 use crate::text::{initials, normalize_name, YearTok, YEAR};
 use crate::{Document, Finding};
@@ -201,12 +201,13 @@ pub fn check(doc: &Document, st: &Structure, entries: &[RefEntry], out: &mut Vec
         let label = crate::structure::ref_label(text).unwrap_or("");
         if label != "References" {
             let start = text.len() - text.trim_start().len();
-            out.push(make(
+            out.push(make_fix(
                 "refs.label",
                 Some(l),
                 text,
-                Some((start, start + label.len())),
+                (start, start + label.len()),
                 format!("The reference list is labeled \"{label}\". APA 7 uses the single word \"References\" as the label."),
+                "References".to_string(),
             ));
         }
     }
@@ -299,6 +300,13 @@ pub fn check(doc: &Document, st: &Structure, entries: &[RefEntry], out: &mut Vec
                 "The DOI in the entry for {} should be written as a link: https://doi.org/ followed by the number.",
                 e.first_display
             ));
+            // The link form of the DOI, when the flagged text holds the number.
+            let flagged = &e.text[span.0..span.1];
+            if let Some(i) = flagged.find("10.") {
+                if let Some(last) = out.last_mut() {
+                    last.fix = Some(format!("https://doi.org/{}", &flagged[i..]));
+                }
+            }
         }
 
         // Personal communication.

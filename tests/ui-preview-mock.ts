@@ -140,6 +140,10 @@ const handlers: Record<string, (args: Any) => Any> = {
     return sheet(assignmentId, studentId);
   },
   grade_set_read: ({ assignmentId, studentId, useRead, finalScore }) => { db.reads[`${assignmentId}:${studentId}`] = { useRead, finalScore }; return sheet(assignmentId, studentId); },
+  export_annotated: ({ author }) => {
+    if (!String(author).trim()) throw "Set your name in Settings and privacy first. It is shown on each comment and change.";
+    return { files: ["Ada Park - essay (annotated).docx"], skipped: ["Ben Ortiz: no Word file"], comments: 7, changes: 2, fixesSkipped: 1 };
+  },
   feedback_paragraph: () => "What worked: Introduction (Thesis).\nWhat was lacking: Body: Thin support.",
   grade_set_comment: ({ assignmentId, studentId, criterionId, subrowId, text }) => { upsert(assignmentId, studentId, criterionId, subrowId).comment = text; },
   grade_set_additional: ({ assignmentId, studentId, text }) => { db.notes[`${assignmentId}:${studentId}`] = text; },

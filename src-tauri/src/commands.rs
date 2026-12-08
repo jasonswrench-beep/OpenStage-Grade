@@ -63,6 +63,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         export_grades,
         export_summary,
         export_forms,
+        export_annotated,
         privacy_status,
         apa_review,
         apa_palette,
@@ -637,6 +638,130 @@ fn safe_file_name(s: &str) -> String {
     cleaned.trim().trim_end_matches('.').to_string()
 }
 
+/// The rubric feedback for one student, as the comments placed at the start of an annotated Word copy: the total, then one comment per
+/// scored or commented row (the row's comment exactly as written), then the additional comments.
+fn rubric_notes(a: &Assignment, rubric: &Rubric, sheet: &GradeSheet) -> Vec<String> {
+    let mut notes = Vec::new();
+    if let Some(t) = sheet.total.as_ref().filter(|_| sheet.any_scored()) {
+        let pct = if t.weighted { "%" } else { "" };
+        notes.push(format!("{}: {}{pct} of {}{pct}{}", a.name, format_fixed(t.value, a.decimals as u32), format_milli(t.possible), if t.complete { "." } else { " (not every row scored yet)." }));
+    }
+    for c in &rubric.criteria {
+        let cid = c.id.unwrap_or_default();
+        let mut rows: Vec<(String, Milli, i64)> = Vec::new();
+        if c.subrows.is_empty() {
+            rows.push((c.title.clone(), c.max, 0));
+        } else {
+            for s in &c.subrows {
+                rows.push((format!("{} {}. {}", c.title, s.letter, s.title), s.max, s.id.unwrap_or_default()));
+            }
+        }
+        for (label, max, sid) in rows {
+            let Some(r) = sheet.rows.iter().find(|r| r.criterion_id == cid && r.subrow_id == sid) else { continue };
+            if r.score.is_none() && r.comment.is_empty() {
+                continue;
+            }
+            let mut n = match r.score {
+                Some(v) => format!("{label}: {} of {}.", format_milli(v), format_milli(max)),
+                None => format!("{label}:"),
+            };
+            if !r.comment.is_empty() {
+                n.push('\n');
+                n.push_str(&r.comment);
+            }
+            notes.push(n);
+        }
+    }
+    if !sheet.additional.is_empty() {
+        notes.push(sheet.additional.clone());
+    }
+    notes
+}
+
+#[derive(Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AnnotatedReport {
+    files: Vec<String>,
+    /// Students or files left out, with the reason.
+    skipped: Vec<String>,
+    comments: usize,
+    changes: usize,
+    fixes_skipped: usize,
+}
+
+/// Writes an annotated copy of each student's Word file into `folder`: the rubric feedback as comments at the start, and with `include_apa`
+/// the APA 7 findings as comments on the text they concern and the certain fixes as tracked changes, all under `author`. The copies in the
+/// course, and the students' own files, are not changed. A locked course's files are unsealed in memory only.
+#[tauri::command]
+fn export_annotated(state: State<AppState>, assignment_id: i64, folder: String, author: String, include_apa: bool, student_ids: Option<Vec<i64>>) -> Result<AnnotatedReport> {
+    with(&state, |p| write_annotated(p, assignment_id, Path::new(&folder), &author, include_apa, student_ids.as_deref()))
+}
+
+pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &str, include_apa: bool, student_ids: Option<&[i64]>) -> Result<AnnotatedReport> {
+    let author = author.trim().to_string();
+    if author.is_empty() {
+        return Err("Set your name in Settings and privacy first. It is shown on each comment and change.".into());
+    }
+    let date = crate::annotate::now_iso();
+    {
+        let a = p.assignment_get(assignment_id)?;
+        let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
+        let files = p.work_list(a.id)?;
+        let mut rep = AnnotatedReport::default();
+        for s in p.student_list()? {
+            let sid = s.id.unwrap_or_default();
+            if student_ids.as_ref().is_some_and(|ids| !ids.contains(&sid)) {
+                continue;
+            }
+            let mine: Vec<&WorkFile> = files.iter().filter(|w| w.student_id == sid).collect();
+            let words: Vec<&&WorkFile> = mine.iter().filter(|w| work::kind_of(Path::new(&w.original_name)) == "docx").collect();
+            if words.is_empty() {
+                if !mine.is_empty() || student_ids.is_some() {
+                    rep.skipped.push(format!("{}: no Word (.docx) file", s.name));
+                }
+                continue;
+            }
+            let sheet = p.grade_get(a.id, sid)?.recorded();
+            if !sheet.any_scored() && !include_apa {
+                rep.skipped.push(format!("{}: nothing scored yet", s.name));
+                continue;
+            }
+            let start_notes = rubric_notes(&a, &rubric, &sheet);
+            for w in words {
+                let bytes = p.work_bytes(w)?;
+                let mut plan = crate::annotate::Plan { author: author.clone(), date: date.clone(), start_notes: start_notes.clone(), span_notes: vec![] };
+                if include_apa {
+                    let doc = work::to_apa(&work::read_docx_bytes(&bytes)?);
+                    for f in apa7::review(&doc) {
+                        match f.paragraph {
+                            Some(para) => plan.span_notes.push(crate::annotate::SpanNote { paragraph: para, start: f.start, end: f.end, text: f.message, fix: f.fix }),
+                            None => plan.start_notes.push(format!("APA 7: {}", f.message)),
+                        }
+                    }
+                }
+                let (out, r) = match crate::annotate::annotate(&bytes, &plan) {
+                    Ok(x) => x,
+                    Err(e) => {
+                        rep.skipped.push(format!("{} ({}): {e}", s.name, w.original_name));
+                        continue;
+                    }
+                };
+                let stem = Path::new(&w.original_name).file_stem().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default();
+                let target = project::free_name(folder, &format!("{} - {} (annotated).docx", safe_file_name(&s.name), safe_file_name(&stem)));
+                std::fs::write(&target, out).map_err(project::err)?;
+                rep.files.push(target.to_string_lossy().into_owned());
+                rep.comments += r.comments;
+                rep.changes += r.changes;
+                rep.fixes_skipped += r.fixes_skipped;
+            }
+        }
+        if rep.files.is_empty() && rep.skipped.is_empty() {
+            return Err("No student has a Word file for this assignment.".into());
+        }
+        Ok(rep)
+    }
+}
+
 /// Builds the form data for one student.
 pub fn form_for(p: &Project, a: &Assignment, rubric: &Rubric, student: &Student) -> Result<Form> {
     let sheet = p.grade_get(a.id, student.id.unwrap_or_default())?.recorded();
@@ -815,6 +940,50 @@ fn privacy_status(state: State<AppState>) -> Result<PrivacyStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annotated_copy_from_a_locked_course() {
+        use crate::annotate::tests::{package, part};
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Project::create(&d.path().join("c"), "C").unwrap();
+        let r = p
+            .rubric_save(&Rubric {
+                id: None,
+                name: "Paper".into(),
+                weighted: false,
+                criteria: vec![project::Criterion { id: None, title: "Sources".into(), description: String::new(), max: 10_000, weight: None, levels: vec![], subrows: vec![] }],
+            })
+            .unwrap();
+        let a = p.assignment_create("Paper 1", r.id).unwrap();
+        let s = p.student_save(&Student { name: "Rin Okafor".into(), ..Default::default() }).unwrap();
+        let body = r#"<w:p><w:r><w:t>Sleep and Memory</w:t></w:r></w:p><w:p><w:r><w:t xml:space="preserve">Sleep helps recall (Lark and Oduya, 2021).</w:t></w:r></w:p>"#;
+        let src = d.path().join("okafor.docx");
+        std::fs::write(&src, package(body)).unwrap();
+        let before = std::fs::read(&src).unwrap();
+        p.lock("a long enough passphrase").unwrap();
+        p.work_add(a.id, s, &src).unwrap();
+        let comment = "  Cite two more sources \u{2014} \u{201c}peer reviewed\u{201d}.\tThanks!  ";
+        p.grade_set_score(a.id, s, r.criteria[0].id.unwrap(), 0, None, Some(7_500)).unwrap();
+        p.grade_set_comment(a.id, s, r.criteria[0].id.unwrap(), 0, comment).unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        assert!(write_annotated(&p, a.id, &out, "  ", true, None).is_err());
+        let rep = write_annotated(&p, a.id, &out, "Pat Grader", true, None).unwrap();
+        assert_eq!(rep.files.len(), 1, "{:?}", rep.skipped);
+        assert!(rep.files[0].ends_with("Rin Okafor - okafor (annotated).docx"));
+        assert!(rep.changes >= 1);
+        let bytes = std::fs::read(&rep.files[0]).unwrap();
+        let comments = part(&bytes, "word/comments.xml");
+        assert!(comments.contains("Paper 1: 7.50 of 10."));
+        assert!(comments.contains("Sources: 7.5 of 10."));
+        // The library-style comment keeps its spacing and characters (the tab becomes Word's tab mark).
+        assert!(comments.contains("<w:t xml:space=\"preserve\">  Cite two more sources \u{2014} \u{201c}peer reviewed\u{201d}.</w:t><w:tab/><w:t xml:space=\"preserve\">Thanks!  </w:t>"));
+        let doc = part(&bytes, "word/document.xml");
+        assert!(doc.contains("<w:delText xml:space=\"preserve\">and</w:delText>") && doc.contains("<w:t xml:space=\"preserve\">&amp;</w:t></w:r></w:ins>"));
+        assert!(doc.contains(r#"w:author="Pat Grader""#));
+        // The student's own file is untouched.
+        assert_eq!(std::fs::read(&src).unwrap(), before);
+    }
 
     #[test]
     fn workbook_comments_link_to_the_new_rubric() {

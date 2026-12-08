@@ -228,7 +228,7 @@ fn key_box(conn: &Connection) -> Result<Option<KeyBox>> {
 }
 
 /// A file name in `folder` that is not taken: `name`, or "stem (2).ext" and so on.
-fn free_name(folder: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
     let mut target = folder.join(name);
     let mut n = 2;
     while target.exists() {

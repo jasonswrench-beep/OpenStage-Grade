@@ -475,3 +475,27 @@ fn varied_citation_forms_match() {
     let fs = review(&doc);
     assert!(fs.is_empty(), "{}", describe(&doc, &fs));
 }
+
+#[test]
+fn fixes_only_where_certain() {
+    let doc = Document::from_text(PLANTED);
+    let fs = review(&doc);
+    let mut fixed = 0;
+    for f in &fs {
+        let Some(fix) = &f.fix else { continue };
+        fixed += 1;
+        let was = span(&doc, f);
+        match f.rule {
+            "cite.narrative-ampersand" => assert_eq!((was.as_str(), fix.as_str()), ("&", "and")),
+            "cite.parenthetical-and" => assert_eq!((was.as_str(), fix.as_str()), ("and", "&")),
+            "cite.et-al-format" => assert_eq!(fix, "et al."),
+            "refs.label" => assert_eq!(fix, "References"),
+            "ref.doi-format" => {
+                assert!(fix.starts_with("https://doi.org/10."), "{fix}");
+                assert!(was.contains(&fix["https://doi.org/".len()..]), "{was} -> {fix}");
+            }
+            other => panic!("{other} should not carry a fix"),
+        }
+    }
+    assert!(fixed >= 3, "expected several fixes in the planted paper:\n{}", describe(&doc, &fs));
+}

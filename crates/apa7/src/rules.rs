@@ -259,7 +259,20 @@ pub(crate) fn make(
         end,
         message,
         palette_code: Some(ri.palette_code),
+        fix: None,
     }
+}
+
+/// A finding with a suggested replacement for its span.
+pub(crate) fn make_fix(
+    rule: &'static str,
+    paragraph: Option<usize>,
+    text: &str,
+    span: (usize, usize),
+    message: String,
+    fix: String,
+) -> Finding {
+    Finding { fix: Some(fix), ..make(rule, paragraph, text, Some(span), message) }
 }
 
 /// Owned form of [`Finding`] used when deserialising; rule ids and palette codes are
@@ -277,6 +290,8 @@ pub(crate) struct FindingData {
     message: String,
     #[serde(default)]
     palette_code: Option<String>,
+    #[serde(default)]
+    fix: Option<String>,
 }
 
 impl TryFrom<FindingData> for Finding {
@@ -306,6 +321,7 @@ impl TryFrom<FindingData> for Finding {
             end: d.end,
             message: d.message,
             palette_code,
+            fix: d.fix,
         })
     }
 }

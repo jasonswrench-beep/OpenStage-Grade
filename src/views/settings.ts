@@ -84,7 +84,7 @@ export async function settingsView(main: HTMLElement): Promise<void> {
     ),
     h("section", { "aria-labelledby": "author-h" },
       h("h2", { id: "author-h" }, "Your name on feedback"),
-      field("Author name", author, "Used for comments and tracked changes in annotated Word files (coming in a later release)."),
+      field("Author name", author, "Shown on each comment and tracked change in annotated Word copies."),
     ),
     ...(lockSection ? [lockSection] : []),
     h("section", { "aria-labelledby": "priv-h" },
