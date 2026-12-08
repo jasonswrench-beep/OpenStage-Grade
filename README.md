@@ -91,8 +91,9 @@ On a Mac (not yet built or tested there): install the Xcode command line tools, 
 
 `design/` holds the graphics package: the app and course file icons, installer images, the 54 interface icons and five
 illustrations the app uses, the palette with its measured contrast (`design/design/PALETTE.md`), mockups of every screen, and an
-offline design preview (`design/OpenStage_Grade_Preview.html`). The app uses the icons and palette; the mockups' layouts are a
-proposal for later.
+offline design preview (`design/OpenStage_Grade_Preview.html`). The app uses the interface icons, illustrations and palette. The app icon, course file icon and
+installer images in `design/` are not used: the app icon is being redesigned, and the app keeps its placeholder until then. The
+mockups' layouts are a proposal for later.
 
 ## Test material
 

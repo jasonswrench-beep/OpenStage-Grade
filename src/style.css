@@ -116,7 +116,6 @@ input[aria-invalid="true"] { border: 2px solid var(--danger); }
   padding: 0.4rem 1rem; background: var(--bg-alt); border-bottom: 2px solid var(--accent-bg);
 }
 .brand { display: flex; align-items: center; gap: 0.6rem; }
-.app-mark { width: 1.75rem; height: 1.75rem; flex: none; }
 /* Interface icons: decorative, drawn in the text colour, sized with the text so they scale to 200 percent. */
 .icon { display: inline-flex; flex: none; width: 1.15em; height: 1.15em; vertical-align: -0.2em; }
 .icon svg { width: 100%; height: 100%; }

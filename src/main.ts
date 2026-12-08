@@ -5,7 +5,6 @@ import "./style.css";
 import { api } from "./api.ts";
 import { app, applyPrefs, go, setRenderer, type Route } from "./state.ts";
 import { clear, fail, h, icon, status } from "./ui.ts";
-import appMark from "../design/app-icon/app.svg?url";
 import { homeView } from "./views/home.ts";
 import { assignmentsView, assignmentView } from "./views/assignments.ts";
 import { rosterView } from "./views/roster.ts";
@@ -34,7 +33,7 @@ function header(): HTMLElement {
   return h(
     "header",
     { class: "app-header" },
-    h("div", { class: "brand" }, h("img", { class: "app-mark", src: appMark, alt: "", width: "28", height: "28" }), h("span", { class: "app-name" }, "OpenStage Grade"), app.course ? h("span", { class: "course-name" }, app.course.name) : null),
+    h("div", { class: "brand" }, h("span", { class: "app-name" }, "OpenStage Grade"), app.course ? h("span", { class: "course-name" }, app.course.name) : null),
     nav,
     h(
       "div",

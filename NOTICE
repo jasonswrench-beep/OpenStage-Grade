@@ -3,8 +3,9 @@ Copyright 2026 Jason S. Wrench
 
 Licensed under the Apache License, Version 2.0 (LICENSE).
 
-The app icon, course file icon, installer images, interface icons, illustrations and palette in design/ were drawn for
-OpenStage Grade and are under the same Apache License 2.0 (see design/NOTICE). No third-party icon set or font is included.
+The app icon is the OpenStage Suite icon, supplied by Jason S. Wrench (a placeholder until OpenStage Grade has its own).
+The interface icons, illustrations and palette in design/ were drawn for OpenStage Grade and are under the same Apache
+License 2.0 (see design/NOTICE). No third-party icon set or font is included.
 
 Third-party components built into the program (all permissive licences):
 - Tauri and its dialog plugin (MIT or Apache 2.0)
