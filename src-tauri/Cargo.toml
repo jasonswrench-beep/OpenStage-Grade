@@ -26,7 +26,7 @@ rusqlite = { version = "0.32", features = ["bundled"] }
 # Roster and comment CSV files.
 csv = "1"
 # Reading .docx student work (a zip of XML parts).
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 quick-xml = "0.37"
 # The tagged PDF grading form.
 pdf-writer = "0.15"

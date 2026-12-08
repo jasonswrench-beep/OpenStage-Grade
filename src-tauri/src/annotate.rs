@@ -410,7 +410,7 @@ pub fn annotate(docx: &[u8], plan: &Plan) -> Result<(Vec<u8>, Report)> {
     let mut written: HashSet<String> = HashSet::new();
     for i in 0..z.len() {
         let f = z.by_index_raw(i).map_err(err)?;
-        let name = f.name().to_string();
+        let name = f.name().map_err(err)?.to_string();
         if let Some(body) = replaced.get(name.as_str()) {
             drop(f);
             out.start_file(name.clone(), opts).map_err(err)?;
