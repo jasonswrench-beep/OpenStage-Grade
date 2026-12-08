@@ -1,0 +1,76 @@
+// SPDX-License-Identifier: Apache-2.0
+// What the window is showing, and switching between views.
+
+import type { CourseInfo } from "./api.ts";
+
+export type Route =
+  | { view: "home" }
+  | { view: "assignments" }
+  | { view: "assignment"; id: number }
+  | { view: "roster" }
+  | { view: "rubrics" }
+  | { view: "rubric"; id: number | null }
+  | { view: "comments" }
+  | { view: "grade"; assignmentId: number; studentId: number }
+  | { view: "settings" };
+
+export const app = {
+  course: null as CourseInfo | null,
+  route: { view: "home" } as Route,
+};
+
+type Renderer = (route: Route) => Promise<void>;
+let renderer: Renderer | null = null;
+
+export function setRenderer(r: Renderer): void {
+  renderer = r;
+}
+
+export async function go(route: Route): Promise<void> {
+  app.route = route;
+  if (renderer) await renderer(route);
+}
+
+/** Preferences that hold no student data, kept in the window's own local storage. */
+export const prefs = {
+  get theme(): string {
+    return localStorage.getItem("theme") ?? "system";
+  },
+  set theme(v: string) {
+    localStorage.setItem("theme", v);
+    applyPrefs();
+  },
+  get textSize(): number {
+    return Number(localStorage.getItem("textSize") ?? "100");
+  },
+  set textSize(v: number) {
+    localStorage.setItem("textSize", String(v));
+    applyPrefs();
+  },
+  get authorName(): string {
+    return localStorage.getItem("authorName") ?? "";
+  },
+  set authorName(v: string) {
+    localStorage.setItem("authorName", v);
+  },
+  get recent(): string[] {
+    try {
+      return JSON.parse(localStorage.getItem("recent") ?? "[]");
+    } catch {
+      return [];
+    }
+  },
+  addRecent(dir: string): void {
+    const r = [dir, ...this.recent.filter((d) => d !== dir)].slice(0, 8);
+    localStorage.setItem("recent", JSON.stringify(r));
+  },
+  removeRecent(dir: string): void {
+    localStorage.setItem("recent", JSON.stringify(this.recent.filter((d) => d !== dir)));
+  },
+};
+
+export function applyPrefs(): void {
+  const root = document.documentElement;
+  root.dataset.theme = prefs.theme;
+  root.style.fontSize = `${prefs.textSize}%`;
+}

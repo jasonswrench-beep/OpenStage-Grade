@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+// Run with `npm test` (Node 22.6 or later runs TypeScript directly).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus } from "../src/logic.ts";
+
+test("parseMilli matches the Rust parser", () => {
+  assert.equal(parseMilli("12.5"), 12500);
+  assert.equal(parseMilli("0.125"), 125);
+  assert.equal(parseMilli(".5"), 500);
+  assert.equal(parseMilli("3,25"), 3250);
+  assert.equal(parseMilli("-1"), -1000);
+  assert.equal(parseMilli("7"), 7000);
+  assert.equal(parseMilli("1.2345"), null);
+  assert.equal(parseMilli("abc"), null);
+  assert.equal(parseMilli(""), null);
+  assert.equal(parseMilli("."), null);
+});
+
+test("formatMilli and formatFixed", () => {
+  assert.equal(formatMilli(12500), "12.5");
+  assert.equal(formatMilli(12000), "12");
+  assert.equal(formatMilli(125), "0.125");
+  assert.equal(formatMilli(-1500), "-1.5");
+  assert.equal(formatFixed(12345, 2), "12.35");
+  assert.equal(formatFixed(12344, 2), "12.34");
+  assert.equal(formatFixed(12000, 2), "12.00");
+  assert.equal(formatFixed(12500, 0), "13");
+  assert.equal(formatFixed(5, 2), "0.01");
+  assert.equal(formatFixed(33333, 1), "33.3");
+});
+
+test("shortcut codes before the caret", () => {
+  assert.deepEqual(codeBeforeCaret("Good work /thesis", 17), { start: 10, end: 17, code: "thesis" });
+  assert.deepEqual(codeBeforeCaret("/apa-etal", 9), { start: 0, end: 9, code: "apa-etal" });
+  assert.equal(codeBeforeCaret("and/or", 6), null);
+  assert.equal(codeBeforeCaret("see /x y", 8), null);
+  assert.equal(codeBeforeCaret("http://x", 8), null);
+});
+
+test("splice inserts text byte for byte", () => {
+  const stored = "  Great eye contact — “steady” pace.\nKeep it up!  \n";
+  const r = splice("Intro /eye", 6, 10, stored);
+  assert.equal(r.text, "Intro " + stored);
+  assert.equal(r.caret, 6 + stored.length);
+  assert.equal(Buffer.from(r.text.slice(6)).equals(Buffer.from(stored)), true);
+});
+
+test("letters, levels, search, status", () => {
+  assert.deepEqual([0, 1, 25, 26, 27].map(letterFor), ["A", "B", "Z", "AA", "AB"]);
+  assert.deepEqual(evenLevels(10000, 4), [10000, 7500, 5000, 2500]);
+  assert.deepEqual(evenLevels(5000, 3), [5000, 3333, 1667]);
+  assert.equal(matches("thesis clear", "State your thesis", "clear and early"), true);
+  assert.equal(matches("thesis citation", "State your thesis"), false);
+  assert.equal(gradingStatus(0, false), "not started");
+  assert.equal(gradingStatus(2, false), "in progress");
+  assert.equal(gradingStatus(5, true), "graded");
+});

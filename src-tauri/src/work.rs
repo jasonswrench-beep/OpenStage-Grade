@@ -20,6 +20,7 @@ pub struct Para {
     pub alignment: Option<String>,
     pub first_line_indent_twips: Option<i32>,
     pub hanging_indent_twips: Option<i32>,
+    pub left_indent_twips: Option<i32>,
     pub line_spacing: Option<f32>,
     pub font: Option<String>,
     pub font_size_pt: Option<f32>,
@@ -104,6 +105,7 @@ struct Props {
     jc: Option<String>,
     first_line: Option<i32>,
     hanging: Option<i32>,
+    left: Option<i32>,
     line: Option<f32>,
     font: Option<String>,
     size: Option<f32>,
@@ -118,6 +120,7 @@ impl Props {
             jc: self.jc.clone().or(base.jc.clone()),
             first_line: self.first_line.or(base.first_line),
             hanging: self.hanging.or(base.hanging),
+            left: self.left.or(base.left),
             line: self.line.or(base.line),
             font: self.font.clone().or(base.font.clone()),
             size: self.size.or(base.size),
@@ -167,6 +170,9 @@ fn apply_prop(e: &BytesStart, p: &mut Props) {
             }
             if let Some(v) = attr(e, "w:hanging").and_then(|v| v.parse().ok()) {
                 p.hanging = Some(v);
+            }
+            if let Some(v) = attr(e, "w:left").or_else(|| attr(e, "w:start")).and_then(|v| v.parse().ok()) {
+                p.left = Some(v);
             }
         }
         b"w:spacing" => {
@@ -344,6 +350,7 @@ pub fn read_docx(path: &Path) -> Result<Vec<Para>> {
                         }),
                         first_line_indent_twips: Some(para.first_line.unwrap_or(0)),
                         hanging_indent_twips: Some(para.hanging.unwrap_or(0)),
+                        left_indent_twips: Some(para.left.unwrap_or(0)),
                         line_spacing: Some(para.line.unwrap_or(1.0)),
                         font,
                         font_size_pt: size,
@@ -420,5 +427,34 @@ pub mod tests {
         assert_eq!(m[0].heading_level, Some(1));
         assert_eq!(m[1].text, "Some text more");
         assert_eq!(m[2].heading_level, Some(2));
+    }
+}
+
+/// The paragraphs in the form the APA 7 review reads.
+pub fn to_apa(paras: &[Para]) -> apa7::Document {
+    use apa7::Alignment;
+    apa7::Document {
+        paragraphs: paras
+            .iter()
+            .map(|p| apa7::Paragraph {
+                text: p.text.clone(),
+                style: p.style.clone(),
+                heading_level: p.heading_level,
+                alignment: p.alignment.as_deref().map(|a| match a {
+                    "center" => Alignment::Center,
+                    "right" => Alignment::Right,
+                    "justify" => Alignment::Justify,
+                    _ => Alignment::Left,
+                }),
+                first_line_indent_twips: p.first_line_indent_twips,
+                hanging_indent_twips: p.hanging_indent_twips,
+                left_indent_twips: p.left_indent_twips,
+                line_spacing: p.line_spacing,
+                font: p.font.clone(),
+                font_size_pt: p.font_size_pt,
+                bold: p.bold,
+                italic: p.italic,
+            })
+            .collect(),
     }
 }

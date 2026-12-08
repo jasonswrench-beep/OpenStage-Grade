@@ -1,0 +1,297 @@
+// SPDX-License-Identifier: Apache-2.0
+// Assignments: the list, and one assignment's page with who is graded, who is missing, running totals, student files and exports.
+
+import { api, type Assignment, type OverviewRow, type Profile, type RubricSummary, type WorkFile } from "../api.ts";
+import { formatFixed, formatMilli, gradingStatus } from "../logic.ts";
+import { go } from "../state.ts";
+import { confirmAction, dialog, fail, field, h, pickFiles, pickFolder, pickSave, status } from "../ui.ts";
+
+const WORK_EXTS = ["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "gif", "webp"];
+
+export async function assignmentsView(main: HTMLElement): Promise<void> {
+  const [list, rubrics] = await Promise.all([api.assignmentList(), api.rubricList()]);
+  const name = h("input", { type: "text", autocomplete: "off" });
+  const rubric = rubricSelect(rubrics, null);
+  const form = h(
+    "form",
+    {
+      class: "inline-form",
+      onsubmit: async (e: Event) => {
+        e.preventDefault();
+        if (!name.value.trim()) return status("Type a name for the assignment.", "error");
+        try {
+          const a = await api.assignmentCreate(name.value, rubric.value ? Number(rubric.value) : null);
+          status(`Added ${a.name}.`);
+          go({ view: "assignment", id: a.id });
+        } catch (err) {
+          fail(err);
+        }
+      },
+    },
+    field("New assignment", name),
+    field("Rubric", rubric),
+    h("button", { type: "submit", class: "primary" }, "Add assignment"),
+  );
+  main.append(
+    h("h1", { tabindex: "-1" }, "Assignments"),
+    list.length
+      ? h(
+          "ul",
+          { class: "card-list" },
+          list.map((a) =>
+            h(
+              "li",
+              {},
+              h("button", { type: "button", class: "card", onclick: () => go({ view: "assignment", id: a.id }) },
+                h("span", { class: "card-title" }, a.name),
+                h("span", { class: "card-meta" }, rubrics.find((r) => r.id === a.rubricId)?.name ?? "No rubric yet"),
+              ),
+            ),
+          ),
+        )
+      : h("p", {}, "No assignments yet. Add one below. If you have no rubric yet, build one under Rubrics first, or add it later."),
+    form,
+  );
+}
+
+function rubricSelect(rubrics: RubricSummary[], current: number | null): HTMLSelectElement {
+  return h(
+    "select",
+    {},
+    h("option", { value: "" }, "No rubric"),
+    rubrics.map((r) => h("option", { value: String(r.id), selected: r.id === current }, `${r.name} (${r.weighted ? "weighted" : formatMilli(r.max) + " points"})`)),
+  );
+}
+
+function statusCell(row: OverviewRow): HTMLElement {
+  const s = gradingStatus(row.scoredRows, row.total?.complete ?? false);
+  const label = s === "graded" ? "Graded" : s === "in progress" ? "In progress" : "Not started";
+  const mark = s === "graded" ? "✓" : s === "in progress" ? "◐" : "○";
+  return h("span", { class: `state state-${s.replace(" ", "-")}` }, h("span", { "aria-hidden": "true" }, mark + " "), label);
+}
+
+export async function assignmentView(main: HTMLElement, id: number): Promise<void> {
+  const [a, rubrics, rows, files, profiles] = await Promise.all([api.assignmentList().then((l) => l.find((x) => x.id === id)), api.rubricList(), api.overview(id), api.workList(id), api.profileList()]);
+  if (!a) {
+    go({ view: "assignments" });
+    return;
+  }
+  main.append(
+    h("p", { class: "crumbs" }, h("button", { type: "button", class: "link", onclick: () => go({ view: "assignments" }) }, "Assignments"), " / "),
+    h("h1", { tabindex: "-1" }, a.name),
+    settingsSection(a, rubrics),
+    studentsSection(a, rows, files),
+    exportSection(a, profiles, rows),
+  );
+}
+
+function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
+  const name = h("input", { type: "text", value: a.name });
+  const rubric = rubricSelect(rubrics, a.rubricId);
+  const rounding = h(
+    "select",
+    {},
+    [["none", "No rounding (exact total)"], ["tenth", "Round to one decimal"], ["whole", "Round to a whole number"]].map(([v, l]) => h("option", { value: v, selected: a.rounding === v }, l)),
+  );
+  const decimals = h("select", {}, [0, 1, 2, 3].map((d) => h("option", { value: String(d), selected: a.decimals === d }, String(d))));
+  const saveIt = async () => {
+    try {
+      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value) });
+      status("Assignment settings saved.");
+    } catch (e) {
+      fail(e);
+    }
+  };
+  for (const c of [name, rubric, rounding, decimals]) c.addEventListener("change", saveIt);
+  return h(
+    "details",
+    { class: "panel" },
+    h("summary", {}, "Assignment settings"),
+    h("div", { class: "grid-form" },
+      field("Name", name),
+      field("Rubric", rubric, "Changing the rubric keeps scores for criteria the two rubrics share only if they are the same rubric."),
+      field("Rounding of totals", rounding),
+      field("Decimals shown", decimals),
+    ),
+    h("button", {
+      type: "button",
+      class: "danger",
+      onclick: async () => {
+        if (await confirmAction(`Delete ${a.name} with all its scores, comments and copies of student files? The roster and rubric stay.`)) {
+          await api.assignmentDelete(a.id);
+          status(`Deleted ${a.name}.`);
+          go({ view: "assignments" });
+        }
+      },
+    }, "Delete assignment…"),
+  );
+}
+
+function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]): HTMLElement {
+  const graded = rows.filter((r) => gradingStatus(r.scoredRows, r.total?.complete ?? false) === "graded").length;
+  const missing = rows.filter((r) => r.files === 0).length;
+  const table = h(
+    "table",
+    { class: "data" },
+    h("caption", {}, `${rows.length} students: ${graded} graded, ${missing} with no work file`),
+    h("thead", {}, h("tr", {}, ["Student", "Work", "Status", "Total", ""].map((c) => h("th", { scope: "col" }, c)))),
+    h(
+      "tbody",
+      {},
+      rows.map((r) => {
+        const mine = files.filter((f) => f.studentId === r.studentId);
+        return h(
+          "tr",
+          {},
+          h("th", { scope: "row" }, r.name),
+          h("td", {}, mine.length ? mine.map((f) => f.originalName).join(", ") : h("span", { class: "state state-missing" }, h("span", { "aria-hidden": "true" }, "! "), "Missing")),
+          h("td", {}, statusCell(r)),
+          h("td", { class: "num" }, r.total && r.scoredRows ? `${formatFixed(r.total.value, a.decimals)}${r.total.weighted ? "%" : ""} / ${formatMilli(r.total.possible)}${r.total.weighted ? "%" : ""}` : "—"),
+          h(
+            "td",
+            { class: "actions" },
+            h("button", { type: "button", class: "primary small", "aria-label": `Grade ${r.name}`, disabled: !a.rubricId, onclick: () => go({ view: "grade", assignmentId: a.id, studentId: r.studentId }) }, "Grade"),
+            h("button", {
+              type: "button",
+              class: "small",
+              "aria-label": `Add a work file for ${r.name}`,
+              onclick: async () => {
+                const paths = await pickFiles(`Work by ${r.name}`, WORK_EXTS);
+                if (!paths.length) return;
+                try {
+                  await api.workAdd(a.id, r.studentId, paths);
+                  status(`Added ${paths.length} file(s) for ${r.name}.`);
+                  go({ view: "assignment", id: a.id });
+                } catch (e) {
+                  fail(e);
+                }
+              },
+            }, "Add file…"),
+          ),
+        );
+      }),
+    ),
+  );
+  const matchBtn = h("button", {
+    type: "button",
+    onclick: async () => {
+      const paths = await pickFiles("Student work files (names should include the student's name, ID or username)", WORK_EXTS);
+      if (!paths.length) return;
+      try {
+        const r = await api.workMatch(a.id, paths);
+        if (r.unmatched.length) {
+          await dialog(
+            "Some files did not match a student",
+            h("div", {}, h("p", {}, `${r.matched.length} file(s) were matched. These were not, because their names point to no student or to more than one. Add them from a student's row with Add file.`), h("ul", {}, r.unmatched.map((u) => h("li", {}, u)))),
+            [{ label: "OK", primary: true, run: () => undefined }],
+          );
+        } else status(`Matched all ${r.matched.length} file(s).`);
+        go({ view: "assignment", id: a.id });
+      } catch (e) {
+        fail(e);
+      }
+    },
+  }, "Add work files and match to students…");
+  return h(
+    "section",
+    { "aria-labelledby": "students-h" },
+    h("h2", { id: "students-h" }, "Students"),
+    !a.rubricId ? h("p", { class: "notice" }, "Choose a rubric in Assignment settings before grading.") : null,
+    rows.length ? h("div", { class: "button-row" }, matchBtn) : h("p", {}, "No students yet. Import a roster under Roster."),
+    rows.length ? h("div", { class: "table-wrap" }, table) : null,
+  );
+}
+
+function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[]): HTMLElement {
+  const combined = h("input", { type: "checkbox" });
+  const profile = h("select", {}, profiles.map((p) => h("option", { value: p.id }, p.name)));
+  const hint = h("p", { class: "hint", id: "profile-hint" });
+  const column = h("input", { type: "text", value: a.lmsColumn || a.name, "aria-describedby": "profile-hint" });
+  const showHint = () => {
+    const p = profiles.find((x) => x.id === profile.value);
+    hint.textContent = p ? `${p.description} ${p.columnHint}` : "";
+  };
+  profile.addEventListener("change", showHint);
+  showHint();
+  const anyScored = rows.some((r) => r.scoredRows > 0);
+  return h(
+    "section",
+    { "aria-labelledby": "export-h" },
+    h("h2", { id: "export-h" }, "Export"),
+    !anyScored ? h("p", {}, "Exports become useful once some students have scores.") : null,
+    h(
+      "div",
+      { class: "export-grid" },
+      h(
+        "div",
+        { class: "panel" },
+        h("h3", {}, "PDF grading forms"),
+        h("p", {}, "One form per scored student, in the layout of the grading form template. Forms are tagged for screen readers."),
+        h("label", { class: "check" }, combined, " One combined file for the whole class"),
+        h("button", {
+          type: "button",
+          class: "primary",
+          onclick: async () => {
+            const folder = await pickFolder("Folder for the PDF forms");
+            if (!folder) return;
+            status("Writing PDF forms…");
+            try {
+              const r = await api.exportForms(a.id, folder, combined.checked, null);
+              status(`Wrote ${r.files.length} PDF file(s) to ${folder}.`);
+            } catch (e) {
+              fail(e);
+            }
+          },
+        }, "Write PDF forms…"),
+      ),
+      h(
+        "div",
+        { class: "panel" },
+        h("h3", {}, "Grade file for your learning management system"),
+        field("System", profile),
+        field("Grade column name", column),
+        hint,
+        h("button", {
+          type: "button",
+          class: "primary",
+          onclick: async () => {
+            const path = await pickSave("Save the grade file", `${a.name} grades (${profile.value}).csv`, ["csv"]);
+            if (!path) return;
+            try {
+              const r = await api.exportGrades(a.id, profile.value, column.value, path);
+              const notes: string[] = [];
+              if (r.unscored.length) notes.push(`${r.unscored.length} with no score (left blank)`);
+              if (r.incomplete.length) notes.push(`${r.incomplete.length} not fully scored`);
+              if (r.missingIds.length) notes.push(`${r.missingIds.length} missing the ID this system matches on`);
+              status(`Saved grades for ${r.rows} students${notes.length ? ": " + notes.join("; ") : ""}. Upload the file to your system by hand.`);
+              if (r.missingIds.length) {
+                await dialog("Some students cannot be matched on import", h("div", {}, h("p", {}, "These students have none of the IDs this system uses to match rows. Add the ID in the roster, then export again."), h("ul", {}, r.missingIds.map((n) => h("li", {}, n)))), [{ label: "OK", primary: true, run: () => undefined }]);
+              }
+            } catch (e) {
+              fail(e);
+            }
+          },
+        }, "Save grade file…"),
+      ),
+      h(
+        "div",
+        { class: "panel" },
+        h("h3", {}, "Class summary"),
+        h("p", {}, "Each student's scores, criterion averages and the score distribution, as a CSV for a spreadsheet."),
+        h("button", {
+          type: "button",
+          onclick: async () => {
+            const path = await pickSave("Save the class summary", `${a.name} summary.csv`, ["csv"]);
+            if (!path) return;
+            try {
+              await api.exportSummary(a.id, path);
+              status(`Saved the class summary to ${path}.`);
+            } catch (e) {
+              fail(e);
+            }
+          },
+        }, "Save class summary…"),
+      ),
+    ),
+  );
+}

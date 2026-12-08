@@ -1,0 +1,140 @@
+// SPDX-License-Identifier: Apache-2.0
+// Development only: an in-memory stand-in for the Rust commands, with synthetic students and a synthetic paper, so the interface can be
+// checked in a plain browser. Totals here are simple sums; the real arithmetic is in src-tauri/src/score.rs and tested there.
+
+type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const db: Any = {
+  course: { name: "COMM 101 (sample)", dir: "C:/Grading/COMM 101", syncWarning: null },
+  rubrics: [
+    {
+      id: 1, name: "Informative speech outline", weighted: false,
+      criteria: [
+        { id: 10, title: "Introduction", description: "Opens the speech and previews it.", max: 0, weight: null, levels: [], subrows: [
+          { id: 100, letter: "A", title: "Attention getter", max: 5000, levels: [
+            { id: 1000, label: "Exemplary", score: 5000, description: "Vivid and tied to the topic." },
+            { id: 1001, label: "Proficient", score: 4000, description: "Clear but loosely tied." },
+            { id: 1002, label: "Developing", score: 2500, description: "Present but generic." }] },
+          { id: 101, letter: "B", title: "Thesis", max: 5000, levels: [
+            { id: 1010, label: "Exemplary", score: 5000, description: "One clear sentence." },
+            { id: 1011, label: "Developing", score: 2500, description: "Vague." }] },
+        ] },
+        { id: 11, title: "Body", description: "", max: 20000, weight: null, subrows: [], levels: [
+          { id: 1100, label: "Exemplary", score: 20000, description: "Three well-supported points." },
+          { id: 1101, label: "Proficient", score: 16000, description: "Supported, with small gaps." },
+          { id: 1102, label: "Developing", score: 12000, description: "Thin support." }] },
+      ],
+    },
+  ],
+  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "" }],
+  students: [
+    { id: 1, name: "Ada Quill", sortName: "Quill, Ada", firstName: "Ada", lastName: "Quill", sisId: "10042", email: "aquill@example.edu", username: "aquill", lmsId: "501", section: "01" },
+    { id: 2, name: "Bo Reyes", sortName: "Reyes, Bo", firstName: "Bo", lastName: "Reyes", sisId: "10043", email: "breyes@example.edu", username: "breyes", lmsId: "502", section: "01" },
+    { id: 3, name: "Cy Tran", sortName: "Tran, Cy", firstName: "Cy", lastName: "Tran", sisId: "10044", email: "ctran@example.edu", username: "ctran", lmsId: "503", section: "02" },
+  ],
+  work: [{ id: 1, assignmentId: 1, studentId: 1, originalName: "quill_outline.docx", path: "C:/Grading/x.docx" }],
+  scores: [] as Any[],
+  notes: {} as Record<string, string>,
+  comments: [
+    { id: 1, code: "thesis", title: "Thesis", text: "State your thesis in one sentence at the end of the introduction.", criterionId: 10, levelId: 1011, tags: "intro", uses: 3 },
+    { id: 2, code: "support", title: "Support", text: "Each main point needs at least one cited source.", criterionId: 11, levelId: null, tags: "body, sources", uses: 7 },
+    { id: 3, code: "", title: "", text: "Each main point needs at least one cited source!", criterionId: null, levelId: null, tags: "", uses: 0 },
+  ],
+};
+
+function rows(a: number, s: number) {
+  return db.scores.filter((x: Any) => x.a === a && x.s === s).map((x: Any) => ({ criterionId: x.c, subrowId: x.sub, levelId: x.levelId, score: x.score, comment: x.comment }));
+}
+function total(a: number, s: number) {
+  const r = db.rubrics[0];
+  const rs = rows(a, s);
+  let value = 0, possible = 0, complete = true;
+  for (const c of r.criteria) {
+    const parts = c.subrows.length ? c.subrows.map((x: Any) => [x.id, x.max]) : [[0, c.max]];
+    for (const [sub, max] of parts) {
+      possible += max;
+      const row = rs.find((x: Any) => x.criterionId === c.id && x.subrowId === sub);
+      if (row?.score != null) value += row.score; else complete = false;
+    }
+  }
+  return { criteria: [], value, possible, weighted: false, complete };
+}
+function sheet(a: number, s: number) {
+  return { assignmentId: a, studentId: s, rows: rows(a, s), additional: db.notes[`${a}:${s}`] ?? "", total: total(a, s) };
+}
+function upsert(a: number, s: number, c: number, sub: number) {
+  let x = db.scores.find((y: Any) => y.a === a && y.s === s && y.c === c && y.sub === sub);
+  if (!x) db.scores.push((x = { a, s, c, sub, levelId: null, score: null, comment: "", auto: "" }));
+  return x;
+}
+const paper = [
+  { text: "The Quiet Power of Sleep", headingLevel: null, alignment: "center", bold: true },
+  { text: "Sleep shapes memory (Lark & Oduya, 2021). Short sleepers recall less, as Hale et al. (2019) found.", firstLineIndentTwips: 720 },
+  { text: "Students who nap \"remember more words\" (Ibarra, 2020).", firstLineIndentTwips: 720 },
+  { text: "References", headingLevel: 1, alignment: "center", bold: true },
+  { text: "Lark, P., & Oduya, T. (2021). Sleep and recall. Journal of Invented Studies, 4(2), 1-9. https://doi.org/10.5555/abc", hangingIndentTwips: 720 },
+].map((p) => ({ style: null, headingLevel: null, alignment: "left", firstLineIndentTwips: 0, hangingIndentTwips: 0, lineSpacing: 2, font: "Times New Roman", fontSizePt: 12, bold: false, italic: false, ...p }));
+
+const handlers: Record<string, (args: Any) => Any> = {
+  course_info: () => db.course,
+  privacy_status: () => ({ localOnly: true, syncWarning: null }),
+  rubric_list: () => db.rubrics.map((r: Any) => ({ id: r.id, name: r.name, criteria: r.criteria.length, max: 30000, weighted: r.weighted })),
+  rubric_get: ({ id }) => structuredClone(db.rubrics.find((r: Any) => r.id === id)),
+  rubric_save: ({ rubric }) => {
+    let n = 5000;
+    const fix = (o: Any) => { if (o.id == null) o.id = n++; };
+    fix(rubric);
+    for (const c of rubric.criteria) { fix(c); c.levels.forEach(fix); for (const s of c.subrows) { fix(s); s.levels.forEach(fix); } }
+    db.rubrics = db.rubrics.filter((r: Any) => r.id !== rubric.id).concat([structuredClone(rubric)]);
+    return rubric;
+  },
+  assignment_list: () => db.assignments,
+  assignment_update: ({ assignment }) => assignment,
+  student_list: () => db.students,
+  work_list: ({ assignmentId }) => db.work.filter((w: Any) => w.assignmentId === assignmentId),
+  work_view: () => ({ kind: "text", paragraphs: paper, formatted: true }),
+  overview: ({ assignmentId }) => db.students.map((s: Any) => {
+    const t = total(assignmentId, s.id);
+    return { studentId: s.id, name: s.name, files: db.work.filter((w: Any) => w.studentId === s.id).length, scoredRows: rows(assignmentId, s.id).filter((r: Any) => r.score != null).length, total: t };
+  }),
+  grade_get: ({ assignmentId, studentId }) => sheet(assignmentId, studentId),
+  grade_set_score: ({ assignmentId, studentId, criterionId, subrowId, levelId, score }) => {
+    const x = upsert(assignmentId, studentId, criterionId, subrowId);
+    const r = db.rubrics[0];
+    const all = r.criteria.flatMap((c: Any) => c.levels.concat(c.subrows.flatMap((s: Any) => s.levels)));
+    x.levelId = levelId;
+    x.score = levelId != null && score == null ? all.find((l: Any) => l.id === levelId).score : score;
+    const fill = db.comments.find((c: Any) => c.levelId === levelId);
+    if (levelId != null && (x.comment === "" || x.comment === x.auto)) { x.comment = fill?.text ?? ""; x.auto = x.comment; }
+    return sheet(assignmentId, studentId);
+  },
+  grade_set_comment: ({ assignmentId, studentId, criterionId, subrowId, text }) => { upsert(assignmentId, studentId, criterionId, subrowId).comment = text; },
+  grade_set_additional: ({ assignmentId, studentId, text }) => { db.notes[`${assignmentId}:${studentId}`] = text; },
+  comment_list: () => db.comments,
+  comment_use: ({ id }) => { const c = db.comments.find((x: Any) => x.id === id); c.uses++; return c.text; },
+  comment_save: ({ comment }) => { if (comment.id == null) { comment.id = db.comments.length + 1; db.comments.push(comment); } else db.comments = db.comments.map((c: Any) => (c.id === comment.id ? comment : c)); return comment; },
+  comment_duplicates: () => [{ a: 2, b: 3, similarity: 90 }],
+  comment_history: () => [],
+  profile_list: () => [
+    { id: "canvas", name: "Canvas", description: "Canvas gradebook columns.", columnHint: "Use the column heading from a Canvas export." },
+    { id: "moodle", name: "Moodle", description: "Moodle import with feedback.", columnHint: "Any heading works." },
+  ],
+  apa_palette: () => [
+    { code: "apa-amp", title: "Ampersand in narrative citations", text: "In a narrative citation, write \"and\" between the authors; use \"&\" only inside parentheses.", tags: ["citations"] },
+    { code: "apa-missing-ref", title: "Citation missing from references", text: "Every source you cite in the text needs an entry in the reference list.", tags: ["references"] },
+  ],
+  apa_review: () => [
+    { rule: "cite.missing-reference", severity: "error", paragraph: 1, start: 59, end: 77, message: "Hale et al. (2019) is cited but has no entry in the reference list.", palette_code: "apa-missing-ref" },
+    { rule: "cite.quote-locator", severity: "warning", paragraph: 2, start: 39, end: 52, message: "A direct quotation needs a page or paragraph number.", palette_code: null },
+  ],
+};
+
+(window as Any).__TAURI_INTERNALS__ = {
+  invoke: async (cmd: string, args: Any) => {
+    const f = handlers[cmd];
+    if (!f) throw `The preview has no stand-in for ${cmd}.`;
+    return structuredClone(f(args ?? {}));
+  },
+  transformCallback: () => 0,
+  convertFileSrc: (p: string) => p,
+};

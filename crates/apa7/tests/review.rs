@@ -1,0 +1,477 @@
+//! Integration tests on synthetic papers. All names, titles and sources are invented.
+
+use apa7::{palette, review, rules, Alignment, Document, Finding, Paragraph, Severity};
+use std::collections::HashSet;
+
+const CLEAN: &str = include_str!("fixtures/clean_paper.md");
+const PLANTED: &str = include_str!("fixtures/planted_errors.md");
+const FALSE_POS: &str = include_str!("fixtures/false_positives.md");
+
+/// The flagged text of a finding.
+fn span(doc: &Document, f: &Finding) -> String {
+    match (f.paragraph, f.start, f.end) {
+        (Some(p), Some(s), Some(e)) => doc.paragraphs[p].text.chars().skip(s).take(e - s).collect(),
+        _ => String::new(),
+    }
+}
+
+fn describe(doc: &Document, fs: &[Finding]) -> String {
+    fs.iter()
+        .map(|f| format!("{} p{:?} [{}]", f.rule, f.paragraph, span(doc, f)))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[test]
+fn clean_paper_has_no_findings() {
+    let doc = Document::from_text(CLEAN);
+    let fs = review(&doc);
+    assert!(
+        fs.is_empty(),
+        "unexpected findings:\n{}",
+        describe(&doc, &fs)
+    );
+}
+
+#[test]
+fn false_positive_traps_stay_quiet() {
+    let doc = Document::from_text(FALSE_POS);
+    let fs = review(&doc);
+    assert!(
+        fs.is_empty(),
+        "unexpected findings:\n{}",
+        describe(&doc, &fs)
+    );
+}
+
+#[test]
+fn planted_errors_fire_exactly_where_expected() {
+    let doc = Document::from_text(PLANTED);
+    let fs = review(&doc);
+    let p = |start: &str| {
+        doc.paragraphs
+            .iter()
+            .position(|x| x.text.starts_with(start))
+            .unwrap_or_else(|| panic!("no paragraph starting {start}"))
+    };
+    let expected: Vec<(&str, usize, &str)> = vec![
+        ("cite.parenthetical-and", p("Researchers have"), "and"),
+        ("cite.narrative-ampersand", p("Researchers have"), "&"),
+        ("cite.et-al-format", p("One team"), "et al"),
+        ("cite.missing-comma", p("One team"), "Tanaka 2018"),
+        ("cite.et-al-format", p("One team"), "et. al."),
+        (
+            "cite.et-al-needed",
+            p("A broad review"),
+            "Abara, Lindgren, & Wexley",
+        ),
+        (
+            "cite.quote-locator",
+            p("A broad review"),
+            "\"a muscle that weakens with disuse\"",
+        ),
+        ("cite.long-quote", p("One survey"), ""),
+        (
+            "cite.missing-reference",
+            p("Earlier work"),
+            "Grummond, 2012",
+        ),
+        (
+            "cite.reference-mismatch",
+            p("Earlier work"),
+            "Pellegrino, 2011",
+        ),
+        ("prose.numeral-start", p("Earlier work"), "12"),
+        ("refs.label", p("Reference List"), "Reference List"),
+        ("ref.et-al", p("Abara, N."), "et al"),
+        ("ref.ampersand", p("Ferreira, L."), "Ferreira, L., Blom, H."),
+        (
+            "ref.doi-format",
+            p("Ferreira, L."),
+            "doi:10.5555/cmr.2016.041",
+        ),
+        (
+            "ref.order",
+            p("Marchetti, R."),
+            "Marchetti, R., & Oyelaran, F.",
+        ),
+        (
+            "ref.doi-format",
+            p("Marchetti, R."),
+            "http://dx.doi.org/10.5555/mpl.2019.113",
+        ),
+        (
+            "ref.same-author-year",
+            p("Holloway, J. (2014). Rebuilding"),
+            "Holloway, J.",
+        ),
+        ("refs.uncited", p("Quigley, S."), "Quigley, S."),
+        ("ref.retrieved-from", p("Tanaka, H."), "Retrieved from"),
+        ("ref.missing-year", p("Vance, T."), "Vance, T."),
+    ];
+    let mut actual: Vec<(&str, usize, String)> = fs
+        .iter()
+        .map(|f| {
+            let s = if f.rule == "cite.long-quote" {
+                String::new()
+            } else {
+                span(&doc, f)
+            };
+            (f.rule, f.paragraph.unwrap(), s)
+        })
+        .collect();
+    let mut want: Vec<(&str, usize, String)> = expected
+        .iter()
+        .map(|(r, p, s)| (*r, *p, s.to_string()))
+        .collect();
+    actual.sort();
+    want.sort();
+    assert_eq!(actual, want, "\nfull output:\n{}", describe(&doc, &fs));
+
+    // Severities come from the rule table.
+    let missing = fs
+        .iter()
+        .find(|f| f.rule == "cite.missing-reference")
+        .unwrap();
+    assert_eq!(missing.severity, Severity::Error);
+    let numeral = fs.iter().find(|f| f.rule == "prose.numeral-start").unwrap();
+    assert_eq!(numeral.severity, Severity::Note);
+}
+
+#[test]
+fn every_palette_code_exists_and_palette_is_sound() {
+    let pal = palette();
+    assert!(
+        (25..=35).contains(&pal.len()),
+        "palette has {} comments",
+        pal.len()
+    );
+    let codes: HashSet<&str> = pal.iter().map(|c| c.code.as_str()).collect();
+    assert_eq!(codes.len(), pal.len(), "duplicate palette codes");
+    for r in rules() {
+        assert!(
+            codes.contains(r.palette_code.as_str()),
+            "rule {} points to missing code {}",
+            r.id,
+            r.palette_code
+        );
+    }
+    for c in &pal {
+        assert!(
+            c.code
+                .chars()
+                .all(|ch| ch.is_ascii_lowercase() || ch.is_ascii_digit() || ch == '-'),
+            "bad code {}",
+            c.code
+        );
+        assert!(!c.title.is_empty() && !c.text.is_empty() && !c.tags.is_empty());
+        for s in [&c.title, &c.text] {
+            assert!(
+                !s.contains('\u{2014}') && !s.contains('\u{2013}'),
+                "dash in {}",
+                c.code
+            );
+        }
+    }
+    // Findings from every fixture carry palette codes that exist.
+    for src in [CLEAN, PLANTED, FALSE_POS] {
+        for f in review(&Document::from_text(src)) {
+            let code = f.palette_code.expect("palette code");
+            assert!(
+                codes.contains(code),
+                "finding {} uses missing code {code}",
+                f.rule
+            );
+        }
+    }
+    for f in review(&formatted(true)) {
+        assert!(codes.contains(f.palette_code.unwrap()));
+    }
+}
+
+#[test]
+fn readme_has_no_em_dashes_and_lists_every_rule() {
+    let readme = include_str!("../README.md");
+    assert!(!readme.contains('\u{2014}'));
+    for r in rules() {
+        assert!(
+            readme.contains(&format!("`{}`", r.id)),
+            "README misses {}",
+            r.id
+        );
+    }
+}
+
+// ---------- formatting ----------
+
+fn para(text: &str, f: impl FnOnce(&mut Paragraph)) -> Paragraph {
+    let mut p = Paragraph {
+        text: text.to_string(),
+        style: Some("Normal".into()),
+        alignment: Some(Alignment::Left),
+        line_spacing: Some(2.0),
+        font: Some("Times New Roman".into()),
+        font_size_pt: Some(12.0),
+        bold: Some(false),
+        italic: Some(false),
+        first_line_indent_twips: Some(0),
+        ..Default::default()
+    };
+    f(&mut p);
+    p
+}
+
+const BODY: &str = "Commuter students often study on the bus, and the habit seems to help them keep up with weekly reading (Okonkwo, 2018).";
+
+/// A formatted paper; `bad` plants one of each formatting problem.
+fn formatted(bad: bool) -> Document {
+    let centered_bold = |p: &mut Paragraph| {
+        p.alignment = Some(Alignment::Center);
+        p.bold = Some(true);
+    };
+    let paragraphs = vec![
+        para("Reading on the Way to Class", |p| {
+            p.style = Some("Title".into());
+            centered_bold(p);
+            if bad {
+                p.alignment = Some(Alignment::Left);
+                p.bold = Some(false);
+            }
+        }),
+        para("Jordan Abeyta", |p| p.alignment = Some(Alignment::Center)),
+        para("Reading on the Way to Class", centered_bold),
+        para(BODY, |p| {
+            p.first_line_indent_twips = Some(720);
+            if bad {
+                p.line_spacing = Some(1.0);
+            }
+        }),
+        para("Method", |p| {
+            p.style = Some("Heading 1".into());
+            centered_bold(p);
+            if bad {
+                p.alignment = Some(Alignment::Left);
+            }
+        }),
+        para(BODY, |p| p.first_line_indent_twips = Some(if bad { 0 } else { 720 })),
+        para("Participants", |p| {
+            p.style = Some(if bad { "Heading 3" } else { "Heading 2" }.into());
+            p.bold = Some(true);
+        }),
+        para(BODY, |p| {
+            p.first_line_indent_twips = Some(720);
+            if bad {
+                p.alignment = Some(Alignment::Justify);
+            }
+        }),
+        para("References", |p| {
+            centered_bold(p);
+            if bad {
+                p.bold = Some(false);
+            }
+        }),
+        para("Okonkwo, B. (2018). Reading in transit. Journal of Commuter Studies, 3(2), 14-29. https://doi.org/10.5555/jcs.2018.032", |p| {
+            p.first_line_indent_twips = None;
+            p.hanging_indent_twips = Some(if bad { 0 } else { 720 });
+        }),
+    ];
+    let mut doc = Document { paragraphs };
+    if bad {
+        for p in &mut doc.paragraphs {
+            p.font = Some("Comic Sans MS".into());
+        }
+    }
+    doc
+}
+
+#[test]
+fn well_formatted_paper_is_clean() {
+    let doc = formatted(false);
+    let fs = review(&doc);
+    assert!(
+        fs.is_empty(),
+        "unexpected findings:\n{}",
+        describe(&doc, &fs)
+    );
+}
+
+#[test]
+fn formatting_problems_are_found() {
+    let doc = formatted(true);
+    let fs = review(&doc);
+    let mut got: Vec<(&str, usize)> = fs.iter().map(|f| (f.rule, f.paragraph.unwrap())).collect();
+    got.sort();
+    let mut want = vec![
+        ("format.title", 0),
+        ("format.font", 0),
+        ("format.line-spacing", 3),
+        ("format.heading-l1", 4),
+        ("format.first-line-indent", 5),
+        ("heading.skipped-level", 6),
+        ("format.heading-level", 6),
+        ("format.justified", 7),
+        ("format.references-label", 8),
+        ("ref.hanging-indent", 9),
+    ];
+    want.sort();
+    assert_eq!(got, want, "\n{}", describe(&doc, &fs));
+    let font = fs.iter().find(|f| f.rule == "format.font").unwrap();
+    assert_eq!(font.severity, Severity::Note);
+}
+
+#[test]
+fn plain_text_gets_no_formatting_findings() {
+    let mut doc = formatted(true);
+    for p in &mut doc.paragraphs {
+        *p = Paragraph::new(p.text.clone());
+    }
+    let fs = review(&doc);
+    assert!(
+        fs.iter().all(|f| !f.rule.starts_with("format.")),
+        "{}",
+        describe(&doc, &fs)
+    );
+}
+
+// ---------- citation details ----------
+
+fn doc_with_refs(body: &[&str], refs: &[&str]) -> Document {
+    let mut lines = vec!["A Short Test Paper".to_string()];
+    lines.extend(body.iter().map(|s| s.to_string()));
+    lines.push("References".into());
+    lines.extend(refs.iter().map(|s| s.to_string()));
+    Document::from_text(&lines.join("\n"))
+}
+
+#[test]
+fn diacritics_and_hyphens_match_and_offsets_are_chars() {
+    let doc = doc_with_refs(
+        &["Müller (2020) disagreed with Muller-Haas (2019), and Ødegård (2018) agreed with neither."],
+        &[
+            "Muller, K. (2020). First title. Press.",
+            "Müller-Haas, R. (2019). Second title. Press.",
+        ],
+    );
+    let fs = review(&doc);
+    assert_eq!(fs.len(), 1, "{}", describe(&doc, &fs));
+    assert_eq!(fs[0].rule, "cite.missing-reference");
+    assert_eq!(span(&doc, &fs[0]), "Ødegård (2018)");
+}
+
+#[test]
+fn secondary_and_personal_communication_citations() {
+    let doc = doc_with_refs(
+        &["Early findings were mixed (Hargrove, 1998, as cited in Lindell, 2019). One teacher agreed (P. Ruiz, personal communication, May 2, 2025)."],
+        &["Lindell, M. (2019). A review of reviews. Press."],
+    );
+    let fs = review(&doc);
+    // Hargrove is the original work: only Lindell, the source actually read, belongs in
+    // the list. The personal communication needs no entry.
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+    let doc = doc_with_refs(
+        &["Hargrove (1998, as cited in Lindell, 2019) disagreed."],
+        &["Lindell, M. (2019). A review of reviews. Press."],
+    );
+    let fs = review(&doc);
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}
+
+#[test]
+fn personal_communication_in_reference_list() {
+    let doc = doc_with_refs(
+        &["The coach explained the schedule (Ruiz, 2025)."],
+        &["Ruiz, P. (2025). Personal communication with the author."],
+    );
+    let fs = review(&doc);
+    assert!(
+        fs.iter().any(|f| f.rule == "ref.personal-communication"),
+        "{}",
+        describe(&doc, &fs)
+    );
+}
+
+#[test]
+fn missing_reference_list() {
+    let doc =
+        Document::from_text("A Title\nSleep matters (Smith, 2020).\nMore text (Lee & Park, 2019).");
+    let fs = review(&doc);
+    assert_eq!(fs.len(), 1, "{}", describe(&doc, &fs));
+    assert_eq!(fs[0].rule, "refs.missing-list");
+    assert_eq!(fs[0].paragraph, None);
+}
+
+#[test]
+fn year_letters_must_match() {
+    let doc = doc_with_refs(
+        &["Two papers (Ito, 2020a, 2020b) and a third (Ito, 2020)."],
+        &[
+            "Ito, N. (2020a). Alpha. Press.",
+            "Ito, N. (2020b). Beta. Press.",
+        ],
+    );
+    let fs = review(&doc);
+    assert_eq!(fs.len(), 1, "{}", describe(&doc, &fs));
+    assert_eq!(fs[0].rule, "cite.reference-mismatch");
+    assert_eq!(span(&doc, &fs[0]), "Ito, 2020");
+}
+
+#[test]
+fn reference_entries_split_across_lines_are_joined() {
+    let doc = doc_with_refs(
+        &["See the earlier report (Okeke & Brandt, 2016)."],
+        &[
+            "Okeke, A., & Brandt, S. (2016). A long title that wrapped onto",
+            "a second line in the source file. Journal of Examples, 4(1), 1-9.",
+            "https://doi.org/10.5555/je.2016.041",
+        ],
+    );
+    let fs = review(&doc);
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}
+
+#[test]
+fn group_author_with_and_in_name_is_not_flagged() {
+    let doc = doc_with_refs(
+        &["Guidance changed (Council for Rest and Recovery, 2021)."],
+        &["Council for Rest and Recovery. (2021). Guidance. https://www.example.org/guide"],
+    );
+    let fs = review(&doc);
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}
+
+#[test]
+fn findings_round_trip_through_json() {
+    let doc = Document::from_text(PLANTED);
+    let fs = review(&doc);
+    let json = serde_json::to_string(&fs).unwrap();
+    let back: Vec<Finding> = serde_json::from_str(&json).unwrap();
+    assert_eq!(fs, back);
+    let djson = serde_json::to_string(&formatted(true)).unwrap();
+    assert!(djson.contains("\"justify\""));
+    let d2: Document = serde_json::from_str(&djson).unwrap();
+    assert_eq!(d2, formatted(true));
+    // Paragraph fields are optional in JSON.
+    let p: Paragraph = serde_json::from_str(r#"{"text":"Hello"}"#).unwrap();
+    assert_eq!(p, Paragraph::new("Hello"));
+}
+
+#[test]
+fn varied_citation_forms_match() {
+    let doc = doc_with_refs(
+        &[
+            "In Halloran (2020), the idea first appears. According to the National Council on Rest (2018), it holds.",
+            "The work of van der Berg (2019) extends it, and Halloran et al.'s (2021) replication agrees (Halloran et al., 2021, pp. 4-5).",
+            "Two newer sources agree (Ostrowski, n.d.; Ostrowski, in press; see also NCR, 2018).",
+        ],
+        &[
+            "Halloran, D. (2020). First. Press.",
+            "Halloran, D., Weiss, F., & Quon, J. (2021). Second. Press.",
+            "National Council on Rest. (2018). Guidance. https://www.example.org/ncr",
+            "Ostrowski, L. (n.d.). Undated. https://www.example.org/o1",
+            "Ostrowski, L. (in press). Forthcoming. Journal of Rest.",
+            "van der Berg, A. (2019). Third. Press.",
+        ],
+    );
+    let fs = review(&doc);
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}

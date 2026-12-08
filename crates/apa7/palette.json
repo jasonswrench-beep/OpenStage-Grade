@@ -1,0 +1,212 @@
+[
+  {
+    "code": "apa-missing-ref",
+    "title": "Citation has no reference entry",
+    "text": "This source is cited in your paper, but I could not find it in your reference list. Every source you cite in the text needs a matching entry under References, so please add it (or check that the author's name and year are spelled the same way in both places).",
+    "tags": ["citations", "references"]
+  },
+  {
+    "code": "apa-uncited-ref",
+    "title": "Reference never cited",
+    "text": "This entry appears in your reference list, but I could not find a citation for it in the paper. The reference list should hold only the sources you actually cite, so either cite it where you use its ideas or remove it.",
+    "tags": ["citations", "references"]
+  },
+  {
+    "code": "apa-cite-mismatch",
+    "title": "Citation and reference do not agree",
+    "text": "The author or year in this citation does not quite match the reference entry. Your reader uses the name and year to find the source, so make them identical in both places (including any a or b after the year).",
+    "tags": ["citations", "references"]
+  },
+  {
+    "code": "apa-no-ref-list",
+    "title": "Reference list missing",
+    "text": "Your paper cites sources but does not include a reference list. Add a page titled References at the end of the paper with a full entry for each source you cited.",
+    "tags": ["references"]
+  },
+  {
+    "code": "apa-ref-label",
+    "title": "References label",
+    "text": "Label your source list with the word References (not Bibliography, Works Cited or Reference List). Put the label in bold, centered at the top of a new page.",
+    "tags": ["references", "formatting"]
+  },
+  {
+    "code": "apa-ref-newpage",
+    "title": "Start references on a new page",
+    "text": "Start the reference list on a new page after the last page of your text. A page break (rather than a series of blank lines) keeps it in place if you edit the paper later.",
+    "tags": ["references", "formatting"]
+  },
+  {
+    "code": "apa-narrative-and",
+    "title": "Use \"and\" in narrative citations",
+    "text": "When the authors' names are part of your sentence, write out the word \"and\" between them, for example: Reyes and Moss (2021) found. Save the & symbol for citations inside parentheses.",
+    "tags": ["citations"]
+  },
+  {
+    "code": "apa-paren-amp",
+    "title": "Use & inside parentheses",
+    "text": "Inside parentheses, join two author names with the & symbol instead of the word \"and\", for example: (Reyes & Moss, 2021).",
+    "tags": ["citations"]
+  },
+  {
+    "code": "apa-etal-format",
+    "title": "Writing \"et al.\"",
+    "text": "Write et al. with no period after \"et\" and a period after \"al\" (it is short for a Latin phrase meaning \"and others\"). For example: (Okafor et al., 2019).",
+    "tags": ["citations"]
+  },
+  {
+    "code": "apa-etal",
+    "title": "Use et al. for three or more authors",
+    "text": "For a source with three or more authors, APA 7 gives only the first author's surname followed by et al., starting with the very first citation. For example: Lindqvist et al. (2020) or (Lindqvist et al., 2020).",
+    "tags": ["citations"]
+  },
+  {
+    "code": "apa-cite-comma",
+    "title": "Comma between author and year",
+    "text": "In a parenthetical citation, put a comma between the author and the year, for example: (Tanaka, 2018).",
+    "tags": ["citations"]
+  },
+  {
+    "code": "apa-quote-page",
+    "title": "Page number for a direct quotation",
+    "text": "When you quote a source word for word, add the page number to the citation so your reader can find the passage, for example: (Holloway, 2014, p. 12). For sources without page numbers, use a paragraph number instead (para. 3).",
+    "tags": ["citations", "quotations"]
+  },
+  {
+    "code": "apa-block-quote",
+    "title": "Block quotation for 40 or more words",
+    "text": "A quotation of 40 words or more should be set as a block quotation: start it on a new line, indent the whole passage 0.5 inch, and leave out the quotation marks. The citation goes after the final punctuation. Also consider whether a shorter quote or a paraphrase would serve you better.",
+    "tags": ["citations", "quotations", "formatting"]
+  },
+  {
+    "code": "apa-secondary",
+    "title": "Secondary sources",
+    "text": "If you read about a study in another author's work rather than reading the original, name the original in your sentence and cite the source you actually read with \"as cited in\", for example: (Ferreira, 2009, as cited in Blom, 2016). Only the source you read goes in your reference list.",
+    "tags": ["citations", "references"]
+  },
+  {
+    "code": "apa-personal-comm",
+    "title": "Personal communications",
+    "text": "Interviews, emails, conversations and similar sources your reader cannot look up are cited in the text only, for example: (D. Moss, personal communication, March 2, 2025). Leave them out of the reference list.",
+    "tags": ["citations", "references"]
+  },
+  {
+    "code": "apa-group-author",
+    "title": "Group authors and abbreviations",
+    "text": "When an organization is the author, write its full name in the first citation and introduce any abbreviation in brackets, for example: (National Literacy Council [NLC], 2022). After that you may use the abbreviation alone. In the reference list, always spell out the full name.",
+    "tags": ["citations", "references"]
+  },
+  {
+    "code": "apa-same-year",
+    "title": "Same author, same year",
+    "text": "You have two or more works by the same author from the same year. Add lowercase letters after the year (2019a, 2019b), assigned in alphabetical order by title, and use the same letters in your in-text citations so the reader can tell them apart.",
+    "tags": ["references", "citations"]
+  },
+  {
+    "code": "apa-ref-order",
+    "title": "Alphabetical order of references",
+    "text": "Arrange the reference list in alphabetical order by the surname of the first author (or the first word of a group author's name). Please move this entry to its correct place in the list.",
+    "tags": ["references"]
+  },
+  {
+    "code": "apa-ref-date",
+    "title": "Date in a reference entry",
+    "text": "Each reference entry needs the publication date in parentheses right after the author names, followed by a period, for example: (2021). If the source has no date, write (n.d.).",
+    "tags": ["references"]
+  },
+  {
+    "code": "apa-retrieved",
+    "title": "\"Retrieved from\" not needed",
+    "text": "APA 7 no longer puts \"Retrieved from\" in front of a URL. End the entry with the URL itself. A retrieval date is only needed for pages that are meant to change over time.",
+    "tags": ["references"]
+  },
+  {
+    "code": "apa-doi",
+    "title": "DOI format",
+    "text": "Write a DOI as a full link that starts with https://doi.org/ followed by the number, for example: https://doi.org/10.5555/abcd.2020.01. Drop older labels such as \"doi:\" and \"dx.doi.org\".",
+    "tags": ["references"]
+  },
+  {
+    "code": "apa-hanging-indent",
+    "title": "Hanging indent for references",
+    "text": "Format each reference entry with a 0.5 inch hanging indent: the first line starts at the margin and the following lines are indented. In Word, use the paragraph settings (Special: Hanging) instead of tabs or spaces.",
+    "tags": ["references", "formatting"]
+  },
+  {
+    "code": "apa-ref-amp",
+    "title": "& before the last author",
+    "text": "In a reference entry with two or more authors, put an & before the last author's name, with a comma after the previous author's initials, for example: Reyes, P., & Moss, D.",
+    "tags": ["references"]
+  },
+  {
+    "code": "apa-ref-authors",
+    "title": "List the authors in the reference",
+    "text": "In the reference list, name every author (up to 20) instead of using et al. The short et al. form belongs only in your in-text citations.",
+    "tags": ["references"]
+  },
+  {
+    "code": "apa-double-space",
+    "title": "Double spacing",
+    "text": "Double-space the whole paper, including the title page, block quotations and reference list. Check that there is no extra space added before or after paragraphs.",
+    "tags": ["formatting"]
+  },
+  {
+    "code": "apa-font",
+    "title": "Font choice",
+    "text": "APA 7 allows several readable fonts, such as Times New Roman 12, Calibri 11, Arial 11, Georgia 11 or Lucida Sans Unicode 10. Please use one of these consistently throughout the paper unless I have asked for something else.",
+    "tags": ["formatting"]
+  },
+  {
+    "code": "apa-indent",
+    "title": "Paragraph indent",
+    "text": "Indent the first line of each body paragraph 0.5 inch. Set the indent in the paragraph settings (Special: First line) rather than pressing the space bar or Tab.",
+    "tags": ["formatting"]
+  },
+  {
+    "code": "apa-left-align",
+    "title": "Align text to the left",
+    "text": "Align your text to the left margin and leave the right edge ragged. Justified text creates uneven gaps between words, which APA asks you to avoid.",
+    "tags": ["formatting"]
+  },
+  {
+    "code": "apa-margins",
+    "title": "One-inch margins",
+    "text": "Set 1 inch margins on all four sides of every page. Word's default is often 1 inch already, but check the layout settings if your pages look crowded or wide.",
+    "tags": ["formatting"]
+  },
+  {
+    "code": "apa-page-numbers",
+    "title": "Page numbers",
+    "text": "Put a page number in the top right corner of every page, starting with 1 on the title page. Use your word processor's automatic page numbering in the header so the numbers stay correct as you edit.",
+    "tags": ["formatting", "title page"]
+  },
+  {
+    "code": "apa-title",
+    "title": "Paper title",
+    "text": "Center your paper's title in bold, in title case, a few lines down on the title page. Repeat the same bold, centered title at the top of the first page of text.",
+    "tags": ["formatting", "title page"]
+  },
+  {
+    "code": "apa-title-page",
+    "title": "Student title page",
+    "text": "A student title page lists the paper title, your name, your department and school, the course number and name, your instructor's name, and the due date, each on its own centered, double-spaced line. Please check that each of these is included.",
+    "tags": ["title page", "formatting"]
+  },
+  {
+    "code": "apa-heading-l1",
+    "title": "Level 1 headings",
+    "text": "Level 1 headings are centered, bold and in title case. Do not label your introduction with a heading: the title at the top of the first page already serves that purpose.",
+    "tags": ["headings", "formatting"]
+  },
+  {
+    "code": "apa-headings",
+    "title": "Heading levels",
+    "text": "Use heading levels in order, without skipping: Level 1 is centered and bold, Level 2 is flush left and bold, and Level 3 is flush left, bold and italic. Each subsection should have at least two headings at its level.",
+    "tags": ["headings", "formatting"]
+  },
+  {
+    "code": "apa-numeral-start",
+    "title": "Number at the start of a sentence",
+    "text": "Avoid starting a sentence with a numeral. Spell the number out (Twelve students...) or reword the sentence so the number comes later (A total of 12 students...).",
+    "tags": ["numbers", "writing"]
+  }
+]

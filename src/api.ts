@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// Typed calls into the Rust side. Every call stays on this computer (Tauri's local IPC).
+
+import { invoke } from "@tauri-apps/api/core";
+
+export type Milli = number;
+
+export interface CourseInfo { name: string; dir: string; syncWarning: SyncWarning | null }
+export interface SyncWarning { service: string; message: string }
+export interface Level { id: number | null; label: string; score: Milli; description: string }
+export interface Subrow { id: number | null; letter: string; title: string; max: Milli; levels: Level[] }
+export interface Criterion { id: number | null; title: string; description: string; max: Milli; weight: Milli | null; levels: Level[]; subrows: Subrow[] }
+export interface Rubric { id: number | null; name: string; weighted: boolean; criteria: Criterion[] }
+export interface RubricSummary { id: number; name: string; criteria: number; max: Milli; weighted: boolean }
+export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string }
+export interface Student {
+  id: number | null; name: string; sortName: string; firstName: string; lastName: string;
+  sisId: string; email: string; username: string; lmsId: string; section: string;
+}
+export interface WorkFile { id: number; assignmentId: number; studentId: number; originalName: string; path: string }
+export interface Para {
+  text: string; style: string | null; headingLevel: number | null; alignment: string | null;
+  firstLineIndentTwips: number | null; hangingIndentTwips: number | null; lineSpacing: number | null;
+  font: string | null; fontSizePt: number | null; bold: boolean | null; italic: boolean | null;
+}
+export type View =
+  | { kind: "text"; paragraphs: Para[]; formatted: boolean }
+  | { kind: "file"; path: string; mime: string }
+  | { kind: "unsupported"; message: string };
+export interface ScoreRow { criterionId: number; subrowId: number; levelId: number | null; score: Milli | null; comment: string }
+export interface CriterionResult { score: Milli | null; complete: boolean }
+export interface Total { criteria: CriterionResult[]; value: Milli; possible: Milli; weighted: boolean; complete: boolean }
+export interface GradeSheet { assignmentId: number; studentId: number; rows: ScoreRow[]; additional: string; total: Total | null }
+export interface OverviewRow { studentId: number; name: string; files: number; scoredRows: number; total: Total | null }
+export interface Comment { id: number | null; code: string; title: string; text: string; criterionId: number | null; levelId: number | null; tags: string; uses: number }
+export interface CommentVersion { id: number; text: string; saved: string }
+export interface Mapping {
+  name: number | null; firstName: number | null; lastName: number | null; sisId: number | null;
+  email: number | null; username: number | null; lmsId: number | null; section: number | null;
+}
+export interface Preview { headers: string[]; sample: string[][]; rows: number; mapping: Mapping }
+export interface Profile { id: string; name: string; description: string; columnHint: string }
+export interface ExportReport { path: string; rows: number; unscored: string[]; incomplete: string[]; missingIds: string[] }
+export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
+export interface PaletteComment { code: string; title: string; text: string; tags: string[] }
+
+export const api = {
+  courseCreate: (dir: string, name: string) => invoke<CourseInfo>("course_create", { dir, name }),
+  courseOpen: (dir: string) => invoke<CourseInfo>("course_open", { dir }),
+  courseClose: () => invoke<void>("course_close"),
+  courseInfo: () => invoke<CourseInfo | null>("course_info"),
+  courseRename: (name: string) => invoke<void>("course_rename", { name }),
+
+  rubricList: () => invoke<RubricSummary[]>("rubric_list"),
+  rubricGet: (id: number) => invoke<Rubric>("rubric_get", { id }),
+  rubricSave: (rubric: Rubric) => invoke<Rubric>("rubric_save", { rubric }),
+  rubricDuplicate: (id: number, name: string) => invoke<Rubric>("rubric_duplicate", { id, name }),
+  rubricDelete: (id: number) => invoke<void>("rubric_delete", { id }),
+
+  assignmentList: () => invoke<Assignment[]>("assignment_list"),
+  assignmentCreate: (name: string, rubricId: number | null) => invoke<Assignment>("assignment_create", { name, rubricId }),
+  assignmentUpdate: (assignment: Assignment) => invoke<Assignment>("assignment_update", { assignment }),
+  assignmentDelete: (id: number) => invoke<void>("assignment_delete", { id }),
+
+  studentList: () => invoke<Student[]>("student_list"),
+  studentSave: (student: Student) => invoke<number>("student_save", { student }),
+  studentDelete: (id: number) => invoke<void>("student_delete", { id }),
+  rosterPreview: (path: string) => invoke<Preview>("roster_preview", { path }),
+  rosterImport: (path: string, mapping: Mapping) => invoke<number>("roster_import", { path, mapping }),
+
+  workList: (assignmentId: number) => invoke<WorkFile[]>("work_list", { assignmentId }),
+  workAdd: (assignmentId: number, studentId: number, paths: string[]) => invoke<WorkFile[]>("work_add", { assignmentId, studentId, paths }),
+  workMatch: (assignmentId: number, paths: string[]) => invoke<{ matched: WorkFile[]; unmatched: string[] }>("work_match", { assignmentId, paths }),
+  workRemove: (id: number) => invoke<void>("work_remove", { id }),
+  workView: (id: number) => invoke<View>("work_view", { id }),
+
+  gradeGet: (assignmentId: number, studentId: number) => invoke<GradeSheet>("grade_get", { assignmentId, studentId }),
+  gradeSetScore: (assignmentId: number, studentId: number, criterionId: number, subrowId: number, levelId: number | null, score: Milli | null) =>
+    invoke<GradeSheet>("grade_set_score", { assignmentId, studentId, criterionId, subrowId, levelId, score }),
+  gradeSetComment: (assignmentId: number, studentId: number, criterionId: number, subrowId: number, text: string) =>
+    invoke<void>("grade_set_comment", { assignmentId, studentId, criterionId, subrowId, text }),
+  gradeSetAdditional: (assignmentId: number, studentId: number, text: string) => invoke<void>("grade_set_additional", { assignmentId, studentId, text }),
+  overview: (assignmentId: number) => invoke<OverviewRow[]>("overview", { assignmentId }),
+
+  commentList: () => invoke<Comment[]>("comment_list"),
+  commentSave: (comment: Comment) => invoke<Comment>("comment_save", { comment }),
+  commentDelete: (id: number) => invoke<void>("comment_delete", { id }),
+  commentUse: (id: number) => invoke<string>("comment_use", { id }),
+  commentHistory: (id: number) => invoke<CommentVersion[]>("comment_history", { id }),
+  commentRestore: (id: number, versionId: number) => invoke<Comment>("comment_restore", { id, versionId }),
+  commentDuplicates: () => invoke<{ a: number; b: number; similarity: number }[]>("comment_duplicates"),
+  commentImportCsv: (path: string) => invoke<number>("comment_import_csv", { path }),
+  commentExportCsv: (path: string) => invoke<number>("comment_export_csv", { path }),
+
+  profileList: () => invoke<Profile[]>("profile_list"),
+  exportGrades: (assignmentId: number, profileId: string, column: string, path: string) =>
+    invoke<ExportReport>("export_grades", { assignmentId, profileId, column, path }),
+  exportSummary: (assignmentId: number, path: string) => invoke<void>("export_summary", { assignmentId, path }),
+  exportForms: (assignmentId: number, folder: string, combined: boolean, studentIds: number[] | null) =>
+    invoke<{ files: string[] }>("export_forms", { assignmentId, folder, combined, studentIds }),
+
+  apaReview: (workId: number) => invoke<Finding[]>("apa_review", { workId }),
+  apaPalette: () => invoke<PaletteComment[]>("apa_palette"),
+
+  privacyStatus: () => invoke<{ localOnly: boolean; syncWarning: SyncWarning | null }>("privacy_status"),
+};

@@ -58,6 +58,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         export_summary,
         export_forms,
         privacy_status,
+        apa_review,
+        apa_palette,
     ]
 }
 
@@ -523,6 +525,21 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
         }
     }
     Ok(FormsReport { files })
+}
+
+/// The APA 7 review of one work file (.docx, .txt, .md). Findings are advice for the instructor; nothing is changed.
+#[tauri::command]
+fn apa_review(state: State<AppState>, work_id: i64) -> Result<Vec<apa7::Finding>> {
+    let path = with(&state, |p| p.work_get(work_id))?.path;
+    match work::view(Path::new(&path))? {
+        View::Text { paragraphs, .. } => Ok(apa7::review(&work::to_apa(&paragraphs))),
+        _ => Err("APA review reads .docx, .txt and .md files.".into()),
+    }
+}
+
+#[tauri::command]
+fn apa_palette() -> Vec<apa7::PaletteComment> {
+    apa7::palette()
 }
 
 #[derive(Serialize)]

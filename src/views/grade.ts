@@ -1,0 +1,426 @@
+// SPDX-License-Identifier: Apache-2.0
+// The grading screen: the student's work on one side, the rubric and comments on the other, all of it workable from the keyboard.
+// Every pick and keystroke is saved at once.
+
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { api, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type PaletteComment, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
+import { codeBeforeCaret, formatFixed, formatMilli, matches, parseMilli, splice } from "../logic.ts";
+import { go } from "../state.ts";
+import { fail, field, flushSaves, h, queued, status } from "../ui.ts";
+import { editComment } from "./comments.ts";
+
+interface Row {
+  key: string;
+  criterion: Criterion;
+  subrow: Subrow | null;
+  levels: Level[];
+  max: number;
+  label: string;
+}
+
+function flatten(r: Rubric): Row[] {
+  const rows: Row[] = [];
+  r.criteria.forEach((c, i) => {
+    if (c.subrows.length === 0) rows.push({ key: `${c.id}:0`, criterion: c, subrow: null, levels: c.levels, max: c.max, label: `${i + 1}. ${c.title}` });
+    for (const s of c.subrows) rows.push({ key: `${c.id}:${s.id}`, criterion: c, subrow: s, levels: s.levels, max: s.max, label: `${i + 1}${s.letter}. ${c.title}: ${s.title}` });
+  });
+  return rows;
+}
+
+function savedState(text: string): void {
+  const el = document.getElementById("save-state");
+  if (el) el.textContent = text;
+}
+
+export async function gradeView(main: HTMLElement, assignmentId: number, studentId: number): Promise<void> {
+  const assignments = await api.assignmentList();
+  const a = assignments.find((x) => x.id === assignmentId) as Assignment;
+  if (!a?.rubricId) {
+    go({ view: "assignment", id: assignmentId });
+    return;
+  }
+  const [rubric, students, files, sheet0, library] = await Promise.all([
+    api.rubricGet(a.rubricId),
+    api.studentList(),
+    api.workList(assignmentId),
+    api.gradeGet(assignmentId, studentId),
+    api.commentList(),
+  ]);
+  let palette: PaletteComment[] = [];
+  let sheet: GradeSheet = sheet0;
+  const student = students.find((s) => s.id === studentId) as Student;
+  const index = students.findIndex((s) => s.id === studentId);
+  const rows = flatten(rubric);
+  const mine = files.filter((f) => f.studentId === studentId);
+  /** The comment box the instructor last worked in; library comments go there. */
+  let target: HTMLTextAreaElement | null = null;
+  let activeRow: Row | null = rows[0] ?? null;
+
+  const moveTo = async (delta: number) => {
+    const next = students[index + delta];
+    if (!next) {
+      status(delta > 0 ? "This is the last student." : "This is the first student.");
+      return;
+    }
+    await flushSaves();
+    go({ view: "grade", assignmentId, studentId: next.id! });
+  };
+
+  // ------------------------------------------------------------------ total
+  const totalEl = h("p", { class: "total", "aria-live": "polite", "aria-atomic": "true" });
+  const showTotal = () => {
+    const t = sheet.total;
+    if (!t) return;
+    const pct = t.weighted ? "%" : "";
+    totalEl.textContent = `Total: ${formatFixed(t.value, a.decimals)}${pct} of ${formatMilli(t.possible)}${pct}${t.complete ? "" : " (not every row scored yet)"}`;
+  };
+
+  // ------------------------------------------------------------------ rubric panel
+  const scoreOf = (r: Row) => sheet.rows.find((x) => `${x.criterionId}:${x.subrowId}` === r.key);
+  const subId = (r: Row) => r.subrow?.id ?? 0;
+  const commentBoxes = new Map<string, HTMLTextAreaElement>();
+
+  const rowEls = rows.map((r) => {
+    const s = scoreOf(r);
+    const select = h("select", { "aria-label": `${r.label}, level`, "data-row": r.key },
+      h("option", { value: "" }, "Pick a level"),
+      r.levels.map((l, i) => h("option", { value: String(l.id), selected: s?.levelId === l.id }, `${i + 1}. ${l.label} (${formatMilli(l.score)})`)),
+    );
+    const scoreIn = h("input", { type: "text", inputmode: "decimal", class: "num-input", value: s?.score != null ? formatMilli(s.score) : "", "aria-label": `${r.label}, score out of ${formatMilli(r.max)}` });
+    const box = h("textarea", { rows: 2, "aria-label": `${r.label}, comment`, "data-row": r.key });
+    box.value = s?.comment ?? "";
+    commentBoxes.set(r.key, box);
+    const desc = h("p", { class: "level-desc", id: `desc-${r.key.replace(":", "-")}` });
+    const showDesc = () => {
+      const l = r.levels.find((x) => String(x.id) === select.value);
+      desc.textContent = l?.description ?? "";
+    };
+    showDesc();
+    select.setAttribute("aria-describedby", desc.id);
+
+    const apply = (g: GradeSheet) => {
+      sheet = g;
+      const now = scoreOf(r);
+      scoreIn.value = now?.score != null ? formatMilli(now.score) : "";
+      if (now && box.value !== now.comment) box.value = now.comment;
+      showTotal();
+      savedState("Saved");
+    };
+    select.addEventListener("change", () => {
+      showDesc();
+      const levelId = select.value ? Number(select.value) : null;
+      queued(`score:${r.key}`, async () => apply(await api.gradeSetScore(assignmentId, studentId, r.criterion.id!, subId(r), levelId, null))).catch(fail);
+      drawComments();
+    });
+    select.addEventListener("keydown", (e) => {
+      // Pick a level by its number.
+      if (/^[1-9]$/.test(e.key) && !e.altKey && !e.ctrlKey) {
+        const n = Number(e.key);
+        if (n <= r.levels.length) {
+          e.preventDefault();
+          select.value = String(r.levels[n - 1].id);
+          select.dispatchEvent(new Event("change"));
+        }
+      }
+    });
+    scoreIn.addEventListener("change", () => {
+      const v = scoreIn.value.trim() === "" ? null : parseMilli(scoreIn.value);
+      if (scoreIn.value.trim() !== "" && v === null) {
+        scoreIn.setAttribute("aria-invalid", "true");
+        status("Type a score as a number, for example 7.5.", "error");
+        return;
+      }
+      scoreIn.removeAttribute("aria-invalid");
+      if (v !== null && v > r.max) status(`${r.label}: ${formatMilli(v)} is more than the maximum of ${formatMilli(r.max)}. Kept as typed.`);
+      // A typed score keeps the level only if it matches that level's score.
+      const lv = r.levels.find((l) => String(l.id) === select.value);
+      const levelId = lv && lv.score === v ? lv.id : null;
+      if (!levelId) select.value = "";
+      showDesc();
+      queued(`score:${r.key}`, async () => apply(await api.gradeSetScore(assignmentId, studentId, r.criterion.id!, subId(r), levelId, v))).catch(fail);
+    });
+    wireCommentBox(box, (text) => api.gradeSetComment(assignmentId, studentId, r.criterion.id!, subId(r), text));
+    const onFocus = () => {
+      activeRow = r;
+      drawComments();
+    };
+    box.addEventListener("focus", () => {
+      target = box;
+      onFocus();
+    });
+    select.addEventListener("focus", onFocus);
+    scoreIn.addEventListener("focus", onFocus);
+    const header = r.subrow && r.criterion.subrows[0] === r.subrow ? h("h3", { class: "crit-head" }, r.criterion.title) : null;
+    return { r, select, el: h("div", { class: "grade-row", "data-row": r.key }, header,
+      h("div", { class: "row-label" }, r.subrow ? `${r.subrow.letter}. ${r.subrow.title}` : r.label, h("span", { class: "max" }, ` (max ${formatMilli(r.max)})`)),
+      h("div", { class: "row-controls" }, select, scoreIn),
+      desc,
+      box,
+      h("button", {
+        type: "button", class: "small link",
+        "aria-label": `Save the ${r.label} comment to the library`,
+        onclick: () => {
+          if (!box.value) return status("The comment box is empty.");
+          const lv = r.levels.find((x) => String(x.id) === select.value);
+          editComment({ id: null, code: "", title: "", text: box.value, criterionId: r.criterion.id, levelId: lv?.id ?? null, tags: "", uses: 0 }, async () => {
+            library.splice(0, library.length, ...(await api.commentList()));
+            drawComments();
+          });
+        },
+      }, "Save to library"),
+    ) };
+  });
+
+  const additional = h("textarea", { rows: 6, id: "additional" });
+  additional.value = sheet.additional;
+  wireCommentBox(additional, (text) => api.gradeSetAdditional(assignmentId, studentId, text));
+  additional.addEventListener("focus", () => {
+    target = additional;
+    activeRow = null;
+    drawComments();
+  });
+
+  function wireCommentBox(box: HTMLTextAreaElement, saveFn: (text: string) => Promise<void>): void {
+    const key = `text:${box.dataset.row ?? box.id}`;
+    const persist = () => {
+      savedState("Saving…");
+      const text = box.value;
+      queued(key, () => saveFn(text)).then(() => savedState("Saved"), fail);
+    };
+    box.addEventListener("input", persist);
+    box.addEventListener("keydown", (e) => {
+      // A slash code followed by Space, Tab or Enter becomes the library comment, exactly as stored.
+      if (e.key !== " " && e.key !== "Tab" && e.key !== "Enter") return;
+      if (e.ctrlKey || e.altKey || e.shiftKey) return;
+      const hit = codeBeforeCaret(box.value, box.selectionStart ?? 0);
+      if (!hit) return;
+      const lib = library.find((c) => c.code.toLowerCase() === hit.code.toLowerCase());
+      const apa = palette.find((c) => c.code.toLowerCase() === hit.code.toLowerCase());
+      if (!lib && !apa) return;
+      e.preventDefault();
+      insertInto(box, hit.start, hit.end, lib ?? null, apa ?? null);
+    });
+  }
+
+  async function insertInto(box: HTMLTextAreaElement, start: number, end: number, lib: Comment | null, apa: PaletteComment | null): Promise<void> {
+    try {
+      const text = lib ? await api.commentUse(lib.id!) : apa!.text;
+      const r = splice(box.value, start, end, text);
+      box.value = r.text;
+      box.setSelectionRange(r.caret, r.caret);
+      box.dispatchEvent(new Event("input"));
+      if (lib) lib.uses += 1;
+      status(`Inserted ${lib?.code ? "/" + lib.code : apa ? "/" + apa.code : "the comment"}.`);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  function insertComment(lib: Comment | null, apa: PaletteComment | null): void {
+    const box = target ?? additional;
+    const at = box.selectionStart ?? box.value.length;
+    const atEnd = box.selectionEnd ?? at;
+    const needsSpace = at > 0 && !/\s$/.test(box.value.slice(0, at));
+    if (needsSpace) {
+      box.value = box.value.slice(0, at) + " " + box.value.slice(at);
+      box.setSelectionRange(at + 1, atEnd + 1);
+      insertInto(box, at + 1, atEnd + 1, lib, apa).then(() => box.focus());
+    } else insertInto(box, at, atEnd, lib, apa).then(() => box.focus());
+  }
+
+  // ------------------------------------------------------------------ comment panel
+  const search = h("input", { type: "search", placeholder: "Search comments (Ctrl+K)", id: "comment-search" });
+  const source = h("select", { "aria-label": "Comment source" }, h("option", { value: "lib" }, "My library"), h("option", { value: "apa" }, "APA 7 palette"));
+  const list = h("ul", { class: "comment-list", "aria-label": "Comments" });
+  function drawComments(): void {
+    const q = search.value;
+    let items: { title: string; text: string; code: string; lib: Comment | null; apa: PaletteComment | null; fit: boolean }[];
+    if (source.value === "apa") {
+      items = palette.filter((p) => matches(q, p.text, p.code, p.title, p.tags.join(" "))).map((p) => ({ title: p.title, text: p.text, code: p.code, lib: null, apa: p, fit: false }));
+    } else {
+      const levelId = activeRow ? Number(commentBoxes.get(activeRow.key) && rowEls.find((x) => x.r === activeRow)?.select.value) || null : null;
+      items = library
+        .filter((c) => matches(q, c.text, c.code, c.title, c.tags))
+        .map((c) => ({ title: c.title, text: c.text, code: c.code, lib: c, apa: null, fit: (levelId !== null && c.levelId === levelId) || (activeRow !== null && c.criterionId === activeRow.criterion.id) }))
+        .sort((x, y) => Number(y.fit) - Number(x.fit));
+    }
+    list.replaceChildren(...items.slice(0, 200).map((it) =>
+      h("li", {},
+        h("button", {
+          type: "button", class: "comment-item",
+          "aria-label": `Insert${it.code ? " /" + it.code : ""}: ${it.title || it.text.slice(0, 80)}`,
+          onclick: () => insertComment(it.lib, it.apa),
+        },
+          it.fit ? h("span", { class: "fit" }, "Matches this row") : null,
+          it.code ? h("code", {}, "/" + it.code) : null,
+          it.title ? h("strong", {}, " " + it.title) : null,
+          h("span", { class: "comment-text" }, it.text),
+        ),
+      ),
+    ));
+    if (!items.length) list.append(h("li", { class: "hint" }, source.value === "apa" ? "No APA comments match." : "No comments match. Add some in the Comment library, or save one from a row."));
+  }
+  search.addEventListener("input", drawComments);
+  source.addEventListener("change", async () => {
+    if (source.value === "apa" && !palette.length) palette = await api.apaPalette();
+    drawComments();
+  });
+  api.apaPalette().then((p) => (palette = p)).catch(() => undefined);
+
+  // ------------------------------------------------------------------ viewer
+  const viewer = h("div", { class: "viewer", tabindex: "0", "aria-label": `Work by ${student.name}` });
+  const apaOut = h("div", { class: "apa-findings" });
+  let currentWork: WorkFile | null = mine[0] ?? null;
+  let currentView: View | null = null;
+  async function showWork(w: WorkFile | null): Promise<void> {
+    currentWork = w;
+    apaOut.replaceChildren();
+    if (!w) {
+      viewer.replaceChildren(h("p", { class: "notice" }, "No work file for this student yet. Add one from the assignment page."));
+      return;
+    }
+    try {
+      currentView = await api.workView(w.id);
+      const v = currentView;
+      if (v.kind === "text") {
+        viewer.replaceChildren(h("article", { class: "doc" }, v.paragraphs.map((p, i) => {
+          const lvl = p.headingLevel && p.headingLevel <= 5 ? p.headingLevel + 1 : 0;
+          const el = lvl ? h(`h${Math.min(6, lvl)}` as "h2", { "data-para": String(i) }) : h("p", { "data-para": String(i) });
+          el.textContent = p.text;
+          if (p.alignment === "center") el.classList.add("center");
+          if (p.alignment === "right") el.classList.add("right");
+          if ((p.hangingIndentTwips ?? 0) > 0) el.classList.add("hanging");
+          else if ((p.firstLineIndentTwips ?? 0) > 0) el.classList.add("indent");
+          if (p.bold) el.classList.add("bold");
+          return el;
+        })));
+      } else if (v.kind === "file") {
+        const src = convertFileSrc(v.path);
+        viewer.replaceChildren(v.mime === "application/pdf" ? h("iframe", { src, title: `${w.originalName}, PDF`, class: "pdf-frame" }) : h("img", { src, alt: `${w.originalName}, submitted image` }));
+      } else viewer.replaceChildren(h("p", { class: "notice" }, v.message));
+    } catch (e) {
+      viewer.replaceChildren(h("p", { class: "notice" }, String(e)));
+    }
+  }
+
+  function highlight(f: Finding): void {
+    viewer.querySelectorAll("mark").forEach((m) => m.replaceWith(document.createTextNode(m.textContent ?? "")));
+    viewer.querySelectorAll(".flagged").forEach((x) => x.classList.remove("flagged"));
+    if (f.paragraph === null) return;
+    const el = viewer.querySelector<HTMLElement>(`[data-para="${f.paragraph}"]`);
+    if (!el) return;
+    el.normalize();
+    el.classList.add("flagged");
+    const text = el.textContent ?? "";
+    if (f.start !== null && f.end !== null) {
+      const chars = Array.from(text);
+      const before = chars.slice(0, f.start).join("");
+      const mid = chars.slice(f.start, f.end).join("");
+      const after = chars.slice(f.end).join("");
+      el.replaceChildren(before, h("mark", {}, mid), after);
+    }
+    el.scrollIntoView({ block: "center" });
+  }
+
+  async function runApa(): Promise<void> {
+    if (!currentWork) return status("There is no work file to review.");
+    if (currentView?.kind !== "text") return status("APA review reads .docx, .txt and .md files.");
+    try {
+      if (!palette.length) palette = await api.apaPalette();
+      const findings = await api.apaReview(currentWork.id);
+      const word = { error: "Error", warning: "Check", note: "Note" } as const;
+      apaOut.replaceChildren(
+        h("h3", {}, `APA 7 review: ${findings.length} item(s)`),
+        findings.length
+          ? h("ol", { class: "findings" }, findings.map((f) => {
+              const pc = palette.find((p) => p.code === f.palette_code);
+              return h("li", { class: `sev-${f.severity}` },
+                h("span", { class: "sev" }, word[f.severity] + ": "),
+                h("button", { type: "button", class: "link", onclick: () => highlight(f) }, f.message),
+                pc ? h("button", { type: "button", class: "small", "aria-label": `Insert APA comment /${pc.code}`, onclick: () => insertComment(null, pc) }, `Insert /${pc.code}`) : null,
+              );
+            }))
+          : h("p", {}, "No APA 7 problems were found by the automatic checks. Page layout, margins and page numbers are not checked."),
+      );
+      status(`APA 7 review found ${findings.length} item(s). These are suggestions; you decide.`);
+    } catch (e) {
+      fail(e);
+    }
+  }
+
+  // ------------------------------------------------------------------ layout
+  const studentPick = h("select", { "aria-label": "Student" }, students.map((s, i) => h("option", { value: String(s.id), selected: i === index }, s.name)));
+  studentPick.addEventListener("change", async () => {
+    await flushSaves();
+    go({ view: "grade", assignmentId, studentId: Number(studentPick.value) });
+  });
+  const fileTabs = mine.length > 1
+    ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w) => h("button", { type: "button", class: "small", onclick: () => showWork(w) }, w.originalName)))
+    : null;
+  const topBar = h("div", { class: "grade-top" },
+    h("button", { type: "button", class: "link", onclick: async () => { await flushSaves(); go({ view: "assignment", id: assignmentId }); } }, `← ${a.name}`),
+    h("h1", { tabindex: "-1", class: "grade-title" }, `Grading: ${student.name}`),
+    h("div", { class: "student-nav" },
+      h("button", { type: "button", onclick: () => moveTo(-1), title: "Alt+Left", disabled: index === 0 }, "Previous"),
+      studentPick,
+      h("button", { type: "button", class: "primary", onclick: () => moveTo(1), title: "Alt+Right or Ctrl+Enter", disabled: index === students.length - 1 }, "Next student"),
+    ),
+    totalEl,
+  );
+  main.append(
+    topBar,
+    h("div", { class: "grade-grid" },
+      h("section", { class: "pane pane-work", "aria-label": "Student work" },
+        h("div", { class: "pane-head" }, h("h2", {}, mine.length ? mine.map((m) => m.originalName).join(", ") : "Work"), h("button", { type: "button", class: "small", onclick: runApa }, "APA 7 review")),
+        fileTabs, apaOut, viewer),
+      h("section", { class: "pane pane-rubric", "aria-label": "Rubric" },
+        h("h2", {}, rubric.name),
+        ...rowEls.map((x) => x.el),
+        field("Additional comments", additional, "Shown on the last page of the PDF form and in feedback exports."),
+      ),
+      h("section", { class: "pane pane-comments", "aria-label": "Comments" },
+        h("h2", {}, "Comments"),
+        h("div", { class: "comment-tools" }, source, search),
+        h("p", { class: "hint" }, "Choose a comment to insert it where you were typing, or type a slash and its code in a comment box."),
+        list,
+      ),
+    ),
+    h("p", { class: "shortcuts hint" }, "Keys: Alt+Right or Ctrl+Enter next student, Alt+Left previous, Alt+Down and Alt+Up next and previous row, 1 to 9 on a level list picks that level, Ctrl+K comment search."),
+  );
+  showTotal();
+  drawComments();
+  await showWork(currentWork);
+
+  // ------------------------------------------------------------------ keyboard
+  const focusRow = (delta: number) => {
+    const cur = rowEls.findIndex((x) => x.r === activeRow);
+    const n = Math.max(0, Math.min(rowEls.length - 1, (cur < 0 ? -1 : cur) + delta));
+    rowEls[n]?.select.focus();
+    rowEls[n]?.el.scrollIntoView({ block: "nearest" });
+  };
+  const onKey = (e: KeyboardEvent) => {
+    if (!main.isConnected) {
+      document.removeEventListener("keydown", onKey);
+      return;
+    }
+    if ((e.altKey && e.key === "ArrowRight") || (e.ctrlKey && e.key === "Enter")) {
+      e.preventDefault();
+      moveTo(1);
+    } else if (e.altKey && e.key === "ArrowLeft") {
+      e.preventDefault();
+      moveTo(-1);
+    } else if (e.altKey && e.key === "ArrowDown") {
+      e.preventDefault();
+      focusRow(1);
+    } else if (e.altKey && e.key === "ArrowUp") {
+      e.preventDefault();
+      focusRow(-1);
+    } else if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
+      e.preventDefault();
+      search.focus();
+    }
+  };
+  document.addEventListener("keydown", onKey);
+  rowEls[0]?.select.focus();
+  savedState("");
+}

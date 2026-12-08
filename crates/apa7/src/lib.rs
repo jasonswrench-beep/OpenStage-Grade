@@ -1,0 +1,222 @@
+//! # apa7
+//!
+//! An APA 7 (student paper) review engine for OpenStage Grade.
+//!
+//! The app extracts a student paper into [`Paragraph`]s, builds a [`Document`] and calls
+//! [`review`]. The result is a list of [`Finding`]s: advisory notes the instructor can read
+//! beside the rubric. Each finding names a stable rule id and, when one fits, the code of a
+//! ready-made comment from the [`palette`] that the instructor can paste into feedback.
+//!
+//! What gets checked:
+//!
+//! * in-text citations against the reference list, in both directions;
+//! * the form of citations (`&` versus "and", "et al.", commas, page numbers for quotes);
+//! * reference entries (order, dates, DOIs, "Retrieved from", `&` before the last author);
+//! * paper formatting, but only for the formatting fields the caller filled in, so plain
+//!   text input gets text-level findings only;
+//! * a couple of prose habits (a sentence that starts with a numeral).
+//!
+//! Nothing here is final: the instructor decides. The engine prefers to stay quiet rather
+//! than flag something that is probably fine.
+
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+mod citations;
+mod format;
+mod prose;
+mod references;
+mod rules;
+mod structure;
+mod text;
+
+/// Paragraph alignment, as set in the word processor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Alignment {
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+/// One paragraph of the student paper.
+///
+/// Only `text` is required. Every formatting field is optional: leave it `None` when the
+/// source format does not say (plain text, Markdown) and the matching formatting checks are
+/// skipped. Indents are in twips (1440 twips = 1 inch, so 0.5 inch = 720).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Paragraph {
+    /// The paragraph text, without the trailing paragraph mark.
+    pub text: String,
+    /// Word style name, such as "Heading 1", "Title" or "Normal". `None` for plain text.
+    pub style: Option<String>,
+    /// Heading level 1 to 5 when known (from the style or from Markdown `#` marks).
+    pub heading_level: Option<u8>,
+    /// Paragraph alignment.
+    pub alignment: Option<Alignment>,
+    /// First-line indent in twips. A negative value means a hanging indent.
+    pub first_line_indent_twips: Option<i32>,
+    /// Hanging indent in twips (positive number).
+    pub hanging_indent_twips: Option<i32>,
+    /// Left indent of the whole paragraph in twips (used to recognise block quotations).
+    pub left_indent_twips: Option<i32>,
+    /// Line spacing as a multiple: 1.0 is single, 2.0 is double.
+    pub line_spacing: Option<f32>,
+    /// Font family name, such as "Times New Roman".
+    pub font: Option<String>,
+    /// Font size in points.
+    pub font_size_pt: Option<f32>,
+    /// Whether the whole paragraph is bold.
+    pub bold: Option<bool>,
+    /// Whether the whole paragraph is italic.
+    pub italic: Option<bool>,
+}
+
+impl Paragraph {
+    /// A paragraph with text only and no formatting information.
+    pub fn new(text: impl Into<String>) -> Self {
+        Paragraph {
+            text: text.into(),
+            ..Default::default()
+        }
+    }
+}
+
+/// A student paper as a list of paragraphs, in reading order.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Document {
+    pub paragraphs: Vec<Paragraph>,
+}
+
+impl Document {
+    /// Builds a document from plain text or simple Markdown.
+    ///
+    /// Each non-blank line becomes one paragraph. A line that starts with one to six `#`
+    /// marks followed by a space becomes a heading of that level (levels above 5 count as 5).
+    /// No formatting fields are set, so only text-level checks will run.
+    pub fn from_text(text: &str) -> Self {
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let paragraphs = text
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(|line| {
+                let hashes = line.chars().take_while(|c| *c == '#').count();
+                if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+                    Paragraph {
+                        text: line[hashes..].trim().to_string(),
+                        heading_level: Some(hashes.min(5) as u8),
+                        ..Default::default()
+                    }
+                } else {
+                    Paragraph::new(line)
+                }
+            })
+            .collect();
+        Document { paragraphs }
+    }
+}
+
+/// How serious a finding is.
+///
+/// * `Error`: very likely wrong under APA 7 (for example a citation with no reference).
+/// * `Warning`: probably wrong, worth a look.
+/// * `Note`: a softer point or a style preference.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Error,
+    Warning,
+    Note,
+}
+
+/// One thing the engine noticed.
+///
+/// `start` and `end` are character offsets (Unicode scalar values, not bytes) into the
+/// text of paragraph `paragraph`. Findings about the whole paper have `paragraph: None`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Finding {
+    /// Stable rule id, such as `"cite.missing-reference"`. See [`rules`].
+    pub rule: &'static str,
+    pub severity: Severity,
+    /// Index into [`Document::paragraphs`].
+    pub paragraph: Option<usize>,
+    /// Start of the flagged text, in characters.
+    pub start: Option<usize>,
+    /// End of the flagged text (exclusive), in characters.
+    pub end: Option<usize>,
+    /// Plain-language explanation for the instructor.
+    pub message: String,
+    /// Code of the matching palette comment, if any. Always a code that exists in [`palette`].
+    pub palette_code: Option<&'static str>,
+}
+
+/// Deserialises only known rule ids and palette codes, so `rule` and `palette_code` can
+/// stay `&'static str`.
+impl<'de> Deserialize<'de> for Finding {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let data = rules::FindingData::deserialize(d)?;
+        Finding::try_from(data).map_err(serde::de::Error::custom)
+    }
+}
+
+/// A ready-made APA comment the instructor can insert into feedback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaletteComment {
+    /// Short lowercase code, typed after a slash in the app (for example `apa-etal`).
+    pub code: String,
+    /// Short title for menus.
+    pub title: String,
+    /// The comment itself, addressed to the student.
+    pub text: String,
+    /// Topic tags for filtering.
+    pub tags: Vec<String>,
+}
+
+/// Description of one rule the engine can report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleSummary {
+    pub id: String,
+    pub severity: Severity,
+    pub palette_code: String,
+    pub summary: String,
+}
+
+static PALETTE: LazyLock<Vec<PaletteComment>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../palette.json")).expect("palette.json must be valid")
+});
+
+/// The APA comment palette bundled with the crate (parsed from `palette.json`).
+pub fn palette() -> Vec<PaletteComment> {
+    PALETTE.clone()
+}
+
+/// Every rule the engine can report, with its severity and palette code.
+pub fn rules() -> Vec<RuleSummary> {
+    rules::RULES
+        .iter()
+        .map(|r| RuleSummary {
+            id: r.id.to_string(),
+            severity: r.severity,
+            palette_code: r.palette_code.to_string(),
+            summary: r.summary.to_string(),
+        })
+        .collect()
+}
+
+/// Reviews a paper and returns findings, ordered by paragraph and position.
+///
+/// Findings that concern the whole paper (`paragraph: None`) come first.
+pub fn review(doc: &Document) -> Vec<Finding> {
+    let st = structure::analyze(doc);
+    let entries = references::parse(doc, &st);
+    let mut out = Vec::new();
+    references::check(doc, &st, &entries, &mut out);
+    citations::check(doc, &st, &entries, &mut out);
+    format::check(doc, &st, &entries, &mut out);
+    prose::check(doc, &st, &mut out);
+    out.sort_by_key(|f| (f.paragraph.map_or(0, |p| p + 1), f.start.unwrap_or(0)));
+    out
+}

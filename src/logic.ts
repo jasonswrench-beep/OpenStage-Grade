@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: Apache-2.0
+// Pure functions the interface uses, kept free of the DOM so tests can run them in Node.
+
+/** Reads "12", "12.5", ".5", "12,5" into thousandths of a point. Null when it is not a number with at most three decimals. */
+export function parseMilli(input: string): number | null {
+  const s = input.trim().replace(",", ".");
+  const m = /^(-?)(\d*)(?:\.(\d{0,3}))?$/.exec(s);
+  if (!m || (m[2] === "" && (m[3] === undefined || m[3] === ""))) return null;
+  const whole = m[2] === "" ? 0 : Number(m[2]);
+  const frac = Number((m[3] ?? "").padEnd(3, "0") || "0");
+  const v = whole * 1000 + frac;
+  return m[1] === "-" ? -v : v;
+}
+
+/** Shortest exact text: 12500 -> "12.5". */
+export function formatMilli(v: number): string {
+  const neg = v < 0;
+  const a = Math.abs(v);
+  let s = String(Math.floor(a / 1000));
+  const frac = a % 1000;
+  if (frac !== 0) s += "." + String(frac).padStart(3, "0").replace(/0+$/, "");
+  return neg ? "-" + s : s;
+}
+
+/** Fixed decimals, rounding half up: (12345, 2) -> "12.35". */
+export function formatFixed(v: number, decimals: number): string {
+  const d = Math.max(0, Math.min(3, decimals));
+  const step = 10 ** (3 - d);
+  const r = v >= 0 ? Math.floor((v + step / 2) / step) * step : -Math.floor((-v + step / 2 - 1) / step) * step;
+  const neg = r < 0;
+  const a = Math.abs(r);
+  let s = String(Math.floor(a / 1000));
+  if (d > 0) s += "." + String(Math.floor((a % 1000) / step)).padStart(d, "0");
+  return neg ? "-" + s : s;
+}
+
+export interface CodeHit { start: number; end: number; code: string }
+
+/**
+ * Finds a shortcut code typed just before the caret: a slash at the start or after whitespace, then letters, digits, - or _.
+ * Returns null when the caret is not right after such a code.
+ */
+export function codeBeforeCaret(text: string, caret: number): CodeHit | null {
+  const before = text.slice(0, caret);
+  const m = /(^|\s)\/([A-Za-z0-9][\w-]*)$/.exec(before);
+  if (!m) return null;
+  const start = caret - m[2].length - 1;
+  return { start, end: caret, code: m[2] };
+}
+
+/** Replaces text[start, end) with `insert` exactly as given and returns the new text and caret. */
+export function splice(text: string, start: number, end: number, insert: string): { text: string; caret: number } {
+  return { text: text.slice(0, start) + insert + text.slice(end), caret: start + insert.length };
+}
+
+/** Letters for sub-rows: A, B, ... Z, AA, AB ... */
+export function letterFor(index: number): string {
+  let n = index;
+  let s = "";
+  do {
+    s = String.fromCharCode(65 + (n % 26)) + s;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return s;
+}
+
+/** Evenly spaced level scores from max down, e.g. 4 levels of 10 -> 10, 7.5, 5, 2.5 (in thousandths). */
+export function evenLevels(max: number, count: number): number[] {
+  if (count <= 0) return [];
+  const out: number[] = [];
+  for (let i = 0; i < count; i++) out.push(Math.round((max * (count - i)) / count));
+  return out;
+}
+
+/** Words of a search query all present (case-insensitive) in any of the fields. */
+export function matches(query: string, ...fields: string[]): boolean {
+  const hay = fields.join(" ").toLowerCase();
+  return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+}
+
+export type Status = "graded" | "in progress" | "not started";
+
+export function gradingStatus(scoredRows: number, complete: boolean): Status {
+  if (scoredRows === 0) return "not started";
+  return complete ? "graded" : "in progress";
+}

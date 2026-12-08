@@ -33,7 +33,7 @@ pdf-writer = "0.15"
 ttf-parser = "0.25"
 subsetter = "0.2"
 # The APA 7 review (this repository's own crate).
-# apa7 = { path = "../crates/apa7" }
+apa7 = { path = "../crates/apa7" }
 
 [dev-dependencies]
 tempfile = "3"
