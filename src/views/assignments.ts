@@ -71,11 +71,14 @@ function statusCell(row: OverviewRow): HTMLElement {
 }
 
 export async function assignmentView(main: HTMLElement, id: number): Promise<void> {
-  const [a, rubrics, rows, files, profiles] = await Promise.all([api.assignmentList().then((l) => l.find((x) => x.id === id)), api.rubricList(), api.overview(id), api.workList(id), api.profileList()]);
+  const [a, rubrics, rows0, files, profiles, codes] = await Promise.all([api.assignmentList().then((l) => l.find((x) => x.id === id)), api.rubricList(), api.overview(id), api.workList(id), api.profileList(), api.blindCodes(id)]);
   if (!a) {
     go({ view: "assignments" });
     return;
   }
+  // Blind grading: codes in place of names, in code order.
+  const code = new Map(codes.map((c) => [c.studentId, c.code]));
+  const rows = a.blind ? rows0.map((r) => ({ ...r, name: code.get(r.studentId) ?? "S-????" })).sort((x, y) => x.name.localeCompare(y.name)) : rows0;
   main.append(
     h("p", { class: "crumbs" }, h("button", { type: "button", class: "link", onclick: () => go({ view: "assignments" }) }, "Assignments"), " / "),
     h("h1", { tabindex: "-1" }, a.name),
@@ -94,15 +97,17 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
     [["none", "No rounding (exact total)"], ["tenth", "Round to one decimal"], ["whole", "Round to a whole number"]].map(([v, l]) => h("option", { value: v, selected: a.rounding === v }, l)),
   );
   const decimals = h("select", {}, [0, 1, 2, 3].map((d) => h("option", { value: String(d), selected: a.decimals === d }, String(d))));
+  const blind = h("input", { type: "checkbox", checked: a.blind });
   const saveIt = async () => {
     try {
-      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value) });
+      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked });
       status("Assignment settings saved.");
+      if (blind.checked !== a.blind) go({ view: "assignment", id: a.id });
     } catch (e) {
       fail(e);
     }
   };
-  for (const c of [name, rubric, rounding, decimals]) c.addEventListener("change", saveIt);
+  for (const c of [name, rubric, rounding, decimals, blind]) c.addEventListener("change", saveIt);
   return h(
     "details",
     { class: "panel" },
@@ -113,6 +118,7 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
       field("Rounding of totals", rounding),
       field("Decimals shown", decimals),
     ),
+    h("label", { class: "check" }, blind, " Blind grading: show a code in place of each student's name while grading (exports still use real names)"),
     h("button", {
       type: "button",
       class: "danger",
@@ -144,7 +150,7 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
           "tr",
           {},
           h("th", { scope: "row" }, r.name),
-          h("td", {}, mine.length ? mine.map((f) => f.originalName).join(", ") : h("span", { class: "state state-missing" }, h("span", { "aria-hidden": "true" }, "! "), "Missing")),
+          h("td", {}, mine.length ? (a.blind ? `${mine.length} file${mine.length > 1 ? "s" : ""}` : mine.map((f) => f.originalName).join(", ")) : h("span", { class: "state state-missing" }, h("span", { "aria-hidden": "true" }, "! "), "Missing")),
           h("td", {}, statusCell(r)),
           h("td", { class: "num" }, r.total && r.scoredRows ? `${formatFixed(r.total.value, a.decimals)}${r.total.weighted ? "%" : ""} / ${formatMilli(r.total.possible)}${r.total.weighted ? "%" : ""}` : "—"),
           h(

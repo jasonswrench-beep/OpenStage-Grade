@@ -39,13 +39,18 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     go({ view: "assignment", id: assignmentId });
     return;
   }
-  const [rubric, students, files, sheet0, library] = await Promise.all([
+  const [rubric, students0, files, sheet0, library, codes] = await Promise.all([
     api.rubricGet(a.rubricId),
     api.studentList(),
     api.workList(assignmentId),
     api.gradeGet(assignmentId, studentId),
     api.commentList(),
+    api.blindCodes(assignmentId),
   ]);
+  // Blind grading: each student appears as a code, in code order, and file names (which often hold names) are hidden.
+  const code = new Map(codes.map((c) => [c.studentId, c.code]));
+  const students = a.blind ? students0.map((s) => ({ ...s, name: code.get(s.id!) ?? "S-????" })).sort((x, y) => x.name.localeCompare(y.name)) : students0;
+  const fileLabel = (w: WorkFile, i: number) => (a.blind ? `Work file ${i + 1}` : w.originalName);
   let palette: PaletteComment[] = [];
   let sheet: GradeSheet = sheet0;
   const student = students.find((s) => s.id === studentId) as Student;
@@ -296,7 +301,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         })));
       } else if (v.kind === "file") {
         const src = convertFileSrc(v.path);
-        viewer.replaceChildren(v.mime === "application/pdf" ? h("iframe", { src, title: `${w.originalName}, PDF`, class: "pdf-frame" }) : h("img", { src, alt: `${w.originalName}, submitted image` }));
+        const label = fileLabel(w, mine.indexOf(w));
+        viewer.replaceChildren(v.mime === "application/pdf" ? h("iframe", { src, title: `${label}, PDF`, class: "pdf-frame" }) : h("img", { src, alt: `${label}, submitted image` }));
       } else viewer.replaceChildren(h("p", { class: "notice" }, v.message));
     } catch (e) {
       viewer.replaceChildren(h("p", { class: "notice" }, String(e)));
@@ -355,7 +361,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     go({ view: "grade", assignmentId, studentId: Number(studentPick.value) });
   });
   const fileTabs = mine.length > 1
-    ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w) => h("button", { type: "button", class: "small", onclick: () => showWork(w) }, w.originalName)))
+    ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", onclick: () => showWork(w) }, fileLabel(w, i))))
     : null;
   const topBar = h("div", { class: "grade-top" },
     h("button", { type: "button", class: "link", onclick: async () => { await flushSaves(); go({ view: "assignment", id: assignmentId }); } }, `← ${a.name}`),
@@ -371,7 +377,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     topBar,
     h("div", { class: "grade-grid" },
       h("section", { class: "pane pane-work", "aria-label": "Student work" },
-        h("div", { class: "pane-head" }, h("h2", {}, mine.length ? mine.map((m) => m.originalName).join(", ") : "Work"), h("button", { type: "button", class: "small", onclick: runApa }, "APA 7 review")),
+        h("div", { class: "pane-head" }, h("h2", {}, mine.length ? mine.map((m, i) => fileLabel(m, i)).join(", ") : "Work"), h("button", { type: "button", class: "small", onclick: runApa }, "APA 7 review")),
         fileTabs, apaOut, viewer),
       h("section", { class: "pane pane-rubric", "aria-label": "Rubric" },
         h("h2", {}, rubric.name),

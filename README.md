@@ -30,8 +30,14 @@ design, not to legal certification.
 - Keyboard-first grading screen with the work, the rubric and the comments side by side.
 - Tagged PDF grading forms from a template file (`templates/grading-form.json`).
 - Grade CSV for Canvas, D2L Brightspace, Blackboard and Moodle, from profile files (`profiles/`).
-- Class summary CSV.
+- Class summary as CSV or tagged PDF.
+- Comment library import and export as CSV, Excel or Word.
 - APA 7 review (`crates/apa7`).
+
+From Phase 2, already in:
+
+- Blind grading: codes in place of names (and file names) while grading; exports use real names.
+- Purge: removes all student data from a course, overwriting it in the project file.
 
 ## Building
 

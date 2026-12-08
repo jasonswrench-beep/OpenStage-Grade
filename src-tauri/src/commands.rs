@@ -60,6 +60,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         privacy_status,
         apa_review,
         apa_palette,
+        blind_codes,
+        course_purge,
     ]
 }
 
@@ -622,6 +624,35 @@ fn apa_review(state: State<AppState>, work_id: i64) -> Result<Vec<apa7::Finding>
         View::Text { paragraphs, .. } => Ok(apa7::review(&work::to_apa(&paragraphs))),
         _ => Err("APA review reads .docx, .txt and .md files.".into()),
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlindCode {
+    student_id: i64,
+    code: String,
+}
+
+/// The codes students are shown as in a blind-graded assignment (none when the assignment is not blind).
+#[tauri::command]
+fn blind_codes(state: State<AppState>, assignment_id: i64) -> Result<Vec<BlindCode>> {
+    with(&state, |p| {
+        if !p.assignment_get(assignment_id)?.blind {
+            return Ok(Vec::new());
+        }
+        Ok(p.blind_codes(assignment_id)?.into_iter().map(|(student_id, code)| BlindCode { student_id, code }).collect())
+    })
+}
+
+/// Removes all student data from the open course. The course name must be typed exactly, as a check.
+#[tauri::command]
+fn course_purge(state: State<AppState>, confirm_name: String) -> Result<usize> {
+    with(&state, |p| {
+        if confirm_name.trim() != p.course_name()?.trim() {
+            return Err("The course name typed does not match, so nothing was removed.".into());
+        }
+        p.purge()
+    })
 }
 
 #[tauri::command]

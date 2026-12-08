@@ -2,7 +2,7 @@
 // The roster: import from CSV with a column-mapping step, add and edit students by hand.
 
 import { api, type Mapping, type Student } from "../api.ts";
-import { go } from "../state.ts";
+import { app, go } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, status } from "../ui.ts";
 
 const FIELDS: [keyof Mapping, string][] = [
@@ -104,6 +104,27 @@ async function editStudent(s: Student | null): Promise<void> {
   ]);
 }
 
+async function purgeCourse(): Promise<void> {
+  const courseName = app.course?.name ?? "";
+  const typed = h("input", { type: "text", autocomplete: "off" });
+  await dialog("Purge student data", h("div", {},
+    h("p", {}, "This removes every student from this course: the roster, all student work files, scores, comments written for students, and blind-grading codes. Rubrics, assignments and your comment library stay. The removed data is overwritten in the project file, and it cannot be undone."),
+    h("p", {}, "Export anything you need to keep first."),
+    field(`Type the course name (${courseName}) to confirm`, typed),
+  ), [
+    {
+      label: "Purge student data",
+      primary: true,
+      run: async () => {
+        const n = await api.coursePurge(typed.value);
+        status(`Removed ${n} students and their work from this course.`);
+        go({ view: "roster" });
+      },
+    },
+    { label: "Cancel", run: () => undefined },
+  ]);
+}
+
 export async function rosterView(main: HTMLElement): Promise<void> {
   const students = await api.studentList();
   main.append(
@@ -111,6 +132,7 @@ export async function rosterView(main: HTMLElement): Promise<void> {
     h("div", { class: "button-row" },
       h("button", { type: "button", class: "primary", onclick: importRoster }, "Import roster from CSV…"),
       h("button", { type: "button", onclick: () => editStudent(null) }, "Add student…"),
+      students.length ? h("button", { type: "button", class: "danger", onclick: purgeCourse }, "Purge student data…") : null,
     ),
     students.length
       ? h("div", { class: "table-wrap" },

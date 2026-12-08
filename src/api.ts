@@ -12,7 +12,7 @@ export interface Subrow { id: number | null; letter: string; title: string; max:
 export interface Criterion { id: number | null; title: string; description: string; max: Milli; weight: Milli | null; levels: Level[]; subrows: Subrow[] }
 export interface Rubric { id: number | null; name: string; weighted: boolean; criteria: Criterion[] }
 export interface RubricSummary { id: number; name: string; criteria: number; max: Milli; weighted: boolean }
-export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string }
+export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean }
 export interface Student {
   id: number | null; name: string; sortName: string; firstName: string; lastName: string;
   sisId: string; email: string; username: string; lmsId: string; section: string;
@@ -101,6 +101,9 @@ export const api = {
 
   apaReview: (workId: number) => invoke<Finding[]>("apa_review", { workId }),
   apaPalette: () => invoke<PaletteComment[]>("apa_palette"),
+
+  blindCodes: (assignmentId: number) => invoke<{ studentId: number; code: string }[]>("blind_codes", { assignmentId }),
+  coursePurge: (confirmName: string) => invoke<number>("course_purge", { confirmName }),
 
   privacyStatus: () => invoke<{ localOnly: boolean; syncWarning: SyncWarning | null }>("privacy_status"),
 };

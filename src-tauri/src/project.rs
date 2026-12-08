@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 1;
+pub const FORMAT_VERSION: i32 = 2;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -83,6 +83,32 @@ CREATE TABLE comment_versions (
 );
 "#;
 
+/// Format 2: blind grading (a flag per assignment and the code each student is shown as, kept in its own table).
+const MIGRATE_2: &str = r#"
+ALTER TABLE assignments ADD COLUMN blind INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE blind_codes (
+  assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  code TEXT NOT NULL,
+  PRIMARY KEY (assignment_id, student_id),
+  UNIQUE (assignment_id, code)
+);
+"#;
+
+/// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
+fn migrate(conn: &Connection, from: i32) -> Result<()> {
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2)];
+    for (to, sql) in steps {
+        if from < *to {
+            conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
+                let _ = conn.execute_batch("ROLLBACK");
+                format!("This course could not be updated to the current format: {e}")
+            })?;
+        }
+    }
+    Ok(())
+}
+
 pub struct Project {
     pub dir: PathBuf,
     pub conn: Connection,
@@ -103,7 +129,8 @@ impl Project {
         let conn = Connection::open(&db).map_err(err)?;
         configure(&conn)?;
         conn.execute_batch(SCHEMA).map_err(err)?;
-        conn.pragma_update(None, "user_version", FORMAT_VERSION).map_err(err)?;
+        conn.pragma_update(None, "user_version", 1).map_err(err)?;
+        migrate(&conn, 1)?;
         conn.execute("INSERT INTO meta(key, value) VALUES ('course_name', ?1), ('app', 'OpenStage Grade')", params![course_name]).map_err(err)?;
         Ok(Project { dir: dir.to_path_buf(), conn })
     }
@@ -119,7 +146,7 @@ impl Project {
         if version > FORMAT_VERSION {
             return Err(format!("This course was saved by a newer OpenStage Grade (format {version}). Update the app to open it."));
         }
-        // Migrations from older formats go here, one step at a time, when format 2 exists.
+        migrate(&conn, version)?;
         std::fs::create_dir_all(dir.join(ORIGINALS)).map_err(err)?;
         Ok(Project { dir: dir.to_path_buf(), conn })
     }
@@ -385,17 +412,19 @@ pub struct Assignment {
     pub rounding: String,
     pub decimals: i64,
     pub lms_column: String,
+    #[serde(default)]
+    pub blind: bool,
 }
 
 impl Project {
     pub fn assignment_list(&self) -> Result<Vec<Assignment>> {
         let mut st = self
             .conn
-            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column FROM assignments ORDER BY position, id")
+            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind FROM assignments ORDER BY position, id")
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
-                Ok(Assignment { id: r.get(0)?, name: r.get(1)?, rubric_id: r.get(2)?, rounding: r.get(3)?, decimals: r.get(4)?, lms_column: r.get(5)? })
+                Ok(Assignment { id: r.get(0)?, name: r.get(1)?, rubric_id: r.get(2)?, rounding: r.get(3)?, decimals: r.get(4)?, lms_column: r.get(5)?, blind: r.get::<_, i64>(6)? != 0 })
             })
             .map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
@@ -417,8 +446,8 @@ impl Project {
         let rounding = Rounding::parse(&a.rounding).as_str();
         self.conn
             .execute(
-                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5 WHERE id = ?6",
-                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.id],
+                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6 WHERE id = ?7",
+                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.id],
             )
             .map_err(err)?;
         self.assignment_get(a.id)
@@ -812,6 +841,72 @@ impl Project {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
+// Blind grading and Purge
+
+/// A hard-to-guess number from the system's own randomness source (the standard library's hasher keys), for blind codes.
+fn random_u32() -> u32 {
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = RandomState::new().build_hasher();
+    h.write_u128(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+    (h.finish() >> 16) as u32
+}
+
+impl Project {
+    /// The code each student is shown as in a blind-graded assignment, made the first time it is asked for. Codes are four random digits,
+    /// unique within the assignment, and say nothing about the student or the roster order.
+    pub fn blind_codes(&self, assignment_id: i64) -> Result<Vec<(i64, String)>> {
+        let students = self.student_list()?;
+        for s in &students {
+            let sid = s.id.unwrap_or_default();
+            let has: Option<String> = self
+                .conn
+                .query_row("SELECT code FROM blind_codes WHERE assignment_id = ?1 AND student_id = ?2", params![assignment_id, sid], |r| r.get(0))
+                .optional()
+                .map_err(err)?;
+            if has.is_none() {
+                for _ in 0..1000 {
+                    let code = format!("S-{:04}", random_u32() % 10_000);
+                    if self
+                        .conn
+                        .execute("INSERT OR IGNORE INTO blind_codes(assignment_id, student_id, code) VALUES (?1, ?2, ?3)", params![assignment_id, sid, code])
+                        .map_err(err)?
+                        == 1
+                    {
+                        break;
+                    }
+                }
+            }
+        }
+        let mut st = self.conn.prepare("SELECT student_id, code FROM blind_codes WHERE assignment_id = ?1 ORDER BY code").map_err(err)?;
+        let rows = st.query_map(params![assignment_id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Removes every student's data from the course: the roster, all work files, scores, comments written for students, and blind codes.
+    /// Rubrics, assignments and the comment library stay. Deleted rows are overwritten in the database file, the file is rebuilt and its
+    /// write-ahead log emptied, so no student names remain on disk. Returns the number of students removed.
+    pub fn purge(&self) -> Result<usize> {
+        let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM students", [], |r| r.get(0)).map_err(err)?;
+        self.conn
+            .execute_batch(
+                "PRAGMA secure_delete = ON;
+                 BEGIN;
+                 DELETE FROM scores; DELETE FROM student_notes; DELETE FROM blind_codes; DELETE FROM work_files; DELETE FROM students;
+                 COMMIT;",
+            )
+            .map_err(err)?;
+        let originals = self.dir.join(ORIGINALS);
+        if originals.exists() {
+            std::fs::remove_dir_all(&originals).map_err(err)?;
+        }
+        std::fs::create_dir_all(&originals).map_err(err)?;
+        self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
+        Ok(n as usize)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
 // Comment library
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -1111,6 +1206,75 @@ mod tests {
         p.work_remove(w1.id).unwrap();
         assert!(!Path::new(&w1.path).exists());
         assert!(src.exists());
+    }
+
+    #[test]
+    fn migrates_format_1_and_makes_blind_codes() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("old");
+        std::fs::create_dir_all(&dir).unwrap();
+        {
+            let c = Connection::open(dir.join(DB_NAME)).unwrap();
+            c.execute_batch(SCHEMA).unwrap();
+            c.pragma_update(None, "user_version", 1).unwrap();
+            c.execute("INSERT INTO meta(key, value) VALUES ('course_name', 'Old')", []).unwrap();
+            c.execute("INSERT INTO assignments(name) VALUES ('A1')", []).unwrap();
+        }
+        let p = Project::open(&dir).unwrap();
+        let v: i32 = p.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, 2);
+        let mut a = p.assignment_list().unwrap().remove(0);
+        assert!(!a.blind);
+        a.blind = true;
+        assert!(p.assignment_update(&a).unwrap().blind);
+        for i in 0..30 {
+            p.student_save(&Student { name: format!("Student {i}"), ..Default::default() }).unwrap();
+        }
+        let codes = p.blind_codes(a.id).unwrap();
+        assert_eq!(codes.len(), 30);
+        let mut uniq: Vec<&String> = codes.iter().map(|c| &c.1).collect();
+        uniq.sort();
+        uniq.dedup();
+        assert_eq!(uniq.len(), 30);
+        assert!(codes.iter().all(|c| c.1.starts_with("S-") && c.1.len() == 6));
+        // Asking again gives the same codes.
+        assert_eq!(p.blind_codes(a.id).unwrap(), codes);
+    }
+
+    #[test]
+    fn purge_leaves_no_names_on_disk() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("course");
+        let mut p = Project::create(&dir, "C").unwrap();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        let a = p.assignment_create("A", r.id).unwrap();
+        let name = "Zebulon Quizzically";
+        let s = p.student_save(&Student { name: name.into(), email: "zq@example.edu".into(), ..Default::default() }).unwrap();
+        let src = d.path().join("zq-paper.txt");
+        std::fs::write(&src, "my paper").unwrap();
+        p.work_add(a.id, s, &src).unwrap();
+        p.grade_set_comment(a.id, s, r.criteria[1].id.unwrap(), 0, "Well done, Zebulon Quizzically").unwrap();
+        p.comment_save(&Comment { text: "Library comment stays".into(), ..Default::default() }).unwrap();
+        assert_eq!(p.purge().unwrap(), 1);
+        assert!(p.student_list().unwrap().is_empty());
+        assert_eq!(p.comment_list().unwrap().len(), 1);
+        assert_eq!(p.rubric_list().unwrap().len(), 1);
+        drop(p);
+        // No file anywhere in the course folder holds the name.
+        let mut stack = vec![dir.clone()];
+        while let Some(x) = stack.pop() {
+            for e in std::fs::read_dir(&x).unwrap().flatten() {
+                let path = e.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    let hay = String::from_utf8_lossy(&bytes);
+                    assert!(!hay.contains("Zebulon") && !hay.contains("zq@example"), "{} still holds student data", path.display());
+                    assert!(!path.to_string_lossy().contains("zq-paper"));
+                }
+            }
+        }
     }
 
     #[test]

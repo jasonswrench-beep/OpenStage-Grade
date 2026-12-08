@@ -26,7 +26,7 @@ const db: Any = {
       ],
     },
   ],
-  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "" }],
+  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "", blind: true }],
   students: [
     { id: 1, name: "Ada Quill", sortName: "Quill, Ada", firstName: "Ada", lastName: "Quill", sisId: "10042", email: "aquill@example.edu", username: "aquill", lmsId: "501", section: "01" },
     { id: 2, name: "Bo Reyes", sortName: "Reyes, Bo", firstName: "Bo", lastName: "Reyes", sisId: "10043", email: "breyes@example.edu", username: "breyes", lmsId: "502", section: "01" },
@@ -89,7 +89,8 @@ const handlers: Record<string, (args: Any) => Any> = {
     return rubric;
   },
   assignment_list: () => db.assignments,
-  assignment_update: ({ assignment }) => assignment,
+  assignment_update: ({ assignment }) => { db.assignments = [assignment]; return assignment; },
+  blind_codes: ({ assignmentId }) => (db.assignments.find((a: Any) => a.id === assignmentId)?.blind ? [{ studentId: 1, code: "S-7302" }, { studentId: 2, code: "S-0418" }, { studentId: 3, code: "S-5561" }] : []),
   student_list: () => db.students,
   work_list: ({ assignmentId }) => db.work.filter((w: Any) => w.assignmentId === assignmentId),
   work_view: () => ({ kind: "text", paragraphs: paper, formatted: true }),
