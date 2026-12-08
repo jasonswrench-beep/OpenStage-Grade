@@ -57,7 +57,7 @@ impl std::fmt::Debug for Cipher {
     }
 }
 
-fn random<const N: usize>() -> [u8; N] {
+pub(crate) fn random<const N: usize>() -> [u8; N] {
     use aes_gcm::aead::rand_core::RngCore;
     let mut b = [0u8; N];
     OsRng.fill_bytes(&mut b);

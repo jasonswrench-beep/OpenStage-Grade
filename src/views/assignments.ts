@@ -7,7 +7,7 @@ import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickFolder, pickSave, status } from "../ui.ts";
 
-const WORK_EXTS = ["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "gif", "webp"];
+const WORK_EXTS = ["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "gif", "webp", "mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "mp4", "m4v", "webm", "mov"];
 
 export async function assignmentsView(main: HTMLElement): Promise<void> {
   const [list, rubrics] = await Promise.all([api.assignmentList(), api.rubricList()]);

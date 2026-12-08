@@ -37,6 +37,8 @@ pub enum View {
     File { path: String, mime: String },
     /// A file the window shows from memory (a locked course's PDF or image), as base64.
     Data { data: String, mime: String },
+    /// Audio or video from a locked course, unsealed in memory and served by the app's own `osgmedia` scheme under this token.
+    Stream { token: String, mime: String },
     Unsupported { message: String },
 }
 
@@ -64,6 +66,7 @@ pub fn view_bytes(ext: &str, bytes: &[u8], on_disk: Option<&Path>) -> Result<Vie
         "pdf" => Ok(file("application/pdf".into())),
         "png" | "gif" | "webp" | "bmp" => Ok(file(format!("image/{ext}"))),
         "jpg" | "jpeg" => Ok(file("image/jpeg".into())),
+        e if crate::media::mime_of(e).is_some() => Ok(file(crate::media::mime_of(e).unwrap_or_default().into())),
         _ => Ok(View::Unsupported { message: format!("Files of type .{ext} cannot be shown yet. The file is kept in the course folder.") }),
     }
 }

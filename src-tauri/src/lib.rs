@@ -5,6 +5,7 @@ pub mod annotate;
 pub mod answers;
 pub mod crypto;
 pub mod export;
+pub mod media;
 pub mod office;
 pub mod pdf;
 pub mod privacy;
@@ -22,12 +23,26 @@ use std::sync::Mutex;
 #[derive(Default)]
 pub struct AppState {
     pub course: Mutex<Option<project::Project>>,
+    /// A locked course's audio or video file, unsealed in memory while it is shown.
+    pub media: Mutex<Option<media::Held>>,
 }
 
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(AppState::default())
+        .register_uri_scheme_protocol("osgmedia", |ctx, request| {
+            use tauri::Manager;
+            let state = ctx.app_handle().state::<AppState>();
+            let range = request.headers().get("range").and_then(|v| v.to_str().ok()).map(str::to_string);
+            let held = state.media.lock().ok();
+            let r = media::respond(held.as_ref().and_then(|g| g.as_ref()), request.uri().path(), range.as_deref());
+            let mut b = tauri::http::Response::builder().status(r.status);
+            for (k, v) in r.headers {
+                b = b.header(k, v);
+            }
+            b.body(r.body).unwrap_or_default()
+        })
         .invoke_handler(commands::handler())
         .run(tauri::generate_context!())
         .expect("error while running OpenStage Grade");

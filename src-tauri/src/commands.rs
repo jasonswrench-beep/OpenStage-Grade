@@ -109,6 +109,7 @@ fn course_create(app: AppHandle, state: State<AppState>, dir: String, name: Stri
     let p = Project::create(Path::new(&dir), name.trim())?;
     allow_originals(&app, &p.dir);
     let i = info(&p)?;
+    *state.media.lock().map_err(project::err)? = None;
     *state.course.lock().map_err(project::err)? = Some(p);
     Ok(i)
 }
@@ -127,12 +128,14 @@ fn course_open(app: AppHandle, state: State<AppState>, dir: String, passphrase: 
         allow_originals(&app, &p.dir);
     }
     let i = info(&p)?;
+    *state.media.lock().map_err(project::err)? = None;
     *state.course.lock().map_err(project::err)? = Some(p);
     Ok(i)
 }
 
 #[tauri::command]
 fn course_close(state: State<AppState>) -> Result<()> {
+    *state.media.lock().map_err(project::err)? = None;
     *state.course.lock().map_err(project::err)? = None;
     Ok(())
 }
@@ -295,7 +298,24 @@ fn work_remove(state: State<AppState>, id: i64) -> Result<()> {
 
 #[tauri::command]
 fn work_view(state: State<AppState>, id: i64) -> Result<View> {
-    with(&state, |p| work_view_of(p, id))
+    // Any media held for the last file shown is let go first.
+    *state.media.lock().map_err(project::err)? = None;
+    let (view, held) = with(&state, |p| {
+        let w = p.work_get(id)?;
+        let ext = work::kind_of(Path::new(&w.original_name));
+        match crate::media::mime_of(&ext) {
+            // Audio and video are not read here when the course is unlocked: the window plays the course folder's copy.
+            Some(mime) if !p.is_locked() => Ok((View::File { path: w.path.clone(), mime: mime.into() }, None)),
+            Some(mime) => {
+                let token = crate::media::token();
+                let bytes = std::sync::Arc::new(p.work_bytes(&w)?);
+                Ok((View::Stream { token: token.clone(), mime: mime.into() }, Some(crate::media::Held { token, mime: mime.into(), bytes })))
+            }
+            None => Ok((work_view_of(p, id)?, None)),
+        }
+    })?;
+    *state.media.lock().map_err(project::err)? = held;
+    Ok(view)
 }
 
 /// The view of one work file, read through the course's lock if it has one.

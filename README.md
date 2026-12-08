@@ -55,6 +55,10 @@ From Phase 3, already in:
   sheet's Earned of Possible scaled to that row's maximum. Rows are matched by the name or student ID typed in OpenAssess's Name
   column; rows that match no one, more than one student, or a student another row also matches are settled in a review before
   anything is saved. Rows OpenAssess left unsettled are skipped unless chosen.
+- Audio and video work: MP3, M4A, WAV, Ogg, FLAC, MP4 and WebM play in the grading screen (other codecs inside .mov or .mp4 may
+  not). Alt+T pauses and starts a line such as "[02:15] " in Additional comments, for typed text or a library comment by code; a
+  list of the timed comments jumps the player to each one. Alt+K plays or pauses, Alt+J and Alt+L go back and forward 5 seconds.
+  In a locked course the file is unsealed into memory only and played through the app's own address, never written out.
 
 ## Building
 

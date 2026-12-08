@@ -32,7 +32,10 @@ const db: Any = {
     { id: 2, name: "Bo Reyes", sortName: "Reyes, Bo", firstName: "Bo", lastName: "Reyes", sisId: "10043", email: "breyes@example.edu", username: "breyes", lmsId: "502", section: "01" },
     { id: 3, name: "Cy Tran", sortName: "Tran, Cy", firstName: "Cy", lastName: "Tran", sisId: "10044", email: "ctran@example.edu", username: "ctran", lmsId: "503", section: "02" },
   ],
-  work: [{ id: 1, assignmentId: 1, studentId: 1, originalName: "quill_outline.docx", path: "C:/Grading/x.docx" }],
+  work: [
+    { id: 1, assignmentId: 1, studentId: 1, originalName: "quill_outline.docx", path: "C:/Grading/x.docx" },
+    { id: 2, assignmentId: 1, studentId: 2, originalName: "reyes_speech.wav", path: "C:/Grading/reyes_speech.wav" },
+  ],
   scores: [] as Any[],
   notes: {} as Record<string, string>,
   reads: {} as Record<string, { useRead: string | null; finalScore: number | null }>,
@@ -42,6 +45,24 @@ const db: Any = {
     { id: 3, code: "", title: "", text: "Each main point needs at least one cited source!", criterionId: null, levelId: null, tags: "", uses: 0 },
   ],
 };
+
+/** A 20-second synthetic tone (a rising beep each second) as a WAV data URL, standing in for a recorded speech. */
+function toneWav(): string {
+  const rate = 8000, secs = 20, n = rate * secs;
+  const buf = new Uint8Array(44 + n);
+  const dv = new DataView(buf.buffer);
+  const str = (o: number, t: string) => [...t].forEach((c, i) => (buf[o + i] = c.charCodeAt(0)));
+  str(0, "RIFF"); dv.setUint32(4, 36 + n, true); str(8, "WAVE"); str(12, "fmt "); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true);
+  dv.setUint16(22, 1, true); dv.setUint32(24, rate, true); dv.setUint32(28, rate, true); dv.setUint16(32, 1, true); dv.setUint16(34, 8, true);
+  str(36, "data"); dv.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) {
+    const t = i / rate, sec = Math.floor(t);
+    buf[44 + i] = 128 + (t - sec < 0.15 ? Math.round(40 * Math.sin(2 * Math.PI * (300 + 20 * sec) * t)) : 0);
+  }
+  let bin = "";
+  for (let i = 0; i < buf.length; i++) bin += String.fromCharCode(buf[i]);
+  return "data:audio/wav;base64," + btoa(bin);
+}
 
 function rows(a: number, s: number) {
   return db.scores.filter((x: Any) => x.a === a && x.s === s).map((x: Any) => ({ criterionId: x.c, subrowId: x.sub, levelId: x.levelId, score: x.score, comment: x.comment, liberalLevelId: x.libLevelId ?? null, liberalScore: x.libScore ?? null }));
@@ -116,7 +137,7 @@ const handlers: Record<string, (args: Any) => Any> = {
   blind_codes: ({ assignmentId }) => (db.assignments.find((a: Any) => a.id === assignmentId)?.blind ? [{ studentId: 1, code: "S-7302" }, { studentId: 2, code: "S-0418" }, { studentId: 3, code: "S-5561" }] : []),
   student_list: () => db.students,
   work_list: ({ assignmentId }) => db.work.filter((w: Any) => w.assignmentId === assignmentId),
-  work_view: () => ({ kind: "text", paragraphs: paper, formatted: true }),
+  work_view: ({ id }) => (id === 2 ? { kind: "file", path: toneWav(), mime: "audio/wav" } : { kind: "text", paragraphs: paper, formatted: true }),
   overview: ({ assignmentId }) => db.students.map((s: Any) => {
     const t = total(assignmentId, s.id);
     return { studentId: s.id, name: s.name, files: db.work.filter((w: Any) => w.studentId === s.id).length, scoredRows: rows(assignmentId, s.id).filter((r: Any) => r.score != null).length, total: t };

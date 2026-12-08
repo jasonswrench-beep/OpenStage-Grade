@@ -4,7 +4,7 @@
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type PaletteComment, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
-import { codeBeforeCaret, formatFixed, formatMilli, matches, parseMilli, splice } from "../logic.ts";
+import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go } from "../state.ts";
 import { fail, field, flushSaves, h, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
@@ -370,8 +370,43 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   let currentView: View | null = null;
   /** A locked course's PDF or image, held in memory only; released when another file is shown. */
   let blobUrl: string | null = null;
+  /** The audio or video player, when the file shown is one. */
+  let player: HTMLMediaElement | null = null;
+  const stampList = h("ul", { class: "stamp-list", "aria-label": "Comments by time" });
+  function drawStamps(): void {
+    const stamps = timestampsIn(additional.value);
+    stampList.replaceChildren(
+      ...stamps.map((t) =>
+        h("li", {}, h("button", {
+          type: "button", class: "link",
+          "aria-label": `Play from ${t.label}${t.text ? ": " + t.text : ""}`,
+          onclick: () => {
+            if (!player) return;
+            player.currentTime = t.seconds;
+            void player.play().catch(() => undefined);
+            player.focus();
+          },
+        }, h("code", {}, t.label), t.text ? " " + t.text : "")),
+      ),
+    );
+    if (!stamps.length) stampList.append(h("li", { class: "hint" }, "No timed comments yet. Press Alt+T while playing to add one."));
+  }
+  additional.addEventListener("input", drawStamps);
+  /** Pauses the player and starts a new line in Additional comments with the current time, ready to type or to insert a /code. */
+  function stampComment(): void {
+    if (!player) return status("Open an audio or video file first.");
+    player.pause();
+    const stamp = `[${formatClock(player.currentTime)}] `;
+    const body = additional.value.replace(/\s+$/, "");
+    additional.value = body ? `${body}\n${stamp}` : stamp;
+    additional.setSelectionRange(additional.value.length, additional.value.length);
+    additional.dispatchEvent(new Event("input"));
+    additional.focus();
+    status(`Added ${stamp.trim()} to Additional comments. Type the comment, or a slash and a code.`);
+  }
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
+    player = null;
     apaOut.replaceChildren();
     if (blobUrl) {
       URL.revokeObjectURL(blobUrl);
@@ -396,6 +431,25 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           if (p.bold) el.classList.add("bold");
           return el;
         })));
+      } else if ((v.kind === "file" || v.kind === "stream") && /^(audio|video)\//.test(v.mime)) {
+        const src = v.kind === "file" ? convertFileSrc(v.path) : convertFileSrc(v.token, "osgmedia");
+        const label = fileLabel(w, mine.indexOf(w));
+        const isVideo = v.mime.startsWith("video/");
+        const el = h(isVideo ? "video" : "audio", { controls: true, preload: "metadata", src, "aria-label": `${label}, ${isVideo ? "video" : "audio"}`, class: "media-player" }) as HTMLMediaElement;
+        const problem = h("p", { class: "notice", hidden: true }, "This file cannot be played here: its format or codec is not one the built-in player knows. It is kept in the course folder; convert it to MP4 (H.264) or MP3 to grade it here.");
+        el.addEventListener("error", () => (problem.hidden = false));
+        player = el;
+        viewer.replaceChildren(
+          el,
+          problem,
+          h("div", { class: "button-row" },
+            h("button", { type: "button", onclick: stampComment, title: "Alt+T" }, "Comment at current time"),
+            h("span", { class: "hint" }, "Alt+K play or pause, Alt+J back 5 seconds, Alt+L forward 5 seconds."),
+          ),
+          h("h3", {}, "Comments by time"),
+          stampList,
+        );
+        drawStamps();
       } else if (v.kind === "file" || v.kind === "data") {
         let src: string;
         if (v.kind === "file") src = convertFileSrc(v.path);
@@ -407,7 +461,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         }
         const label = fileLabel(w, mine.indexOf(w));
         viewer.replaceChildren(v.mime === "application/pdf" ? h("iframe", { src, title: `${label}, PDF`, class: "pdf-frame" }) : h("img", { src, alt: `${label}, submitted image` }));
-      } else viewer.replaceChildren(h("p", { class: "notice" }, v.message));
+      } else viewer.replaceChildren(h("p", { class: "notice" }, v.kind === "unsupported" ? v.message : "This file cannot be shown here."));
     } catch (e) {
       viewer.replaceChildren(h("p", { class: "notice" }, String(e)));
     }
@@ -512,7 +566,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         list,
       ),
     ),
-    h("p", { class: "shortcuts hint" }, "Keys: Alt+Right or Ctrl+Enter next student, Alt+Left previous, Alt+Down and Alt+Up next and previous row, 1 to 9 on a level list picks that level, Ctrl+K comment search."),
+    h("p", { class: "shortcuts hint" }, "Keys: Alt+Right or Ctrl+Enter next student, Alt+Left previous, Alt+Down and Alt+Up next and previous row, 1 to 9 on a level list picks that level, Ctrl+K comment search. With audio or video: Alt+T comment at current time, Alt+K play or pause, Alt+J and Alt+L back and forward 5 seconds."),
   );
   showTotal();
   drawComments();
@@ -542,6 +596,12 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     } else if (e.altKey && e.key === "ArrowUp") {
       e.preventDefault();
       focusRow(-1);
+    } else if (e.altKey && !e.ctrlKey && /^[tkjl]$/i.test(e.key) && player) {
+      e.preventDefault();
+      const k = e.key.toLowerCase();
+      if (k === "t") stampComment();
+      else if (k === "k") void (player.paused ? player.play().catch(() => undefined) : player.pause());
+      else player.currentTime = Math.max(0, player.currentTime + (k === "j" ? -5 : 5));
     } else if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
       e.preventDefault();
       search.focus();

@@ -29,6 +29,7 @@ export type View =
   | { kind: "text"; paragraphs: Para[]; formatted: boolean }
   | { kind: "file"; path: string; mime: string }
   | { kind: "data"; data: string; mime: string }
+  | { kind: "stream"; token: string; mime: string }
   | { kind: "unsupported"; message: string };
 export interface ScoreRow { criterionId: number; subrowId: number; levelId: number | null; score: Milli | null; comment: string; liberalLevelId: number | null; liberalScore: Milli | null }
 export interface CriterionResult { score: Milli | null; complete: boolean }

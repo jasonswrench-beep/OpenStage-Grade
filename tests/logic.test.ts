@@ -2,7 +2,7 @@
 // Run with `npm test` (Node 22.6 or later runs TypeScript directly).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli } from "../src/logic.ts";
+import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn } from "../src/logic.ts";
 
 test("parseMilli matches the Rust parser", () => {
   assert.equal(parseMilli("12.5"), 12500);
@@ -65,4 +65,17 @@ test("scaleMilli rounds like the Rust side", () => {
   assert.equal(scaleMilli(21000, 20000, 10000), 10500);
   assert.equal(scaleMilli(-1000, 3000, 10000), -3333);
   assert.equal(scaleMilli(1, 2000, 1000), 1);
+});
+
+test("clock times and timestamped comment lines", () => {
+  assert.equal(formatClock(0), "00:00");
+  assert.equal(formatClock(135.9), "02:15");
+  assert.equal(formatClock(3725), "1:02:05");
+  assert.equal(formatClock(NaN), "00:00");
+  const text = "Overall strong.\n[02:15] Good eye contact\n  [1:02:05] Strong close\n[2:75] not a time\n[00:07]\nText [03:00] mid-line";
+  assert.deepEqual(timestampsIn(text), [
+    { seconds: 135, label: "02:15", text: "Good eye contact" },
+    { seconds: 3725, label: "1:02:05", text: "Strong close" },
+    { seconds: 7, label: "00:07", text: "" },
+  ]);
 });

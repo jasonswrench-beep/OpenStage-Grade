@@ -91,3 +91,25 @@ export function scaleMilli(earned: number, possible: number, max: number): numbe
   const r = Math.floor((2 * Math.abs(num) + possible) / (2 * possible));
   return num < 0 ? -r : r;
 }
+
+/** A playback time as m:ss, or h:mm:ss from an hour on. Whole seconds, rounded down. */
+export function formatClock(seconds: number): string {
+  const t = Math.max(0, Math.floor(Number.isFinite(seconds) ? seconds : 0));
+  const h = Math.floor(t / 3600);
+  const m = Math.floor((t % 3600) / 60);
+  const s = String(t % 60).padStart(2, "0");
+  return h ? `${h}:${String(m).padStart(2, "0")}:${s}` : `${String(m).padStart(2, "0")}:${s}`;
+}
+
+/** The lines of a comment box that start with a time in brackets, such as "[02:15] Good eye contact", in the order written. */
+export function timestampsIn(text: string): { seconds: number; label: string; text: string }[] {
+  const out: { seconds: number; label: string; text: string }[] = [];
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*\[(?:(\d+):)?(\d{1,2}):(\d{2})\]\s?(.*)$/.exec(line);
+    if (!m) continue;
+    const [, h, mm, ss, rest] = m;
+    if (Number(ss) > 59 || (h !== undefined && Number(mm) > 59)) continue;
+    out.push({ seconds: Number(h ?? 0) * 3600 + Number(mm) * 60 + Number(ss), label: line.slice(line.indexOf("[") + 1, line.indexOf("]")), text: rest });
+  }
+  return out;
+}
