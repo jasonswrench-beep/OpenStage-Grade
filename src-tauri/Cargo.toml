@@ -17,10 +17,12 @@ path = "src/main.rs"
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+llama-cpp-2 = { version = "0.1.161", default-features = false }
 tauri = { version = "2", features = ["protocol-asset"] }
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.10"
 # The project file: one SQLite database per course folder (the library is compiled in, nothing to install).
 rusqlite = { version = "0.32", features = ["bundled"] }
 # Roster and comment CSV files.

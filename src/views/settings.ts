@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Settings and privacy: appearance, the author name for later Word exports, and a plain list of what the app does and does not do.
+// Settings and privacy: appearance, the author name for Word exports, course lock, local AI assist, and a plain list of what the app does
+// and does not do.
 
 import { api } from "../api.ts";
 import { app, prefs } from "../state.ts";
-import { errorText, field, h, status } from "../ui.ts";
+import { errorText, field, h, pickFiles, status } from "../ui.ts";
 
 export async function settingsView(main: HTMLElement): Promise<void> {
   const theme = h("select", {}, [["system", "Match the computer"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => h("option", { value: v, selected: prefs.theme === v }, l)));
@@ -76,6 +77,7 @@ export async function settingsView(main: HTMLElement): Promise<void> {
       h("div", { class: "button-row" }, remove),
     );
   }
+  const aiSection = await aiPanel(main);
   main.append(
     h("h1", { tabindex: "-1" }, "Settings and privacy"),
     h("section", { "aria-labelledby": "look-h" },
@@ -87,6 +89,7 @@ export async function settingsView(main: HTMLElement): Promise<void> {
       field("Author name", author, "Shown on each comment and tracked change in annotated Word copies."),
     ),
     ...(lockSection ? [lockSection] : []),
+    aiSection,
     h("section", { "aria-labelledby": "priv-h" },
       h("h2", { id: "priv-h" }, "What OpenStage Grade does with data"),
       ps?.syncWarning ? h("p", { class: "notice" }, h("strong", {}, "Warning: "), ps.syncWarning.message) : null,
@@ -103,9 +106,70 @@ export async function settingsView(main: HTMLElement): Promise<void> {
         h("li", {}, "Send student work, names, scores or comments anywhere. The grading features make no network connections at all."),
         h("li", {}, "Connect to a learning management system. You upload exported grade files yourself."),
         h("li", {}, "Collect usage data, upload crash reports, sync in the background or check for updates on its own."),
-        h("li", {}, "Use any online AI service. Optional AI help, in a later release, will run on a model stored on this computer."),
+        h("li", {}, "Use any online AI service. Optional AI help runs on a model file stored on this computer, which you add yourself; the app never downloads it."),
       ),
       h("p", {}, "Following FERPA also depends on your institution's policies and on how you handle exported files afterward. If a course folder is inside a folder that a cloud service syncs, that service copies the data, and the app warns you when it sees this."),
     ),
+  );
+}
+
+/** Local AI assist: the model file (added by the instructor, checked by fingerprint) and the switch for suggestions while grading. */
+async function aiPanel(main: HTMLElement): Promise<HTMLElement> {
+  const st = await api.aiStatus();
+  const gb = (n: number) => `${(n / 1e9).toFixed(1)} GB`;
+  const progress = h("p", { "aria-live": "polite", class: "hint" });
+  const on = h("input", { type: "checkbox", checked: prefs.aiAssist && st.present, disabled: !st.present });
+  on.addEventListener("change", () => {
+    prefs.aiAssist = on.checked;
+    status(on.checked ? "AI suggestions are on. Use them from the grading screen." : "AI suggestions are off.");
+  });
+  const redraw = async () => {
+    const fresh = await aiPanel(main);
+    document.getElementById("ai-h")?.closest("section")?.replaceWith(fresh);
+    fresh.querySelector<HTMLElement>("button")?.focus();
+  };
+  const add = h("button", { type: "button", class: st.present ? "" : "primary" }, st.present ? "Replace the model file…" : "Add model file…");
+  add.addEventListener("click", async () => {
+    const [path] = await pickFiles(`The model file (${st.file})`, ["gguf"], false);
+    if (!path) return;
+    add.disabled = true;
+    const stop = await api.onAiProgress((t) => (progress.textContent = t));
+    try {
+      progress.textContent = "Checking the file…";
+      await api.aiImport(path);
+      status(`${st.name} is added. Turn on AI suggestions below to use it.`);
+      await redraw();
+    } catch (e) {
+      progress.textContent = "";
+      status(errorText(e), "error");
+    } finally {
+      stop();
+      add.disabled = false;
+    }
+  });
+  const remove = h("button", { type: "button", class: "danger", hidden: !st.present }, "Remove the model file");
+  remove.addEventListener("click", async () => {
+    await api.aiRemove();
+    prefs.aiAssist = false;
+    status("The model file is removed.");
+    await redraw();
+  });
+  const link = h("input", { type: "text", readonly: true, value: st.page, "aria-label": "Model page address", class: "wide" });
+  return h("section", { "aria-labelledby": "ai-h" },
+    h("h2", { id: "ai-h" }, "Local AI assist (optional)"),
+    h("p", {}, `While grading, a model running on this computer can suggest a level for each rubric row with a one-line reason, note what the work seems to lack, and draft a feedback paragraph from the levels you chose. Suggestions are never applied without your click, and nothing is sent anywhere. The model is ${st.name} (${st.licence} licence).`),
+    st.present
+      ? h("p", {}, h("strong", {}, "Model added: "), `${st.file}, ${gb(st.size)}, fingerprint checked.`)
+      : h("div", {},
+          h("p", {}, `To add it: open the model page in your browser and save the file ${st.file} (${gb(st.size)}), or copy it from a drive. Then choose it with Add model file. The app checks the file's fingerprint before using it.`),
+          h("div", { class: "button-row" },
+            h("button", { type: "button", onclick: () => api.aiOpenPage().catch((e) => status(errorText(e), "error")) }, "Open the model page in my browser"),
+            h("button", { type: "button", onclick: async () => { await navigator.clipboard.writeText(st.page).catch(() => undefined); status("Copied the model page address."); } }, "Copy the address"),
+          ),
+          field("Model page", link),
+        ),
+    h("div", { class: "button-row" }, add, remove),
+    progress,
+    h("label", { class: "check" }, on, st.present ? " Show AI suggestions on the grading screen" : " Show AI suggestions on the grading screen (add the model file first)"),
   );
 }

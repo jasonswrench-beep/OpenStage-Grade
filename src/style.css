@@ -231,3 +231,8 @@ audio.media-player { background: transparent; }
   .grade-grid { grid-template-columns: 1fr; }
   .pane { max-height: none; }
 }
+.wide { width: 100%; }
+.ai-panel { border: 1px solid var(--border); border-radius: 6px; padding: 0.5rem 0.75rem; margin-bottom: 0.75rem; background: var(--bg-alt); }
+.ai-suggestion { border-left: 4px solid var(--accent, #7a5c00); padding: 0.3rem 0.6rem; margin: 0.3rem 0; background: var(--bg-alt); }
+.ai-suggestion p { margin: 0.15rem 0; }
+.ai-draft textarea { width: 100%; }

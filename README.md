@@ -59,6 +59,12 @@ From Phase 3, already in:
   not). Alt+T pauses and starts a line such as "[02:15] " in Additional comments, for typed text or a library comment by code; a
   list of the timed comments jumps the player to each one. Alt+K plays or pauses, Alt+J and Alt+L go back and forward 5 seconds.
   In a locked course the file is unsealed into memory only and played through the app's own address, never written out.
+- Local AI assist (optional, off until you turn it on). After you add the model file, the grading screen can suggest a level for
+  each rubric row with a one-line reason and what the work seems to lack, and draft a feedback paragraph from the levels and
+  comments you chose. Nothing is applied until you click it, and the draft goes into Additional comments only when you add it.
+  The model is Qwen3 4B (Apache 2.0), run on the computer's processor by llama.cpp. The app has no network code: you download
+  the 2.5 GB file in your browser from the page Settings links to, then add it, and the app checks its size and SHA-256
+  fingerprint before copying it into its own folder. Suggestions read Word, text and Markdown work.
 
 ## Building
 
@@ -70,6 +76,12 @@ npm run tauri dev
 ```
 
 Tests: `npm test` (interface logic) and `cargo test` in `src-tauri` and in `crates/apa7`.
+
+The local AI engine (llama.cpp) is compiled from source, which also needs CMake, LLVM (for libclang) and the Visual Studio C++
+build tools. Set `LIBCLANG_PATH` to LLVM's `bin` folder (for example `C:\Program Files\LLVM\bin`) and build from PowerShell or
+a Developer prompt; the build fails under Git Bash. `src-tauri/.cargo/config.toml` links the C runtime statically so the app needs
+no separate Visual C++ runtime. The test that runs a real model is ignored by default; run it with `GRADE_AI_MODEL` set to a
+model file and `cargo test -- --ignored`.
 
 ## Test material
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The commands the window calls. Each one works on the open course and returns plain data or a message the instructor can read.
 
+use crate::ai;
 use crate::answers;
 use crate::export::{self, Profile};
 use crate::pdf::{self, Form, FormRow, Template};
@@ -13,7 +14,7 @@ use crate::workbook;
 use crate::AppState;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static {
     tauri::generate_handler![
@@ -51,6 +52,13 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         workbook_sheets,
         workbook_import,
         answer_sheet_preview,
+        ai_status,
+        ai_open_page,
+        ai_import,
+        ai_remove,
+        ai_cancel,
+        ai_suggest,
+        ai_feedback,
         answer_sheet_existing,
         answer_sheet_apply,
         overview,
@@ -1048,6 +1056,184 @@ pub struct PrivacyStatus {
 fn privacy_status(state: State<AppState>) -> Result<PrivacyStatus> {
     let guard = state.course.lock().map_err(project::err)?;
     Ok(PrivacyStatus { local_only: true, sync_warning: guard.as_ref().and_then(|p| privacy::sync_warning(&p.dir)) })
+}
+
+// ------------------------------------------------------------------------------------------------------------------------------
+// Local AI assist
+
+fn models_dir(app: &AppHandle) -> Result<PathBuf> {
+    Ok(app.path().app_local_data_dir().map_err(project::err)?.join("models"))
+}
+
+#[tauri::command]
+fn ai_status(app: AppHandle) -> Result<ai::ModelStatus> {
+    Ok(ai::status(&models_dir(&app)?))
+}
+
+/// Opens the model file's page in the instructor's own browser. The app itself fetches nothing.
+#[tauri::command]
+fn ai_open_page() -> Result<()> {
+    #[cfg(target_os = "windows")]
+    let r = std::process::Command::new("explorer").arg(ai::MODEL_PAGE).spawn();
+    #[cfg(target_os = "macos")]
+    let r = std::process::Command::new("open").arg(ai::MODEL_PAGE).spawn();
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    let r = std::process::Command::new("xdg-open").arg(ai::MODEL_PAGE).spawn();
+    r.map(|_| ()).map_err(|e| format!("The browser could not be opened ({e}). Copy the link instead."))
+}
+
+/// Adds the model file the instructor saved or copied: checked against the built-in size and fingerprint, then copied in.
+#[tauri::command]
+async fn ai_import(app: AppHandle, path: String) -> Result<ai::ModelStatus> {
+    let dir = models_dir(&app)?;
+    let a = app.clone();
+    let d = dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut last = 0u64;
+        ai::import(Path::new(&path), &d, ai::MODEL_SIZE, ai::MODEL_SHA256, |done| {
+            if done - last >= 64 << 20 || done == ai::MODEL_SIZE {
+                last = done;
+                let _ = a.emit("ai-progress", format!("Checking and copying the model ({}%)", done * 100 / ai::MODEL_SIZE));
+            }
+        })
+    })
+    .await
+    .map_err(project::err)??;
+    Ok(ai::status(&dir))
+}
+
+#[tauri::command]
+fn ai_remove(app: AppHandle) -> Result<ai::ModelStatus> {
+    let dir = models_dir(&app)?;
+    ai::remove(&dir)?;
+    Ok(ai::status(&dir))
+}
+
+#[tauri::command]
+fn ai_cancel() {
+    ai::cancel();
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiSuggestions {
+    suggestions: Vec<ai::Suggestion>,
+    /// True when the work was too long and only its start was read.
+    clipped: bool,
+}
+
+/// The rubric rows that have levels, for the model.
+pub fn ai_rows(rubric: &Rubric) -> Vec<ai::RowIn> {
+    let lv = |levels: &[project::Level]| -> Vec<(i64, String, String, String)> {
+        levels.iter().filter_map(|l| l.id.map(|id| (id, l.label.clone(), format_milli(l.score), l.description.clone()))).collect()
+    };
+    let mut rows = Vec::new();
+    for c in &rubric.criteria {
+        let Some(cid) = c.id else { continue };
+        if c.subrows.is_empty() && !c.levels.is_empty() {
+            rows.push(ai::RowIn { criterion_id: cid, subrow_id: 0, title: c.title.clone(), description: c.description.clone(), levels: lv(&c.levels) });
+        }
+        for s in &c.subrows {
+            if let (Some(sid), false) = (s.id, s.levels.is_empty()) {
+                rows.push(ai::RowIn { criterion_id: cid, subrow_id: sid, title: format!("{}: {}", c.title, s.title), description: c.description.clone(), levels: lv(&s.levels) });
+            }
+        }
+    }
+    rows
+}
+
+fn ai_model(app: &AppHandle) -> Result<PathBuf> {
+    let dir = models_dir(app)?;
+    if !ai::status(&dir).present {
+        return Err("Add the AI model in Settings and privacy first.".into());
+    }
+    Ok(ai::model_path(&dir))
+}
+
+async fn ai_run(app: &AppHandle, prompt: String, grammar: String, max_tokens: usize) -> Result<String> {
+    let path = ai_model(app)?;
+    let a = app.clone();
+    tauri::async_runtime::spawn_blocking(move || ai::generate(&path, &prompt, &grammar, max_tokens, |s| {
+        let _ = a.emit("ai-progress", s.to_string());
+    }))
+    .await
+    .map_err(project::err)?
+}
+
+/// Suggests a level for each rubric row from the student's work, with a reason and anything the work seems to lack. Nothing is saved.
+#[tauri::command]
+async fn ai_suggest(app: AppHandle, assignment_id: i64, student_id: i64, work_id: i64) -> Result<AiSuggestions> {
+    ai_model(&app)?;
+    let state = app.state::<AppState>();
+    let (name, rows, text) = with(&state, |p| {
+        let a = p.assignment_get(assignment_id)?;
+        let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
+        let w = p.work_get(work_id)?;
+        if w.student_id != student_id || w.assignment_id != assignment_id {
+            return Err("That file is not this student's work for this assignment.".into());
+        }
+        let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
+            return Err("AI suggestions read Word, text and Markdown files.".into());
+        };
+        let text = paragraphs.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        Ok((a.name, ai_rows(&rubric), text))
+    })?;
+    if rows.is_empty() {
+        return Err("The rubric has no levels to choose from, so there is nothing to suggest.".into());
+    }
+    if text.trim().is_empty() {
+        return Err("The work file has no text to read.".into());
+    }
+    let max_out = rows.len() * 110 + 40;
+    let budget = ((8192usize.saturating_sub(max_out + 1500)) * 3).clamp(2000, ai::WORK_CHARS);
+    let (work, clipped) = ai::clip_work(&text, budget);
+    let (prompt, grammar) = ai::levels_prompt(&name, &rows, &work, clipped);
+    let out = ai_run(&app, prompt, grammar, max_out).await?;
+    Ok(AiSuggestions { suggestions: ai::parse_levels(&out, &rows)?, clipped })
+}
+
+/// Drafts a feedback paragraph from the levels and comments chosen so far. The window shows it for the instructor to edit or discard.
+#[tauri::command]
+async fn ai_feedback(app: AppHandle, assignment_id: i64, student_id: i64) -> Result<String> {
+    ai_model(&app)?;
+    let state = app.state::<AppState>();
+    let (name, chosen) = with(&state, |p| {
+        let a = p.assignment_get(assignment_id)?;
+        let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
+        let sheet = p.grade_get(assignment_id, student_id)?.recorded();
+        Ok((a.name.clone(), ai_chosen(&rubric, &sheet)))
+    })?;
+    if chosen.is_empty() {
+        return Err("Pick some levels or scores first; the draft is built from them.".into());
+    }
+    let (prompt, grammar) = ai::feedback_prompt(&name, &chosen);
+    Ok(ai_run(&app, prompt, grammar, 260).await?.trim().to_string())
+}
+
+/// The scored rows of a sheet as (row title, level or score, level description, comment).
+pub fn ai_chosen(rubric: &Rubric, sheet: &GradeSheet) -> Vec<ai::Chosen> {
+    let mut out = Vec::new();
+    for c in &rubric.criteria {
+        let cid = c.id.unwrap_or_default();
+        let mut parts: Vec<(String, Milli, i64, &[project::Level])> = Vec::new();
+        if c.subrows.is_empty() {
+            parts.push((c.title.clone(), c.max, 0, &c.levels));
+        }
+        for s in &c.subrows {
+            parts.push((format!("{}: {}", c.title, s.title), s.max, s.id.unwrap_or_default(), &s.levels));
+        }
+        for (title, max, sid, levels) in parts {
+            let Some(r) = sheet.rows.iter().find(|r| r.criterion_id == cid && r.subrow_id == sid) else { continue };
+            let Some(score) = r.score else { continue };
+            let level = r.level_id.and_then(|id| levels.iter().find(|l| l.id == Some(id)));
+            let label = match level {
+                Some(l) => format!("{} ({} of {})", l.label, format_milli(score), format_milli(max)),
+                None => format!("{} of {}", format_milli(score), format_milli(max)),
+            };
+            out.push((title, label, level.map(|l| l.description.clone()).unwrap_or_default(), r.comment.clone()));
+        }
+    }
+    out
 }
 
 #[cfg(test)]

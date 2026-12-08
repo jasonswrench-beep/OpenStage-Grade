@@ -5,7 +5,7 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type PaletteComment, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
 import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
-import { go } from "../state.ts";
+import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
 
@@ -173,6 +173,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     box.value = s?.comment ?? "";
     commentBoxes.set(r.key, box);
     const desc = h("p", { class: "level-desc", id: `desc-${r.key.replace(":", "-")}` });
+    const aiBox = h("div", { class: "ai-suggestion", hidden: true });
     const showDesc = () => {
       const l = r.levels.find((x) => String(x.id) === select.value);
       desc.textContent = l?.description ?? "";
@@ -242,7 +243,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     });
     for (const c of [select, scoreIn, libSelect, libIn]) c.addEventListener("focus", onFocus);
     const header = r.subrow && r.criterion.subrows[0] === r.subrow ? h("h3", { class: "crit-head" }, r.criterion.title) : null;
-    return { r, select, el: h("div", { class: "grade-row", "data-row": r.key }, header,
+    return { r, select, aiBox, el: h("div", { class: "grade-row", "data-row": r.key }, header,
       h("div", { class: "row-label" }, r.subrow ? `${r.subrow.letter}. ${r.subrow.title}` : r.label, h("span", { class: "max" }, ` (max ${formatMilli(r.max)})`)),
       a.dual
         ? [
@@ -251,6 +252,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           ]
         : h("div", { class: "row-controls" }, select, scoreIn),
       desc,
+      aiBox,
       box,
       h("button", {
         type: "button", class: "small link",
@@ -512,6 +514,104 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }
   }
 
+  // ------------------------------------------------------------------ local AI assist (only when turned on and the model is added)
+  let aiPanel: HTMLElement | null = null;
+  if (prefs.aiAssist) {
+    const st = await api.aiStatus().catch(() => null);
+    if (st?.present) aiPanel = buildAiPanel();
+  }
+  function buildAiPanel(): HTMLElement {
+    const note = h("p", { class: "hint", "aria-live": "polite" });
+    const draftBox = h("div", { class: "ai-draft", hidden: true });
+    const stop = h("button", { type: "button", hidden: true, onclick: () => void api.aiCancel() }, "Stop");
+    const suggestBtn = h("button", { type: "button" }, "Suggest levels with AI");
+    const draftBtn = h("button", { type: "button" }, "Draft feedback with AI");
+    const busy = async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
+      suggestBtn.disabled = draftBtn.disabled = true;
+      stop.hidden = false;
+      const unlisten = await api.onAiProgress((t) => (note.textContent = `${t}…`));
+      try {
+        return await task();
+      } catch (e) {
+        note.textContent = "";
+        fail(e);
+        return undefined;
+      } finally {
+        unlisten();
+        stop.hidden = true;
+        suggestBtn.disabled = draftBtn.disabled = false;
+      }
+    };
+    suggestBtn.addEventListener("click", async () => {
+      if (!currentWork) return void (note.textContent = "There is no work file to read.");
+      if (currentView?.kind !== "text") return void (note.textContent = "AI suggestions read Word, text and Markdown files. This work file is another kind.");
+      note.textContent = "Starting…";
+      const r = await busy(() => api.aiSuggest(assignmentId, studentId, currentWork!.id));
+      if (!r) return;
+      let shown = 0;
+      for (const x of rowEls) {
+        const sg = r.suggestions.find((g) => g.criterionId === x.r.criterion.id && g.subrowId === (x.r.subrow?.id ?? 0));
+        x.aiBox.hidden = !sg;
+        if (!sg) continue;
+        shown++;
+        const n = x.r.levels.findIndex((l) => l.id === sg.levelId);
+        const lv = n >= 0 ? x.r.levels[n] : null;
+        x.aiBox.replaceChildren(...([
+          h("p", {}, h("strong", {}, "AI suggestion: "), lv ? `${n + 1}. ${lv.label} (${formatMilli(lv.score)}). ` : "Could not tell from the work. ", sg.reason),
+          sg.missing ? h("p", {}, h("strong", {}, "Seems to lack: "), sg.missing) : null,
+          lv
+            ? h("button", {
+                type: "button", class: "small",
+                "aria-label": `Use the AI suggestion for ${x.r.label}: ${lv.label}`,
+                onclick: () => {
+                  x.select.value = String(lv.id);
+                  x.select.dispatchEvent(new Event("change"));
+                  x.aiBox.hidden = true;
+                  x.select.focus();
+                },
+              }, "Use this level")
+            : null,
+        ].filter((el) => el !== null) as HTMLElement[]));
+      }
+      note.textContent = `Suggestions for ${shown} row${shown === 1 ? "" : "s"} are shown under each row. Nothing changes until you choose Use this level.${r.clipped ? " The work was long, so only its first part was read." : ""}`;
+    });
+    draftBtn.addEventListener("click", async () => {
+      await flushSaves();
+      note.textContent = "Starting…";
+      const text = await busy(() => api.aiFeedback(assignmentId, studentId));
+      if (text === undefined) return;
+      const area = h("textarea", { rows: 6, "aria-label": "AI draft feedback paragraph" });
+      area.value = text;
+      draftBox.hidden = false;
+      draftBox.replaceChildren(
+        h("h3", {}, "Draft feedback (edit it before adding)"),
+        area,
+        h("div", { class: "button-row" },
+          h("button", {
+            type: "button", class: "primary",
+            onclick: () => {
+              const para = area.value.trim();
+              if (!para) return;
+              additional.value = additional.value.trim() === "" ? para : `${additional.value.replace(/\s+$/, "")}\n\n${para}`;
+              additional.dispatchEvent(new Event("input"));
+              draftBox.hidden = true;
+              additional.focus();
+              status("Added the draft to Additional comments.");
+            },
+          }, "Add to Additional comments"),
+          h("button", { type: "button", onclick: () => { draftBox.hidden = true; draftBtn.focus(); } }, "Discard"),
+        ),
+      );
+      note.textContent = "The draft is below. It uses only the levels and comments you chose.";
+      area.focus();
+    });
+    return h("div", { class: "ai-panel", role: "group", "aria-label": "AI suggestions" },
+      h("div", { class: "button-row" }, suggestBtn, draftBtn, stop),
+      note,
+      draftBox,
+    );
+  }
+
   // ------------------------------------------------------------------ layout
   const studentPick = h("select", { "aria-label": "Student" }, students.map((s, i) => h("option", { value: String(s.id), selected: i === index }, s.name)));
   studentPick.addEventListener("change", async () => {
@@ -539,6 +639,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         fileTabs, apaOut, viewer),
       h("section", { class: "pane pane-rubric", "aria-label": "Rubric" },
         h("h2", {}, rubric.name),
+        aiPanel,
         ...rowEls.map((x) => x.el),
         readBox,
         field("Additional comments", additional, "Shown on the last page of the PDF form and in feedback exports."),

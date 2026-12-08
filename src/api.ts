@@ -2,6 +2,7 @@
 // Typed calls into the Rust side. Every call stays on this computer (Tauri's local IPC).
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type Milli = number;
 
@@ -54,6 +55,8 @@ export interface ExportReport { path: string; rows: number; unscored: string[]; 
 export interface AnswerProposal { sheet: string; name: string; earned: number; possible: number; settled: boolean; note: string; studentId: number | null; candidates: number[] }
 export interface ScoreTarget { criterionId: number; subrowId: number; label: string; max: number }
 export interface AnswerPreview { rows: AnswerProposal[]; targets: ScoreTarget[] }
+export interface ModelStatus { present: boolean; name: string; file: string; size: number; licence: string; page: string; sha256: string }
+export interface AiSuggestion { criterionId: number; subrowId: number; levelId: number | null; reason: string; missing: string }
 export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number }
 export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
 export interface PaletteComment { code: string; title: string; text: string; tags: string[] }
@@ -110,6 +113,16 @@ export const api = {
     invoke<number[]>("answer_sheet_existing", { assignmentId, criterionId, subrowId }),
   answerSheetApply: (assignmentId: number, criterionId: number, subrowId: number, picks: { studentId: number; earned: number; possible: number }[]) =>
     invoke<number>("answer_sheet_apply", { assignmentId, criterionId, subrowId, picks }),
+  aiStatus: () => invoke<ModelStatus>("ai_status"),
+  aiOpenPage: () => invoke<void>("ai_open_page"),
+  aiImport: (path: string) => invoke<ModelStatus>("ai_import", { path }),
+  aiRemove: () => invoke<ModelStatus>("ai_remove"),
+  aiCancel: () => invoke<void>("ai_cancel"),
+  aiSuggest: (assignmentId: number, studentId: number, workId: number) =>
+    invoke<{ suggestions: AiSuggestion[]; clipped: boolean }>("ai_suggest", { assignmentId, studentId, workId }),
+  aiFeedback: (assignmentId: number, studentId: number) => invoke<string>("ai_feedback", { assignmentId, studentId }),
+  /** Calls `fn` with each progress message from the local AI (loading, reading, writing). Returns a function that stops listening. */
+  onAiProgress: (fn: (text: string) => void) => listen<string>("ai-progress", (e) => fn(e.payload)),
   feedbackParagraph: (assignmentId: number, studentId: number) => invoke<string>("feedback_paragraph", { assignmentId, studentId }),
   overview: (assignmentId: number) => invoke<OverviewRow[]>("overview", { assignmentId }),
 

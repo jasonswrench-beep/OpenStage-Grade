@@ -53,6 +53,13 @@ export const prefs = {
   set authorName(v: string) {
     localStorage.setItem("authorName", v);
   },
+  /** Local AI suggestions on the grading screen. Off until the instructor turns them on. */
+  get aiAssist(): boolean {
+    return localStorage.getItem("aiAssist") === "on";
+  },
+  set aiAssist(v: boolean) {
+    localStorage.setItem("aiAssist", v ? "on" : "off");
+  },
   get recent(): string[] {
     try {
       return JSON.parse(localStorage.getItem("recent") ?? "[]");

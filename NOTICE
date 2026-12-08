@@ -16,7 +16,12 @@ Third-party components built into the program (all permissive licences):
   base64 (MIT or Apache 2.0)
 - In the APA 7 review (crates/apa7): regex, unicode-normalization (MIT or Apache 2.0; Unicode tables under the
   Unicode-3.0 data licence), aho-corasick, memchr (MIT or Unlicense), tinyvec (MIT, Zlib or Apache 2.0)
+- For local AI assist: llama.cpp and ggml (MIT, copyright the ggml authors), through llama-cpp-2 and llama-cpp-sys-2
+  (MIT or Apache 2.0); sha2 (MIT or Apache 2.0); enumflags2, thiserror (MIT or Apache 2.0); tracing (MIT)
 - @tauri-apps/api and @tauri-apps/plugin-dialog (MIT or Apache 2.0)
+
+The optional AI model, Qwen3 4B by the Qwen team at Alibaba Cloud (Apache License 2.0), is not shipped with the app. The user
+downloads it from its Hugging Face page and adds it in Settings.
 
 PDF grading forms embed a subset of a font found on the computer (Arial on Windows and Mac by default, set in
 templates/grading-form.json). No font is shipped with the app.
