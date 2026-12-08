@@ -3,6 +3,7 @@
 
 import { api, type Assignment, type OverviewRow, type Profile, type RubricSummary, type WorkFile } from "../api.ts";
 import { formatFixed, formatMilli, gradingStatus } from "../logic.ts";
+import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickFolder, pickSave, status } from "../ui.ts";
 
@@ -202,12 +203,24 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
       }
     },
   }, "Add work files and match to students…");
+  const sheetBtn = a.rubricId
+    ? h("button", {
+        type: "button",
+        onclick: async () => {
+          try {
+            await importAnswerSheet(a);
+          } catch (e) {
+            fail(e);
+          }
+        },
+      }, "Import answer-sheet scores from OpenAssess…")
+    : null;
   return h(
     "section",
     { "aria-labelledby": "students-h" },
     h("h2", { id: "students-h" }, "Students"),
     !a.rubricId ? h("p", { class: "notice" }, "Choose a rubric in Assignment settings before grading.") : null,
-    rows.length ? h("div", { class: "button-row" }, matchBtn) : h("p", {}, "No students yet. Import a roster under Roster."),
+    rows.length ? h("div", { class: "button-row" }, matchBtn, sheetBtn) : h("p", {}, "No students yet. Import a roster under Roster."),
     rows.length ? h("div", { class: "table-wrap" }, table) : null,
   );
 }

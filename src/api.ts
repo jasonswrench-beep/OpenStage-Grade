@@ -50,6 +50,9 @@ export interface Mapping {
 export interface Preview { headers: string[]; sample: string[][]; rows: number; mapping: Mapping }
 export interface Profile { id: string; name: string; description: string; columnHint: string }
 export interface ExportReport { path: string; rows: number; unscored: string[]; incomplete: string[]; missingIds: string[] }
+export interface AnswerProposal { sheet: string; name: string; earned: number; possible: number; settled: boolean; note: string; studentId: number | null; candidates: number[] }
+export interface ScoreTarget { criterionId: number; subrowId: number; label: string; max: number }
+export interface AnswerPreview { rows: AnswerProposal[]; targets: ScoreTarget[] }
 export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number }
 export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
 export interface PaletteComment { code: string; title: string; text: string; tags: string[] }
@@ -101,6 +104,11 @@ export const api = {
   workbookSheets: (path: string) => invoke<SheetInfo[]>("workbook_sheets", { path }),
   workbookImport: (path: string, rubricSheet: string | null, mapping: RubricMapping | null, rubricName: string, commentSheet: string | null) =>
     invoke<WorkbookReport>("workbook_import", { path, rubricSheet, mapping, rubricName, commentSheet }),
+  answerSheetPreview: (assignmentId: number, path: string) => invoke<AnswerPreview>("answer_sheet_preview", { assignmentId, path }),
+  answerSheetExisting: (assignmentId: number, criterionId: number, subrowId: number) =>
+    invoke<number[]>("answer_sheet_existing", { assignmentId, criterionId, subrowId }),
+  answerSheetApply: (assignmentId: number, criterionId: number, subrowId: number, picks: { studentId: number; earned: number; possible: number }[]) =>
+    invoke<number>("answer_sheet_apply", { assignmentId, criterionId, subrowId, picks }),
   feedbackParagraph: (assignmentId: number, studentId: number) => invoke<string>("feedback_paragraph", { assignmentId, studentId }),
   overview: (assignmentId: number) => invoke<OverviewRow[]>("overview", { assignmentId }),
 

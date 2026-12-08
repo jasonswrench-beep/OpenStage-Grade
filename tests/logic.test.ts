@@ -2,7 +2,7 @@
 // Run with `npm test` (Node 22.6 or later runs TypeScript directly).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus } from "../src/logic.ts";
+import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli } from "../src/logic.ts";
 
 test("parseMilli matches the Rust parser", () => {
   assert.equal(parseMilli("12.5"), 12500);
@@ -55,4 +55,14 @@ test("letters, levels, search, status", () => {
   assert.equal(gradingStatus(0, false), "not started");
   assert.equal(gradingStatus(2, false), "in progress");
   assert.equal(gradingStatus(5, true), "graded");
+});
+
+test("scaleMilli rounds like the Rust side", () => {
+  assert.equal(scaleMilli(18000, 20000, 30000), 27000);
+  assert.equal(scaleMilli(17500, 20000, 30000), 26250);
+  assert.equal(scaleMilli(1000, 3000, 10000), 3333);
+  assert.equal(scaleMilli(2000, 3000, 10000), 6667);
+  assert.equal(scaleMilli(21000, 20000, 10000), 10500);
+  assert.equal(scaleMilli(-1000, 3000, 10000), -3333);
+  assert.equal(scaleMilli(1, 2000, 1000), 1);
 });

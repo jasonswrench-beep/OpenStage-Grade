@@ -49,6 +49,13 @@ From Phase 2, already in:
   the APA 7 findings as comments on the exact text and the certain fixes as tracked changes, all under the author name from Settings.
   Rejecting every change gives back the student's text. The student's own file is never changed.
 
+From Phase 3, already in:
+
+- Answer-sheet scores from OpenAssess: the Scores sheet of its results workbook (or its scores CSV) goes into one rubric row, each
+  sheet's Earned of Possible scaled to that row's maximum. Rows are matched by the name or student ID typed in OpenAssess's Name
+  column; rows that match no one, more than one student, or a student another row also matches are settled in a review before
+  anything is saved. Rows OpenAssess left unsettled are skipped unless chosen.
+
 ## Building
 
 Needs Node.js 22 or later and Rust. On Windows:

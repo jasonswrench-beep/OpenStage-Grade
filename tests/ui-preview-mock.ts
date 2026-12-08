@@ -140,6 +140,29 @@ const handlers: Record<string, (args: Any) => Any> = {
     return sheet(assignmentId, studentId);
   },
   grade_set_read: ({ assignmentId, studentId, useRead, finalScore }) => { db.reads[`${assignmentId}:${studentId}`] = { useRead, finalScore }; return sheet(assignmentId, studentId); },
+  answer_sheet_preview: () => ({
+    targets: [
+      { criterionId: 10, subrowId: 100, label: "Introduction: A. Attention getter", max: 5000 },
+      { criterionId: 10, subrowId: 101, label: "Introduction: B. Thesis", max: 5000 },
+      { criterionId: 11, subrowId: 0, label: "Body", max: 20000 },
+    ],
+    rows: [
+      { sheet: "1", name: "Ada Quill", earned: 17500, possible: 20000, settled: true, note: "", studentId: 1, candidates: [] },
+      { sheet: "2", name: "10043", earned: 9000, possible: 20000, settled: false, note: "No: 1 question not settled", studentId: 2, candidates: [] },
+      { sheet: "3", name: "", earned: 20000, possible: 20000, settled: true, note: "", studentId: null, candidates: [] },
+    ],
+  }),
+  answer_sheet_existing: ({ assignmentId, criterionId, subrowId }) =>
+    db.scores.filter((x: Any) => x.a === assignmentId && x.c === criterionId && x.sub === subrowId && x.score != null).map((x: Any) => x.s),
+  answer_sheet_apply: ({ assignmentId, criterionId, subrowId, picks }) => {
+    const max = criterionId === 11 ? 20000 : 5000;
+    for (const p of picks) {
+      const r = upsert(assignmentId, p.studentId, criterionId, subrowId);
+      r.levelId = null;
+      r.score = Math.floor((2 * p.earned * max + p.possible) / (2 * p.possible));
+    }
+    return picks.length;
+  },
   export_annotated: ({ author }) => {
     if (!String(author).trim()) throw "Set your name in Settings and privacy first. It is shown on each comment and change.";
     return { files: ["Ada Park - essay (annotated).docx"], skipped: ["Ben Ortiz: no Word file"], comments: 7, changes: 2, fixesSkipped: 1 };

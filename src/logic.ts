@@ -84,3 +84,10 @@ export function gradingStatus(scoredRows: number, complete: boolean): Status {
   if (scoredRows === 0) return "not started";
   return complete ? "graded" : "in progress";
 }
+
+/** Earned of Possible scaled to max, rounded to the nearest thousandth (the same rule as the Rust side). */
+export function scaleMilli(earned: number, possible: number, max: number): number {
+  const num = earned * max;
+  const r = Math.floor((2 * Math.abs(num) + possible) / (2 * possible));
+  return num < 0 ? -r : r;
+}

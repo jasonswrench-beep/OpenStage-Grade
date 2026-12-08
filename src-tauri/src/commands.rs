@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The commands the window calls. Each one works on the open course and returns plain data or a message the instructor can read.
 
+use crate::answers;
 use crate::export::{self, Profile};
 use crate::pdf::{self, Form, FormRow, Template};
 use crate::privacy::{self, SyncWarning};
@@ -49,6 +50,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         feedback_paragraph,
         workbook_sheets,
         workbook_import,
+        answer_sheet_preview,
+        answer_sheet_existing,
+        answer_sheet_apply,
         overview,
         comment_list,
         comment_save,
@@ -300,6 +304,95 @@ fn work_view_of(p: &Project, id: i64) -> Result<View> {
     let ext = work::kind_of(Path::new(&w.original_name));
     let bytes = p.work_bytes(&w)?;
     work::view_bytes(&ext, &bytes, if p.is_locked() { None } else { Some(Path::new(&w.path)) })
+}
+
+/// A rubric row an answer-sheet score can go into: a criterion with no sub-rows, or one sub-row.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreTarget {
+    criterion_id: i64,
+    subrow_id: i64,
+    label: String,
+    max: Milli,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerPreview {
+    rows: Vec<answers::Proposal>,
+    targets: Vec<ScoreTarget>,
+}
+
+pub fn score_targets(rubric: &Rubric) -> Vec<ScoreTarget> {
+    let mut out = Vec::new();
+    for c in &rubric.criteria {
+        let Some(cid) = c.id else { continue };
+        if c.subrows.is_empty() {
+            out.push(ScoreTarget { criterion_id: cid, subrow_id: 0, label: c.title.clone(), max: c.max });
+        }
+        for s in &c.subrows {
+            if let Some(sid) = s.id {
+                out.push(ScoreTarget { criterion_id: cid, subrow_id: sid, label: format!("{}: {}. {}", c.title, s.letter, s.title), max: s.max });
+            }
+        }
+    }
+    out
+}
+
+/// Reads an OpenAssess scores file and proposes a student for each row. Nothing is saved.
+#[tauri::command]
+fn answer_sheet_preview(state: State<AppState>, assignment_id: i64, path: String) -> Result<AnswerPreview> {
+    with(&state, |p| {
+        let a = p.assignment_get(assignment_id)?;
+        let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet. Choose one first.")?)?;
+        let targets = score_targets(&rubric);
+        if targets.is_empty() {
+            return Err("The rubric has no rows to put a score in.".into());
+        }
+        let rows = answers::read_scores(Path::new(&path))?;
+        Ok(AnswerPreview { rows: answers::propose(rows, &p.student_list()?), targets })
+    })
+}
+
+/// Students who already have a score in the chosen row, so the review can say which scores an import would replace.
+#[tauri::command]
+fn answer_sheet_existing(state: State<AppState>, assignment_id: i64, criterion_id: i64, subrow_id: i64) -> Result<Vec<i64>> {
+    with(&state, |p| p.scored_in_row(assignment_id, criterion_id, subrow_id))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnswerPick {
+    student_id: i64,
+    earned: Milli,
+    possible: Milli,
+}
+
+/// Saves the confirmed rows: each Earned of Possible scaled to the row's maximum. Returns how many were saved.
+#[tauri::command]
+fn answer_sheet_apply(state: State<AppState>, assignment_id: i64, criterion_id: i64, subrow_id: i64, picks: Vec<AnswerPick>) -> Result<usize> {
+    with(&state, |p| apply_answer_sheet(p, assignment_id, criterion_id, subrow_id, &picks))
+}
+
+pub fn apply_answer_sheet(p: &mut Project, assignment_id: i64, criterion_id: i64, subrow_id: i64, picks: &[AnswerPick]) -> Result<usize> {
+    let a = p.assignment_get(assignment_id)?;
+    let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
+    let target = score_targets(&rubric)
+        .into_iter()
+        .find(|t| t.criterion_id == criterion_id && t.subrow_id == subrow_id)
+        .ok_or("That rubric row is not in this assignment's rubric.")?;
+    let mut seen = std::collections::HashSet::new();
+    for pk in picks {
+        if !seen.insert(pk.student_id) {
+            return Err("Two rows are given to the same student. Settle them in the review first.".into());
+        }
+        if pk.possible <= 0 {
+            return Err("A row has no possible score, so it cannot be scaled.".into());
+        }
+    }
+    let scores: Vec<(i64, Milli)> = picks.iter().map(|pk| (pk.student_id, answers::scale(pk.earned, pk.possible, target.max))).collect();
+    p.grade_set_row_scores(assignment_id, criterion_id, subrow_id, &scores)?;
+    Ok(scores.len())
 }
 
 #[tauri::command]
@@ -983,6 +1076,61 @@ mod tests {
         assert!(doc.contains(r#"w:author="Pat Grader""#));
         // The student's own file is untouched.
         assert_eq!(std::fs::read(&src).unwrap(), before);
+    }
+
+    #[test]
+    fn answer_sheet_scores_scale_into_one_row_in_a_locked_dual_course() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Project::create(&d.path().join("c"), "C").unwrap();
+        let sub = |letter: &str, max: Milli| project::Subrow { id: None, letter: letter.into(), title: format!("Part {letter}"), max, levels: vec![] };
+        let r = p
+            .rubric_save(&Rubric {
+                id: None,
+                name: "Unit test".into(),
+                weighted: false,
+                criteria: vec![
+                    project::Criterion { id: None, title: "Exam".into(), description: String::new(), max: 30_000, weight: None, levels: vec![], subrows: vec![] },
+                    project::Criterion { id: None, title: "Lab".into(), description: String::new(), max: 10_000, weight: None, levels: vec![], subrows: vec![sub("A", 4_000), sub("B", 6_000)] },
+                ],
+            })
+            .unwrap();
+        let targets = score_targets(&r);
+        assert_eq!(targets.iter().map(|t| (t.label.as_str(), t.max)).collect::<Vec<_>>(), vec![("Exam", 30_000), ("Lab: A. Part A", 4_000), ("Lab: B. Part B", 6_000)]);
+        let mut a = p.assignment_create("Unit 1", r.id).unwrap();
+        a.dual = true;
+        p.assignment_update(&a).unwrap();
+        let ada = p.student_save(&Student { name: "Ada Park".into(), sis_id: "S-0418".into(), ..Default::default() }).unwrap();
+        let ben = p.student_save(&Student { name: "Ben Ortiz".into(), ..Default::default() }).unwrap();
+        p.lock("a long enough passphrase").unwrap();
+
+        let csv = d.path().join("scores.csv");
+        std::fs::write(&csv, "\u{feff}Sheet,Version,Name,1,2,Earned,Possible,Percent,Settled\r\n1,A,s-0418,B,C,17.5,20,87.5,Yes\r\n2,B,ben ortiz,A,?,9,20,45,No: 1 question not settled\r\n3,A,,A,A,20,20,100,Yes\r\n").unwrap();
+        let rows = answers::read_scores(&csv).unwrap();
+        let prop = answers::propose(rows, &p.student_list().unwrap());
+        assert_eq!(prop.iter().map(|x| x.student_id).collect::<Vec<_>>(), vec![Some(ada), Some(ben), None]);
+        assert!(!prop[1].row.settled);
+
+        let exam = &targets[0];
+        p.grade_set_score(a.id, ben, exam.criterion_id, 0, None, Some(1_000)).unwrap();
+        assert_eq!(p.scored_in_row(a.id, exam.criterion_id, 0).unwrap(), vec![ben]);
+        let picks = vec![AnswerPick { student_id: ada, earned: 17_500, possible: 20_000 }, AnswerPick { student_id: ben, earned: 9_000, possible: 20_000 }];
+        assert_eq!(apply_answer_sheet(&mut p, a.id, exam.criterion_id, 0, &picks).unwrap(), 2);
+        let g = p.grade_get(a.id, ada).unwrap();
+        let row = g.rows.iter().find(|x| x.criterion_id == exam.criterion_id).unwrap();
+        assert_eq!((row.level_id, row.score), (None, Some(26_250)));
+        assert_eq!(row.liberal_score, Some(26_250));
+        // Ben's hand-entered 1 point was replaced by 9 of 20 scaled to 30.
+        assert_eq!(p.grade_get(a.id, ben).unwrap().total.unwrap().value, 13_500);
+
+        // Into a sub-row, and refusals.
+        let part_b = &targets[2];
+        apply_answer_sheet(&mut p, a.id, part_b.criterion_id, part_b.subrow_id, &picks[..1]).unwrap();
+        let g = p.grade_get(a.id, ada).unwrap();
+        assert_eq!(g.rows.iter().find(|x| x.subrow_id == part_b.subrow_id).unwrap().score, Some(5_250));
+        let twice = vec![AnswerPick { student_id: ada, earned: 1, possible: 2 }, AnswerPick { student_id: ada, earned: 1, possible: 2 }];
+        assert!(apply_answer_sheet(&mut p, a.id, exam.criterion_id, 0, &twice).unwrap_err().contains("same student"));
+        let lab = targets[1].criterion_id;
+        assert!(apply_answer_sheet(&mut p, a.id, lab, 0, &picks).is_err(), "a criterion with sub-rows is not a target itself");
     }
 
     #[test]

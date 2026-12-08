@@ -1286,6 +1286,39 @@ impl Project {
         self.grade_get(assignment_id, student_id)
     }
 
+    /// Students who already have a score in one rubric row of an assignment.
+    pub fn scored_in_row(&self, assignment_id: i64, criterion_id: i64, subrow_id: i64) -> Result<Vec<i64>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT student_id FROM scores WHERE assignment_id = ?1 AND criterion_id = ?2 AND subrow_id = ?3 AND score_milli IS NOT NULL ORDER BY student_id")
+            .map_err(err)?;
+        let ids = st.query_map(params![assignment_id, criterion_id, subrow_id], |r| r.get(0)).map_err(err)?.collect::<std::result::Result<_, _>>().map_err(err)?;
+        Ok(ids)
+    }
+
+    /// Sets one rubric row's score for many students at once, with no level chosen, in one transaction: all are saved or none. With dual
+    /// scoring the same score is set as the liberal read too, since an answer key has only one reading.
+    pub fn grade_set_row_scores(&mut self, assignment_id: i64, criterion_id: i64, subrow_id: i64, scores: &[(i64, Milli)]) -> Result<()> {
+        let dual = self.assignment_get(assignment_id)?.dual;
+        let tx = self.conn.transaction().map_err(err)?;
+        for &(student_id, score) in scores {
+            tx.execute(
+                "INSERT INTO scores(assignment_id, student_id, criterion_id, subrow_id, level_id, score_milli, updated) VALUES (?1, ?2, ?3, ?4, NULL, ?5, datetime('now'))
+                 ON CONFLICT(assignment_id, student_id, criterion_id, subrow_id) DO UPDATE SET level_id = NULL, score_milli = excluded.score_milli, updated = excluded.updated",
+                params![assignment_id, student_id, criterion_id, subrow_id, score],
+            )
+            .map_err(err)?;
+            if dual {
+                tx.execute(
+                    "UPDATE scores SET liberal_level_id = NULL, liberal_milli = ?5 WHERE assignment_id = ?1 AND student_id = ?2 AND criterion_id = ?3 AND subrow_id = ?4",
+                    params![assignment_id, student_id, criterion_id, subrow_id, score],
+                )
+                .map_err(err)?;
+            }
+        }
+        tx.commit().map_err(err)
+    }
+
     pub fn grade_set_comment(&self, assignment_id: i64, student_id: i64, criterion_id: i64, subrow_id: i64, text: &str) -> Result<()> {
         self.conn
             .execute(
