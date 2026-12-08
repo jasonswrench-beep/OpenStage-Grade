@@ -277,11 +277,11 @@ function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[]):
         "div",
         { class: "panel" },
         h("h3", {}, "Class summary"),
-        h("p", {}, "Each student's scores, criterion averages and the score distribution, as a CSV for a spreadsheet."),
+        h("p", {}, "Each student's scores, criterion averages and the score distribution: a CSV for a spreadsheet, or a PDF to read or print."),
         h("button", {
           type: "button",
           onclick: async () => {
-            const path = await pickSave("Save the class summary", `${a.name} summary.csv`, ["csv"]);
+            const path = await pickSave("Save the class summary (CSV or PDF, by the file type)", `${a.name} summary.pdf`, ["pdf", "csv"]);
             if (!path) return;
             try {
               await api.exportSummary(a.id, path);

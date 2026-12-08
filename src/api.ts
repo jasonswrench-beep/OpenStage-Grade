@@ -89,8 +89,8 @@ export const api = {
   commentHistory: (id: number) => invoke<CommentVersion[]>("comment_history", { id }),
   commentRestore: (id: number, versionId: number) => invoke<Comment>("comment_restore", { id, versionId }),
   commentDuplicates: () => invoke<{ a: number; b: number; similarity: number }[]>("comment_duplicates"),
-  commentImportCsv: (path: string) => invoke<number>("comment_import_csv", { path }),
-  commentExportCsv: (path: string) => invoke<number>("comment_export_csv", { path }),
+  commentImport: (path: string) => invoke<number>("comment_import", { path }),
+  commentExport: (path: string) => invoke<number>("comment_export", { path }),
 
   profileList: () => invoke<Profile[]>("profile_list"),
   exportGrades: (assignmentId: number, profileId: string, column: string, path: string) =>

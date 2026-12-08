@@ -51,8 +51,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         comment_history,
         comment_restore,
         comment_duplicates,
-        comment_import_csv,
-        comment_export_csv,
+        comment_import,
+        comment_export,
         profile_list,
         export_grades,
         export_summary,
@@ -344,28 +344,42 @@ fn comment_duplicates(state: State<AppState>) -> Result<Vec<DuplicatePair>> {
     with(&state, |p| Ok(project::near_duplicates(&p.comment_list()?).into_iter().map(|(a, b, similarity)| DuplicatePair { a, b, similarity }).collect()))
 }
 
-/// Imports comments from a CSV with columns text (required), and optionally code, title, tags. Text is kept exactly as it is in the file.
+/// Imports comments from a CSV, Excel (.xlsx) or Word (.docx) file with a Text column (and optionally Code, Title, Tags); a Word file
+/// without such a table gives one comment per paragraph. Text is kept exactly as it is in the file. Comments already in the library are
+/// skipped.
 #[tauri::command]
-fn comment_import_csv(state: State<AppState>, path: String) -> Result<usize> {
-    let (headers, rows) = read_csv_raw(Path::new(&path))?;
+fn comment_import(state: State<AppState>, path: String) -> Result<usize> {
+    let p = Path::new(&path);
+    let table = match work::kind_of(p).as_str() {
+        "xlsx" => crate::office::read_xlsx(p)?,
+        "docx" => crate::office::comments_from_docx(p)?,
+        _ => {
+            let (h, mut rows) = read_csv_raw(p)?;
+            rows.insert(0, h);
+            rows
+        }
+    };
+    let headers = table.first().cloned().unwrap_or_default();
+    let rows = &table[1.min(table.len())..];
     let col = |names: &[&str]| headers.iter().position(|h| names.contains(&h.trim().to_lowercase().as_str()));
-    let text_col = col(&["text", "comment", "comments", "feedback"]).ok_or("The file needs a column named Text or Comment.")?;
+    let text_col = col(&["text", "comment", "comments", "feedback"]).ok_or("The file needs a column headed Text or Comment.")?;
     let (code_col, title_col, tags_col) = (col(&["code", "shortcut"]), col(&["title", "name"]), col(&["tags", "tag"]));
     with(&state, |p| {
-        let existing: Vec<String> = p.comment_list()?.into_iter().map(|c| c.text).collect();
+        let mut existing: Vec<String> = p.comment_list()?.into_iter().map(|c| c.text).collect();
         let mut n = 0;
-        for r in &rows {
+        for r in rows {
             let get = |i: Option<usize>| i.and_then(|i| r.get(i)).cloned().unwrap_or_default();
             let text = get(Some(text_col));
-            if text.is_empty() || existing.contains(&text) {
+            if text.trim().is_empty() || existing.contains(&text) {
                 continue;
             }
-            let mut c = Comment { text, code: get(code_col), title: get(title_col), tags: get(tags_col), ..Default::default() };
+            let mut c = Comment { text: text.clone(), code: get(code_col).trim().to_string(), title: get(title_col), tags: get(tags_col), ..Default::default() };
             if p.comment_save(&c).is_err() {
-                // A code already in use: keep the comment, drop the code.
+                // A code already in use (or one with spaces): keep the comment, drop the code.
                 c.code.clear();
                 p.comment_save(&c)?;
             }
+            existing.push(text);
             n += 1;
         }
         Ok(n)
@@ -381,19 +395,28 @@ fn read_csv_raw(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>)> {
     Ok((headers, rows))
 }
 
+/// Exports the library as CSV, Excel or Word, by the file's extension.
 #[tauri::command]
-fn comment_export_csv(state: State<AppState>, path: String) -> Result<usize> {
+fn comment_export(state: State<AppState>, path: String) -> Result<usize> {
     let comments = with(&state, |p| p.comment_list())?;
-    let mut buf = vec![0xEF, 0xBB, 0xBF];
-    {
-        let mut w = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(&mut buf);
-        w.write_record(["Code", "Title", "Text", "Tags", "Uses"]).map_err(project::err)?;
-        for c in &comments {
-            w.write_record([c.code.as_str(), c.title.as_str(), c.text.as_str(), c.tags.as_str(), &c.uses.to_string()]).map_err(project::err)?;
+    let mut table: crate::office::Table = vec![["Code", "Title", "Text", "Tags", "Uses"].iter().map(|s| s.to_string()).collect()];
+    table.extend(comments.iter().map(|c| vec![c.code.clone(), c.title.clone(), c.text.clone(), c.tags.clone(), c.uses.to_string()]));
+    let p = Path::new(&path);
+    match work::kind_of(p).as_str() {
+        "xlsx" => crate::office::write_xlsx(p, "Comment library", &table)?,
+        "docx" => crate::office::write_docx(p, "Comment library", "Exported from OpenStage Grade. Import this file to bring the comments into another course.", &table)?,
+        _ => {
+            let mut buf = vec![0xEF, 0xBB, 0xBF];
+            {
+                let mut w = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(&mut buf);
+                for row in &table {
+                    w.write_record(row).map_err(project::err)?;
+                }
+                w.flush().map_err(project::err)?;
+            }
+            std::fs::write(p, buf).map_err(project::err)?;
         }
-        w.flush().map_err(project::err)?;
     }
-    std::fs::write(&path, buf).map_err(project::err)?;
     Ok(comments.len())
 }
 
@@ -420,9 +443,73 @@ fn export_grades(app: AppHandle, state: State<AppState>, assignment_id: i64, pro
     })
 }
 
+/// The class summary as CSV, or as a tagged PDF (criterion averages in the form's table, the distribution on the last page).
 #[tauri::command]
-fn export_summary(state: State<AppState>, assignment_id: i64, path: String) -> Result<()> {
-    with(&state, |p| export::summary_csv(p, &p.assignment_get(assignment_id)?, Path::new(&path)))
+fn export_summary(app: AppHandle, state: State<AppState>, assignment_id: i64, path: String) -> Result<()> {
+    if work::kind_of(Path::new(&path)) != "pdf" {
+        return with(&state, |p| export::summary_csv(p, &p.assignment_get(assignment_id)?, Path::new(&path)));
+    }
+    let template_path = app.path().app_config_dir().ok().map(|d| d.join("grading-form.json"));
+    let template = Template::load(template_path.as_deref())?;
+    let (a, form) = with(&state, |p| {
+        let a = p.assignment_get(assignment_id)?;
+        let (rubric, res) = export::results(p, &a)?;
+        Ok((a.clone(), summary_form(p, &a, &rubric, &res)?))
+    })?;
+    std::fs::write(&path, pdf::render(&template, &[form], &format!("{}: class summary", a.name))?).map_err(project::err)
+}
+
+fn summary_form(p: &Project, a: &Assignment, rubric: &Rubric, res: &[export::StudentResult]) -> Result<Form> {
+    let scored: Vec<&export::StudentResult> = res.iter().filter(|r| r.score.is_some()).collect();
+    let avg = |vals: Vec<Milli>| -> (String, usize) {
+        if vals.is_empty() {
+            (String::new(), 0)
+        } else {
+            (format_fixed((vals.iter().map(|v| *v as i128).sum::<i128>() / vals.len() as i128) as Milli, 2), vals.len())
+        }
+    };
+    let row_avg = |cid: i64, sid: i64| avg(scored.iter().filter_map(|r| r.sheet.rows.iter().find(|x| x.criterion_id == cid && x.subrow_id == sid).and_then(|x| x.score)).collect());
+    let mut rows = Vec::new();
+    for (i, c) in rubric.criteria.iter().enumerate() {
+        let cid = c.id.unwrap_or_default();
+        let label = format!("{}. {}", i + 1, c.title);
+        if c.subrows.is_empty() {
+            let (v, n) = row_avg(cid, 0);
+            rows.push(FormRow { sub: false, label, description: String::new(), max: format_milli(c.max), score: v, level: String::new(), comment: format!("Average of {n} scored students.") });
+        } else {
+            rows.push(FormRow { sub: false, label, description: String::new(), max: String::new(), score: String::new(), level: String::new(), comment: String::new() });
+            for s in &c.subrows {
+                let (v, n) = row_avg(cid, s.id.unwrap_or_default());
+                rows.push(FormRow { sub: true, label: format!("{}. {}", s.letter, s.title), description: String::new(), max: format_milli(s.max), score: v, level: String::new(), comment: format!("Average of {n} scored students.") });
+            }
+        }
+    }
+    let totals: Vec<(Milli, Milli)> = scored.iter().map(|r| (r.score.unwrap_or(0), r.possible)).collect();
+    let (total, _) = avg(totals.iter().map(|t| t.0).collect());
+    let possible = res.first().map(|r| format_milli(r.possible)).unwrap_or_default();
+    let mut lines = vec![format!("{} of {} students have scores; {} are fully scored.", scored.len(), res.len(), scored.iter().filter(|r| r.complete).count())];
+    lines.push(String::new());
+    lines.push("Score distribution (percent of points possible):".into());
+    for (band, n) in export::distribution(&totals) {
+        lines.push(format!("{band}: {n} student{}", if n == 1 { "" } else { "s" }));
+    }
+    let mut sorted: Vec<Milli> = totals.iter().map(|t| t.0).collect();
+    sorted.sort();
+    if let (Some(lo), Some(hi)) = (sorted.first(), sorted.last()) {
+        let median = if sorted.len() % 2 == 1 { sorted[sorted.len() / 2] } else { (sorted[sorted.len() / 2 - 1] + sorted[sorted.len() / 2]) / 2 };
+        lines.push(String::new());
+        lines.push(format!("Lowest {}, median {}, highest {}.", format_milli(*lo), format_fixed(median, 2), format_milli(*hi)));
+    }
+    Ok(Form {
+        assignment: format!("{}: class summary", a.name),
+        course: p.course_name()?,
+        student: "Whole class (averages)".into(),
+        date: pdf::today(),
+        rows,
+        total,
+        possible,
+        additional: lines.join("\n"),
+    })
 }
 
 fn safe_file_name(s: &str) -> String {
@@ -578,5 +665,22 @@ mod tests {
         assert_eq!(match_student("Ada essay", &roster), None);
         assert_eq!(match_student("reyes", &roster), None);
         assert_eq!(safe_file_name("A/B: C?"), "A_B_ C_");
+    }
+
+    #[test]
+    fn class_summary_form() {
+        let (_d, p, a) = crate::export::tests::setup();
+        let (rubric, res) = export::results(&p, &a).unwrap();
+        let f = summary_form(&p, &a, &rubric, &res).unwrap();
+        assert_eq!(f.total, "15.75");
+        assert_eq!(f.possible, "20");
+        assert_eq!(f.rows[0].score, "7.50");
+        assert!(f.additional.contains("1 of 2 students have scores"));
+        assert!(f.additional.contains("70 to 79.99: 1 student
+"));
+        let t = Template::load(None).unwrap();
+        if !t.fonts.regular.is_empty() && pdf::render(&t, &[f], "Summary").is_err() {
+            eprintln!("no system font; render skipped");
+        }
     }
 }

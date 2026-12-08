@@ -120,25 +120,25 @@ export async function commentsView(main: HTMLElement): Promise<void> {
       h("button", {
         type: "button",
         onclick: async () => {
-          const [p] = await pickFiles("Comments CSV (a Text column, and optionally Code, Title, Tags)", ["csv"], false);
+          const [p] = await pickFiles("Comments file: CSV, Excel or Word (a Text column, and optionally Code, Title, Tags)", ["csv", "xlsx", "docx"], false);
           if (!p) return;
           try {
-            const n = await api.commentImportCsv(p);
+            const n = await api.commentImport(p);
             status(`Imported ${n} comments. Comments already in the library were skipped.`);
             refresh();
           } catch (e) { fail(e); }
         },
-      }, "Import from CSV…"),
+      }, "Import comments…"),
       h("button", {
         type: "button",
         onclick: async () => {
-          const p = await pickSave("Export the comment library", "comment library.csv", ["csv"]);
+          const p = await pickSave("Export the comment library (choose CSV, Excel or Word by the file type)", "comment library.xlsx", ["xlsx", "docx", "csv"]);
           if (!p) return;
           try {
-            status(`Exported ${await api.commentExportCsv(p)} comments.`);
+            status(`Exported ${await api.commentExport(p)} comments.`);
           } catch (e) { fail(e); }
         },
-      }, "Export to CSV…"),
+      }, "Export comments…"),
     ),
     h("div", { class: "grid-form" }, field("Search", search), h("label", { class: "check" }, onlyDups, " Show only near-duplicates")),
     h("div", { class: "table-wrap" },

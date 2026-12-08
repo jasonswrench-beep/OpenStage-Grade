@@ -2,6 +2,7 @@
 //! OpenStage Grade: rubric-based grading that keeps every file, score and comment on the instructor's own computer.
 
 pub mod export;
+pub mod office;
 pub mod pdf;
 pub mod privacy;
 pub mod project;

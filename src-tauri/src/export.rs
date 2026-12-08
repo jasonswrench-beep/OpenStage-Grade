@@ -289,11 +289,11 @@ pub fn distribution(totals: &[(Milli, Milli)]) -> Vec<(String, usize)> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::project::{Criterion, Level, Subrow};
 
-    fn setup() -> (tempfile::TempDir, Project, Assignment) {
+    pub(crate) fn setup() -> (tempfile::TempDir, Project, Assignment) {
         let d = tempfile::tempdir().unwrap();
         let mut p = Project::create(&d.path().join("c"), "Course").unwrap();
         let lv = |s: Milli| Level { id: None, label: format_milli(s), score: s, description: String::new() };
