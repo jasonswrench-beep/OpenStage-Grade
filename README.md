@@ -92,8 +92,8 @@ tag it also makes the .dmg. The Mac settings and icon are in `src-tauri/tauri.co
 
 `design/` holds the graphics package: the app and course file icons, installer images, the 54 interface icons and five
 illustrations the app uses, the palette with its measured contrast (`design/design/PALETTE.md`), mockups of every screen, and an
-offline design preview (`design/OpenStage_Grade_Preview.html`). The app uses the interface icons, illustrations and palette. The app icon, course file icon and
-installer images in `design/` are not used: the app icon is being redesigned, and the app keeps its placeholder until then. The
+offline design preview (`design/OpenStage_Grade_Preview.html`). The app uses the coral A+ app icon on navy, the installer header
+and sidebar images, the interface icons, illustrations and coral palette. The course file icon waits for a file-association feature. The
 mockups' layouts are a proposal for later.
 
 ## Test material

@@ -1,61 +1,76 @@
-# OpenStage Grade: design handoff
+# OpenStage Grade: revised design handoff
 
-Prepared 8 December 2026 for Jason S. Wrench.
+Version 2.1 · 8 December 2026 · Prepared for Jason S. Wrench
 
-## Design direction
+## Selected direction
 
-The mark combines an open arch, rubric lines, and an affirmative check. Black and #D4AF37 retain the family colors. The workspace uses cool neutral surfaces; a slightly warmer paper surface separates the student document from the grading controls. Dark mode uses layered near-black surfaces and softer accent text.
+The student’s work is the main workspace. A compact toolbar on the right opens one evaluation panel at a time: Rubric, Comments, APA 7, Citations, Feedback, or AI assist. All panels start closed. The document keeps its place when a panel opens, changes, or closes.
 
-The brief supplied the family colors and an arch concept, but no existing suite master SVG. This is newly drawn, family-inspired geometry, not a verified reproduction of an existing suite mark.
+The app mark is a bold **A+**, drawn as vector shapes rather than a font. The official icon background is navy **#0C1A2E**, with coral **#F28C70** lettering and border. Coral on this navy measures **7.28:1**, exceeding the 7:1 AAA text-contrast threshold. This replaces the arch/check symbol that could resemble a padlock. The 16 and 32 pixel versions have separately tuned lettering and plus signs.
 
-## Package contents
+Coral **#F28C70** replaces the original gold accent. It appears in the app mark, course file icon, installer artwork, primary buttons, selected controls, and document highlights. Black text on the coral fill measures **8.76:1**. The neutral reading surfaces and semantic status colors remain available in both themes. The color comparison labels coral as the selected direction.
 
-- `app-icon/`: SVG master; separate optical SVG masters for 16 and 32 pixels; transparent PNGs at 16, 24, 32, 48, 64, 128, 256, 512, and 1024; explicit 128@2x PNG; Windows ICO; macOS ICNS and complete iconset; light and dark background demonstrations.
-- `file-icon/`: the same formats and sizes for the .osgrade course document icon, with separately tuned 16 and 32 pixel masters.
-- `installer/`: WiX banner 493×58, WiX welcome 493×312, NSIS header 150×57, and NSIS sidebar 164×314. Each has light and dark variants in SVG, PNG, and 24-bit BMP. All installer art is text-free.
-- `ui-icons/`: all 54 requested filenames, one SVG each. Every file uses a 24×24 viewBox, 2 px currentColor stroke, rounded line ends and joins, and no embedded text.
-- `illustrations/`: all five requested empty/locked states, text-free currentColor SVGs on a 128×96 viewBox.
-- `mockups/`: eight screens in each theme at exactly 1400×900; 200% grading view in both themes at 1400×900 and at full scrolling height. Additional minimum-window captures are identified separately.
-- `design/`: tokens in CSS and JSON, palette tables, full contrast CSV, icon and illustration contact sheets, and validation results.
-- `OpenStage_Grade_Preview.html`: self-contained offline design preview. Open it in a browser. The Design review controls switch screens, themes, and text size. Hide them for an unobstructed view; Ctrl+Shift+D restores them. No external assets or web fonts are required.
-- `source/`: path definitions for the original line icons and illustrations. Editable master artwork is also in each asset folder.
+At 1400×900, the work viewer uses 1312 pixels of width with tools closed, about 94% of the workspace. Opening a tool gives the viewer 962 pixels, the tool 350 pixels, and the toolbar 88 pixels. Student work therefore keeps about 69% of the width with a tool open. The paper itself has a readable maximum width and generous margins.
 
-## Screen notes
+The interaction takes its cue from the document-and-tools layout shown on page 15 of the supplied OpenStage Guide user guide. This is newly authored Grade interface code and artwork; the Guide screenshots and other suite marks are not redistributed in this package.
 
-| Mockup | Layout and behavior decisions |
+## Open the preview
+
+Open **OpenStage_Grade_Preview.html** in a browser. It is a self-contained offline design prototype with no external assets or fonts. Select a tool on the right to open it. Select that tool again, use Close, or press Escape to close it. Ctrl+K opens the comment library search. The Course menu returns to assignment management and the other screens. Paper and Audio switch the work view. Text size is in the status bar.
+
+The Preview button opens the design review controls for all eight application screens. These controls are hidden initially. Ctrl+Shift+D also toggles them. An example URL for capturing a panel state is `OpenStage_Grade_Preview.html?screen=grading&tool=rubric&theme=dark&review=0`.
+
+## Screens and interaction notes
+
+| Image set | What it demonstrates |
 | --- | --- |
-| 01 Welcome | A short introduction sits beside the recent-course list. New course is the only gold action. A locked recent course has a lock icon and a passphrase label. Recent course names are fictional. |
-| 02 Assignment | Student ID, file type, status, grade, and action stay in separate columns. Completed grading is 1 of 3, matching the progress bar. Missing work is explicit and is not automatically assigned zero. Export defaults to completed grades only. |
-| 03 Grading: paper | Three columns prioritize student work, then rubric, then the comment library. The document can scroll within its pane at the standard window size. Rubric controls remain visible. Two criteria are scored 8/10 each; the third is empty. The running total is 16/30. The AI suggestion is labeled Not applied and does not enter the total until Use this level is chosen. |
-| 04 Grading: audio | The document area becomes a player and a timed-comment list, retaining the same rubric and comment panes. The waveform is supplemental to labeled playback controls, elapsed/total times, and a keyboard-accessible seek control. The prototype has no real recording. |
-| 05 Rubric editor | Criteria occupy rows and performance levels occupy columns, with explicit point values. Sub-rows remain an available editing action. A sidebar records rubric usage and explains the consequence of changing an in-use rubric. The main action is Save rubric. |
-| 06 Comment library | Categories, comment list, and editing form are distinct regions. Short codes are text, not icon-only controls. The four displayed comments are invented examples. New comment is the gold action; Save changes stays neutral in the editing region. |
-| 07 Settings and privacy | Course encryption and local AI are separate cards. The local model is a fictional sample configuration, not a model recommendation. No model downloads automatically. Theme and text size controls remain together. Keyboard focus is demonstrated on View all shortcuts. |
-| 08 Import review dialog | A modal review blocks background interaction. Matched and unresolved rows have icon-and-text statuses. An unresolved ID is never silently guessed. Existing grades require a deliberate replacement choice. The preview prevents applying until the unresolved row is matched or skipped and the replacement checkbox is checked. |
-| 09 Grading at 200% | Base text changes from 16 to 32 px. Navigation wraps and all three grading regions stack in document order: work, rubric, comments. The page scrolls vertically without shrinking the text. The 1400×900 files show the viewport; the full-height files demonstrate that the rubric and library remain available below the work. |
+| 01 Welcome | Recent courses, new/open course actions, and a locked sample course. |
+| 02 Assignment | Student status, 1 of 3 graded, missing-work handling, and export choices. |
+| 03 Grading: paper | The default reading view. Tools are closed and the document occupies the main workspace. Student selection, score, and navigation remain in a compact top bar. |
+| 04 Grading: audio | The recording and timed comments occupy the same large work area. Evaluation tools use the same right toolbar. |
+| 05 Rubric editor | Criteria, levels, scores, and rubric management. This is separate from the rubric panel used while grading. |
+| 06 Comment library | Categories, reusable comment text, and short codes. |
+| 07 Settings and privacy | Local processing, encryption, optional AI, appearance, and keyboard access. |
+| 08 Import review | A modal decision gate for unmatched rows and replacement of existing grades. |
+| 09 Grading at 200% | Text grows from 16 to 32 px. The toolbar stays available and the open evaluation panel moves below the work. The full-height PNGs show the complete reflow; the 1400×900 PNGs show the initial viewport. |
+| 10 Minimum window | Grading at 900×600, with 100% and 200% text in both themes. |
+| 11 Rubric panel | Two criteria are scored and one is pending. Comments expand within each criterion. Mark graded remains unavailable until all criteria have scores. |
+| 12 Comments panel | Comments attached to this work and a composer for feedback. Draft text survives switching tools. |
+| 13 APA 7 panel | Illustrative style findings, navigation to the relevant passage, and a sample heading-format action. |
+| 14 Citations panel | Both matching directions: a citation without a reference, a reference without a citation, and a matched pair. Show citation/reference moves the document to that passage. |
+| 15 Feedback panel | An overall feedback editor, completion reminder, and export entry point. |
+| 16 AI panel | An explicitly requested sample suggestion and draft. Suggestions remain separate until Use this level or Use in feedback is chosen. Accepting a level does not mark the work graded. |
+| 17 Audio with rubric | The same on-demand rubric beside a recording. Alt+T opens the timed-comment composer. |
+| 18 Comment library panel | Reusable comments can be searched, inserted into a draft, tailored, and added to the work. |
 
-## Typography and layout
+Every standard screen and panel state is provided in light and dark at 1400×900. Additional viewport dimensions are stated in their filenames.
 
-Use Segoe UI on Windows, the system UI font on macOS, and a locally available sans-serif fallback. No font is bundled. The sample document uses the local Georgia/Times New Roman/serif stack to distinguish student content; an actual imported document should retain its original typography unless the instructor changes reading preferences. PNGs were rendered on Linux with locally installed fallback fonts, so line wrapping can vary slightly on Windows and macOS.
+## Assets
 
-The default body size is 16 px. Compact helper text is 12–14 px at 100%, and scales with the same root size. Spacing uses rem units, mostly 8, 12, 16, 24, and 28 px equivalents. The standard window uses a wide paper pane and narrower utility panes. At 1150 px and below, comments move underneath the first two panes. At larger text settings, all grading panes stack. At narrower widths the remaining layouts also collapse or contain their data table within its own scroll area.
+- **app-icon/**: master SVG, separately tuned 16 and 32 pixel SVGs, transparent PNGs at 16, 24, 32, 48, 64, 128, 256, 512, and 1024, explicit 128@2x, Windows ICO, macOS ICNS, a complete iconset, and light/dark demonstrations.
+- **file-icon/**: matching assets for a course.osgrade document, including tuned small versions.
+- **installer/**: text-free artwork in both themes for WiX 493×58 and 493×312, and NSIS 150×57 and 164×314, supplied as SVG, PNG, and 24-bit BMP.
+- **ui-icons/**: all 54 requested SVG filenames, 24×24 viewBox, 2 px currentColor strokes, and rounded line ends and joins.
+- **illustrations/**: all five empty/locked state illustrations, with currentColor strokes and no embedded text.
+- **design/**: CSS and JSON tokens, complete contrast tables and CSV, icon/illustration sheets, color study, and validation evidence.
+- **source/**: icon/illustration path definitions and the revised workspace CSS/JavaScript. The complete runnable source is the HTML preview.
 
-Keep the 16 and 32 pixel optical masters in their corresponding platform slots. Do not create those two sizes from the 1024 PNG. At intermediate sizes use the scalable master. All raster canvases retain transparent outside pixels; the black rounded tile is part of the app mark.
+Use the optical 16 and 32 pixel masters in their matching platform slots. Other sizes derive from the scalable master. The transparent area is outside the official navy app tile; the tile is part of the mark. Render currentColor icons inline or as CSS masks, since an SVG img does not inherit its parent’s text color.
 
-## Accessibility implementation notes
+## Accessibility and typography
 
-The preview includes semantic landmarks, labels for inputs, a skip link, real buttons and selects, visible focus outlines, decorative SVGs hidden from assistive technology, and a keyboard-focusable paper scroll region. The review dialog traps Tab and makes the background inert. Buttons retain text labels. No status depends on color alone.
+Use Segoe UI on Windows, the system UI font on macOS, and a local sans-serif fallback. No font is bundled. Student work uses the local Georgia/Times New Roman/serif stack in this sample. The preview was rendered on Linux using locally installed fallback fonts, so platform line wrapping can differ slightly.
 
-For an in-app icon, use the SVG inline or as a mask so currentColor inherits the intended text token. An SVG used through an img element does not inherit CSS color from its parent. Keep decorative icon markup aria-hidden and give the adjacent control its full visible label. An app icon shown without adjacent product text should have the accessible name OpenStage Grade.
+The default interface text is 16 px. Compact toolbar/status labels are smaller and grow with the same text-size setting. The document starts at 18 px and has its own reading-size control. At 150% and 200% interface text, the layout uses vertical document flow rather than squeezing the work and a panel into narrow columns.
 
-Strict and liberal totals are preserved as separate labels. They are equal in the sample because both completed criteria use exact point values. This package does not redefine the application's scoring rules. Incomplete work is labeled In progress, and applying an AI suggestion does not itself mark the student graded.
+The preview includes a skip link, semantic landmarks, labeled controls, visible focus, a keyboard-accessible document scroll region, and icon-plus-text statuses. Panel buttons expose their expanded state. Escape returns focus to the panel’s toolbar button. The import dialog makes background content inert and traps keyboard focus. All documented text pairs meet 4.5:1 and meaningful control boundaries meet 3:1. See design/PALETTE.md and design/VALIDATION.md for exact results and test scope.
 
-The measured contrast and browser layout checks are evidence for these mockups, not a certification of the finished desktop application. Verify the integrated application with its native accessibility tree, high-contrast/forced-colors mode, Windows and macOS screen readers, real imported documents, and platform file dialogs.
+## Prototype scope
 
-## Preview scope
+This package is a design handoff, not a working desktop grading application. Tool switching, document-position retention, comments and drafts, rubric scores, AI acceptance, citation navigation, theme/text-size controls, and import review demonstrate intended behavior. File operations, real APA/citation analysis, encryption, model loading/inference, media playback, and exports are not implemented. Preview edits are in memory and reset when the page reloads.
 
-This is an interface prototype and asset handoff. Navigation, theme/text-size changes, student selection, comment insertion/search, rubric point changes, AI-suggestion acceptance, and the import-decision gate demonstrate the design. File import/export, encryption, AI inference, model loading, APA checking, and real media playback are illustrative controls, not production features. Preview changes are in memory and reset when the page reloads. No student data or credentials are present.
+All student IDs come from the brief. Course titles, student text, comments, and source names in the sample document are fictional. The citation findings illustrate matching behavior and do not describe actual research publications.
 
-## Originality and licensing
+## License
 
-All app marks, course icons, interface glyphs, illustrations, installer shapes, sample prose, and interface layouts were newly authored for this package. No stock images, copied product icons, traced logos, external icon sets, or bundled fonts are included. The supplied artifacts and source are offered under Apache-2.0 as requested. See LICENSE and NOTICE. Build/render tools are not redistributed in the package.
+All supplied marks, interface glyphs, illustrations, installer shapes, sample prose, and layouts were newly authored for this package. No stock artwork, copied product icons, external icon sets, or font files are included. The artifacts and source are offered under Apache-2.0 as requested. See LICENSE and NOTICE. Build and render tools are not redistributed.

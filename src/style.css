@@ -9,16 +9,16 @@
   --text: #20242b;
   --muted: #505b68;
   --border: #74808e;
-  --accent: #705300;
-  --accent-bg: #d4af37;
+  --accent: #8f3b29;
+  --accent-bg: #f28c70;
   --accent-text: #000000;
   --focus: #1558bb;
   --danger: #ae202a;
   --ok: #216638;
   --warn: #815000;
-  --mark: #fff0ab;
+  --mark: #ffe7de;
   --paper: #fffefa;
-  --selected: #f3e8be;
+  --selected: #fbe8e1;
   --ai-bg: #edf1f6;
   --divider: #d9dee5;
   color-scheme: light;
@@ -32,16 +32,16 @@
     --text: #eef1f5;
     --muted: #b6c0cd;
     --border: #758291;
-    --accent: #e6c45c;
-    --accent-bg: #d4af37;
+    --accent: #f3a68e;
+    --accent-bg: #f28c70;
     --accent-text: #000000;
     --focus: #9bc0ff;
     --danger: #ff9c9f;
     --ok: #94d5a5;
     --warn: #f0c677;
-    --mark: #514313;
+    --mark: #512d24;
     --paper: #20252b;
-    --selected: #39331f;
+    --selected: #3d2923;
     --ai-bg: #252d39;
     --divider: #39424e;
     color-scheme: dark;
@@ -55,16 +55,16 @@
   --text: #eef1f5;
   --muted: #b6c0cd;
   --border: #758291;
-  --accent: #e6c45c;
-  --accent-bg: #d4af37;
+  --accent: #f3a68e;
+  --accent-bg: #f28c70;
   --accent-text: #000000;
   --focus: #9bc0ff;
   --danger: #ff9c9f;
   --ok: #94d5a5;
   --warn: #f0c677;
-  --mark: #514313;
+  --mark: #512d24;
   --paper: #20252b;
-  --selected: #39331f;
+  --selected: #3d2923;
   --ai-bg: #252d39;
   --divider: #39424e;
   color-scheme: dark;
@@ -102,7 +102,7 @@ button, select, input, textarea {
 button { padding: 0.35rem 0.8rem; cursor: pointer; background: var(--panel); vertical-align: middle; }
 button:hover:not(:disabled) { border-color: var(--text); }
 button:disabled { opacity: 0.55; cursor: default; }
-button.primary { background: var(--accent-bg); color: var(--accent-text); border-color: #6b5410; font-weight: 600; }
+button.primary { background: var(--accent-bg); color: var(--accent-text); border-color: #8f3b29; font-weight: 600; }
 button.danger { color: var(--danger); border-color: var(--danger); }
 button.small { padding: 0.15rem 0.5rem; font-size: 0.9rem; }
 button.link { background: none; border: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; text-align: left; }

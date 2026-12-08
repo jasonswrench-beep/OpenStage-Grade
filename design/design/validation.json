@@ -1,495 +1,354 @@
 {
-  "automated_accessibility": [
-    {
-      "theme": "light",
-      "screen": "welcome",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 22
-    },
-    {
-      "theme": "light",
-      "screen": "assignments",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 28
-    },
-    {
-      "theme": "light",
-      "screen": "grading",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 26
-    },
-    {
-      "theme": "light",
-      "screen": "audio",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 26
-    },
-    {
-      "theme": "light",
-      "screen": "rubrics",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 25
-    },
-    {
-      "theme": "light",
-      "screen": "comments",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 25
-    },
-    {
-      "theme": "light",
-      "screen": "settings",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 25
-    },
-    {
-      "theme": "light",
-      "screen": "review",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 26
-    },
-    {
-      "theme": "dark",
-      "screen": "welcome",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 22
-    },
-    {
-      "theme": "dark",
-      "screen": "assignments",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 28
-    },
-    {
-      "theme": "dark",
-      "screen": "grading",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 26
-    },
-    {
-      "theme": "dark",
-      "screen": "audio",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 26
-    },
-    {
-      "theme": "dark",
-      "screen": "rubrics",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 25
-    },
-    {
-      "theme": "dark",
-      "screen": "comments",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 25
-    },
-    {
-      "theme": "dark",
-      "screen": "settings",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 25
-    },
-    {
-      "theme": "dark",
-      "screen": "review",
-      "version": "4.14.1",
-      "violations": [],
-      "incomplete": [],
-      "passed": 26
-    }
-  ],
+  "version": "2.0",
   "layout": [
     {
-      "theme": "light",
-      "screen": "welcome",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "light",
-      "screen": "assignments",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "light",
-      "screen": "grading",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "light",
-      "screen": "audio",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "light",
-      "screen": "rubrics",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 914
-    },
-    {
-      "theme": "light",
-      "screen": "comments",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "light",
-      "screen": "settings",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "light",
-      "screen": "review",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "dark",
-      "screen": "welcome",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "dark",
-      "screen": "assignments",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "dark",
-      "screen": "grading",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "dark",
-      "screen": "audio",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "dark",
-      "screen": "rubrics",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 914
-    },
-    {
-      "theme": "dark",
-      "screen": "comments",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "dark",
-      "screen": "settings",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "theme": "dark",
-      "screen": "review",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "scrollHeight": 900
-    },
-    {
-      "screen": "grading-size-check",
-      "width": 1400,
-      "height": 900,
       "size": 90,
-      "theme": "light",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "14.4px",
-      "columns": "587.953px 434.766px 298.125px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 1400,
       "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 900,
+      "viewerWidth": 1320.8125,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "14.4px"
+    },
+    {
       "size": 90,
-      "theme": "dark",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "14.4px",
-      "columns": "587.953px 434.766px 298.125px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 1400,
       "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 900,
+      "viewerWidth": 1004.015625,
+      "drawerWidth": 316.796875,
+      "offscreenControls": [],
+      "font": "14.4px"
+    },
+    {
       "size": 100,
-      "theme": "light",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "16px",
-      "columns": "584.016px 431.844px 296.141px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 1400,
       "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 900,
+      "viewerWidth": 1312,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "16px"
+    },
+    {
       "size": 100,
-      "theme": "dark",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "16px",
-      "columns": "584.016px 431.844px 296.141px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 1400,
       "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 900,
+      "viewerWidth": 962,
+      "drawerWidth": 350,
+      "offscreenControls": [],
+      "font": "16px"
+    },
+    {
       "size": 125,
-      "theme": "light",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "20px",
-      "columns": "574.219px 424.609px 291.172px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 1400,
       "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 900,
+      "viewerWidth": 1290,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "20px"
+    },
+    {
       "size": 125,
-      "theme": "dark",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "20px",
-      "columns": "574.219px 424.609px 291.172px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 1400,
       "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 900,
+      "viewerWidth": 940,
+      "drawerWidth": 350,
+      "offscreenControls": [],
+      "font": "20px"
+    },
+    {
       "size": 150,
-      "theme": "light",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "24px",
-      "columns": "1352px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 1400,
       "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 2101,
+      "viewerWidth": 1268,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "24px"
+    },
+    {
       "size": 150,
-      "theme": "dark",
-      "viewport": 1400,
-      "scrollWidth": 1400,
-      "fontSize": "24px",
-      "columns": "1352px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 1400,
       "height": 900,
-      "size": 200,
-      "theme": "light",
-      "viewport": 1400,
       "scrollWidth": 1400,
-      "fontSize": "32px",
-      "columns": "1336px",
-      "overflowingControls": []
+      "scrollHeight": 3433,
+      "viewerWidth": 1268,
+      "drawerWidth": 1400,
+      "offscreenControls": [],
+      "font": "24px"
     },
     {
-      "screen": "grading-size-check",
+      "size": 200,
+      "tool": "closed",
       "width": 1400,
       "height": 900,
-      "size": 200,
-      "theme": "dark",
-      "viewport": 1400,
       "scrollWidth": 1400,
-      "fontSize": "32px",
-      "columns": "1336px",
-      "overflowingControls": []
+      "scrollHeight": 3100,
+      "viewerWidth": 1224,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "32px"
     },
     {
-      "screen": "grading-size-check",
-      "width": 900,
-      "height": 600,
+      "size": 200,
+      "tool": "rubric",
+      "width": 1400,
+      "height": 900,
+      "scrollWidth": 1400,
+      "scrollHeight": 5085,
+      "viewerWidth": 1224,
+      "drawerWidth": 1400,
+      "offscreenControls": [],
+      "font": "32px"
+    },
+    {
       "size": 90,
-      "theme": "light",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "14.4px",
-      "columns": "472.078px 363.156px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 900,
       "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 600,
+      "viewerWidth": 820.8125,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "14.4px"
+    },
+    {
       "size": 90,
-      "theme": "dark",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "14.4px",
-      "columns": "472.078px 363.156px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 900,
       "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 600,
+      "viewerWidth": 590.421875,
+      "drawerWidth": 230.390625,
+      "offscreenControls": [],
+      "font": "14.4px"
+    },
+    {
       "size": 100,
-      "theme": "light",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "16px",
-      "columns": "467.984px 360px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 900,
       "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 600,
+      "viewerWidth": 812,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "16px"
+    },
+    {
       "size": 100,
-      "theme": "dark",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "16px",
-      "columns": "467.984px 360px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 900,
       "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 600,
+      "viewerWidth": 556,
+      "drawerWidth": 256,
+      "offscreenControls": [],
+      "font": "16px"
+    },
+    {
       "size": 125,
-      "theme": "light",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "20px",
-      "columns": "457.812px 352.188px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 900,
       "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 600,
+      "viewerWidth": 790,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "20px"
+    },
+    {
       "size": 125,
-      "theme": "dark",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "20px",
-      "columns": "457.812px 352.188px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 900,
       "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 600,
+      "viewerWidth": 470,
+      "drawerWidth": 320,
+      "offscreenControls": [],
+      "font": "20px"
+    },
+    {
       "size": 150,
-      "theme": "light",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "24px",
-      "columns": "852px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "closed",
       "width": 900,
       "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 2574,
+      "viewerWidth": 768,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "24px"
+    },
+    {
       "size": 150,
-      "theme": "dark",
-      "viewport": 900,
-      "scrollWidth": 900,
-      "fontSize": "24px",
-      "columns": "852px",
-      "overflowingControls": []
-    },
-    {
-      "screen": "grading-size-check",
+      "tool": "rubric",
       "width": 900,
       "height": 600,
-      "size": 200,
-      "theme": "light",
-      "viewport": 900,
       "scrollWidth": 900,
-      "fontSize": "32px",
-      "columns": "836px",
-      "overflowingControls": []
+      "scrollHeight": 3704,
+      "viewerWidth": 768,
+      "drawerWidth": 900,
+      "offscreenControls": [],
+      "font": "24px"
     },
     {
-      "screen": "grading-size-check",
+      "size": 200,
+      "tool": "closed",
       "width": 900,
       "height": 600,
-      "size": 200,
-      "theme": "dark",
-      "viewport": 900,
       "scrollWidth": 900,
-      "fontSize": "32px",
-      "columns": "836px",
-      "overflowingControls": []
+      "scrollHeight": 4086,
+      "viewerWidth": 724,
+      "drawerWidth": 0,
+      "offscreenControls": [],
+      "font": "32px"
+    },
+    {
+      "size": 200,
+      "tool": "rubric",
+      "width": 900,
+      "height": 600,
+      "scrollWidth": 900,
+      "scrollHeight": 5656,
+      "viewerWidth": 724,
+      "drawerWidth": 900,
+      "offscreenControls": [],
+      "font": "32px"
     }
   ],
-  "interaction": [
-    "AI acceptance updates 16 to 24 points and keeps In progress until explicit Mark graded.",
-    "Changing a rubric level recalculates the sample total.",
-    "Ctrl+K, comment filtering, and comment insertion operate.",
-    "Import gate requires a row decision and confirmation of grade replacement.",
-    "Modal Tab wraps and Escape dismisses the review dialog."
+  "accessibility": [
+    {
+      "tool": "closed",
+      "theme": "light",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "rubric",
+      "theme": "light",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "comments",
+      "theme": "light",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "apa",
+      "theme": "light",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "citations",
+      "theme": "light",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "feedback",
+      "theme": "light",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "ai",
+      "theme": "light",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "closed",
+      "theme": "dark",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "rubric",
+      "theme": "dark",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "comments",
+      "theme": "dark",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "apa",
+      "theme": "dark",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "citations",
+      "theme": "dark",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "feedback",
+      "theme": "dark",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    },
+    {
+      "tool": "ai",
+      "theme": "dark",
+      "version": "4.14.1",
+      "violations": [],
+      "incomplete": []
+    }
   ],
-  "external_requests": [],
-  "javascript_errors": []
+  "interactions": [
+    "Panels open one at a time, preserve the document DOM and reading position, and close with Escape returning focus to the tool button.",
+    "Ctrl+K opens comment search; library insertion and draft text survive tool switching; adding a comment updates the count.",
+    "AI remains separate until Use this level; scores recalculate; finalization requires an explicit Mark graded action.",
+    "Citation findings navigate to the relevant passage inside the document viewer.",
+    "Audio uses the same tool rail and Alt+T opens the timed-comment composer."
+  ],
+  "javascript_errors": [],
+  "external_requests": []
 }
