@@ -5,7 +5,7 @@
 import { api, type Criterion, type Level, type Rubric, type Subrow } from "../api.ts";
 import { evenLevels, formatMilli, letterFor, parseMilli } from "../logic.ts";
 import { go } from "../state.ts";
-import { confirmAction, fail, field, h, queued, status } from "../ui.ts";
+import { confirmAction, fail, field, h, queued, status, empty } from "../ui.ts";
 import { importWorkbook } from "./workbook.ts";
 
 export async function rubricsView(main: HTMLElement): Promise<void> {
@@ -49,7 +49,7 @@ export async function rubricsView(main: HTMLElement): Promise<void> {
             )),
           ),
         )
-      : h("p", {}, "No rubrics yet. A rubric is a list of criteria; each has a maximum score and levels such as Exemplary, Proficient and Developing, each with a score and a description."),
+      : empty("empty-rubric", "No rubrics yet. A rubric is a list of criteria; each has a maximum score and levels such as Exemplary, Proficient and Developing, each with a score and a description."),
   );
 }
 

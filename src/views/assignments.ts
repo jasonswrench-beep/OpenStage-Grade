@@ -5,7 +5,7 @@ import { api, type Assignment, type OverviewRow, type Profile, type RubricSummar
 import { formatFixed, formatMilli, gradingStatus } from "../logic.ts";
 import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
-import { confirmAction, dialog, fail, field, h, pickFiles, pickFolder, pickSave, status } from "../ui.ts";
+import { confirmAction, dialog, fail, field, h, icon, pickFiles, pickFolder, pickSave, status, empty } from "../ui.ts";
 
 const WORK_EXTS = ["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "gif", "webp", "mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "mp4", "m4v", "webm", "mov"];
 
@@ -50,7 +50,7 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
             ),
           ),
         )
-      : h("p", {}, "No assignments yet. Add one below. If you have no rubric yet, build one under Rubrics first, or add it later."),
+      : empty("empty-students", "No assignments yet. Add one below. If you have no rubric yet, build one under Rubrics first, or add it later."),
     form,
   );
 }
@@ -67,8 +67,7 @@ function rubricSelect(rubrics: RubricSummary[], current: number | null): HTMLSel
 function statusCell(row: OverviewRow): HTMLElement {
   const s = gradingStatus(row.scoredRows, row.total?.complete ?? false);
   const label = s === "graded" ? "Graded" : s === "in progress" ? "In progress" : "Not started";
-  const mark = s === "graded" ? "✓" : s === "in progress" ? "◐" : "○";
-  return h("span", { class: `state state-${s.replace(" ", "-")}` }, h("span", { "aria-hidden": "true" }, mark + " "), label);
+  return h("span", { class: `state state-${s.replace(" ", "-")}` }, icon(`status-${s.replace(" ", "-")}`), label);
 }
 
 export async function assignmentView(main: HTMLElement, id: number): Promise<void> {
@@ -155,7 +154,7 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
           "tr",
           {},
           h("th", { scope: "row" }, r.name),
-          h("td", {}, mine.length ? (a.blind ? `${mine.length} file${mine.length > 1 ? "s" : ""}` : mine.map((f) => f.originalName).join(", ")) : h("span", { class: "state state-missing" }, h("span", { "aria-hidden": "true" }, "! "), "Missing")),
+          h("td", {}, mine.length ? (a.blind ? `${mine.length} file${mine.length > 1 ? "s" : ""}` : mine.map((f) => f.originalName).join(", ")) : h("span", { class: "state state-missing" }, icon("status-missing"), "Missing")),
           h("td", {}, statusCell(r)),
           h("td", { class: "num" }, r.total && r.scoredRows ? `${formatFixed(r.total.value, a.decimals)}${r.total.weighted ? "%" : ""} / ${formatMilli(r.total.possible)}${r.total.weighted ? "%" : ""}` : "—"),
           h(
@@ -220,7 +219,7 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
     { "aria-labelledby": "students-h" },
     h("h2", { id: "students-h" }, "Students"),
     !a.rubricId ? h("p", { class: "notice" }, "Choose a rubric in Assignment settings before grading.") : null,
-    rows.length ? h("div", { class: "button-row" }, matchBtn, sheetBtn) : h("p", {}, "No students yet. Import a roster under Roster."),
+    rows.length ? h("div", { class: "button-row" }, matchBtn, sheetBtn) : empty("empty-students", "No students yet. Import a roster under Roster."),
     rows.length ? h("div", { class: "table-wrap" }, table) : null,
   );
 }

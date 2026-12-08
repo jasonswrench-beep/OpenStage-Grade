@@ -7,6 +7,78 @@ type Attrs = Record<string, string | number | boolean | null | undefined | Event
 type Child = Node | string | null | undefined | false;
 
 /** Builds an element. Attributes starting with "on" become event listeners; true/false toggle boolean attributes. */
+// Interface icons from the design package (design/ui-icons, Apache 2.0). They are put inline so they take the text colour, and are
+// always hidden from screen readers: every button keeps its words.
+const ICONS = import.meta.glob("../design/ui-icons/*.svg", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+
+/** An interface icon by its file name (without .svg), decorative only. */
+export function icon(name: string): HTMLElement {
+  const svg = ICONS[`../design/ui-icons/${name}.svg`];
+  const el = document.createElement("span");
+  el.className = "icon";
+  el.setAttribute("aria-hidden", "true");
+  if (svg) el.innerHTML = svg.replace(/ width="24" height="24"/, "");
+  return el;
+}
+
+const PICTURES = import.meta.glob("../design/illustrations/*.svg", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+
+/** A screen with nothing on it yet: a small decorative picture above the words. */
+export function empty(picture: string, ...text: (string | Node)[]): HTMLElement {
+  const art = document.createElement("span");
+  art.className = "empty-art";
+  art.setAttribute("aria-hidden", "true");
+  art.innerHTML = PICTURES[`../design/illustrations/${picture}.svg`] ?? "";
+  return h("div", { class: "empty" }, art, h("p", {}, ...text));
+}
+
+/** Buttons whose whole label is one of these get the matching icon in front of the words. */
+const BUTTON_ICONS: Record<string, string> = {
+  "New course…": "course-new",
+  "Open course…": "course-open",
+  "Close course": "course-close",
+  "Settings and privacy": "nav-settings",
+  "Assignments": "nav-assignments",
+  "Roster": "nav-roster",
+  "Rubrics": "nav-rubrics",
+  "Comment library": "nav-comments",
+  "Add assignment": "add",
+  "Add work files and match to students…": "work-add",
+  "Add file…": "work-add",
+  "Import answer-sheet scores from OpenAssess…": "import",
+  "Save grade file…": "export",
+  "Write PDF forms…": "export",
+  "Write annotated copies…": "export",
+  "Save class summary…": "export",
+  "Delete assignment…": "delete",
+  "New comment…": "add",
+  "Import comments…": "import",
+  "Export comments…": "export",
+  "Edit": "edit",
+  "Delete": "delete",
+  "Previous": "student-prev",
+  "Next student": "student-next",
+  "APA 7 review": "apa-review",
+  "Comment at current time": "media-timestamp",
+  "Suggest levels with AI": "ai-suggest",
+  "Draft feedback with AI": "ai-draft",
+  "Stop": "ai-stop",
+  "Use this level": "rubric-level",
+  "Save to library": "comment-save",
+  "Add to Additional comments": "comment-insert",
+  "Add student…": "add",
+  "Import roster from CSV…": "import",
+  "Purge student data…": "delete",
+  "New rubric": "add",
+  "Add criterion": "add",
+  "Import from a grading workbook…": "import",
+  "Lock this course": "lock",
+  "Remove the lock": "unlock",
+  "Add model file…": "ai-model",
+  "Replace the model file…": "ai-model",
+  "Remove the model file": "delete",
+};
+
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: (Child | Child[])[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -20,6 +92,10 @@ export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = 
   for (const c of children.flat()) {
     if (c === null || c === undefined || c === false) continue;
     el.append(typeof c === "string" ? document.createTextNode(c) : c);
+  }
+  if (tag === "button" && children.length === 1 && typeof children[0] === "string" && BUTTON_ICONS[children[0]]) {
+    el.prepend(icon(BUTTON_ICONS[children[0]]));
+    el.classList.add("with-icon");
   }
   return el;
 }
@@ -46,7 +122,7 @@ export function field(label: string, control: HTMLInputElement | HTMLSelectEleme
 export function status(message: string, kind: "info" | "error" = "info"): void {
   const el = document.getElementById("status-msg");
   if (!el) return;
-  el.textContent = message;
+  el.replaceChildren(...(kind === "error" ? [icon("status-problem"), `Problem: ${message}`] : [message]));
   el.dataset.kind = kind;
 }
 

@@ -3,7 +3,7 @@
 
 import { api, type Mapping, type Student } from "../api.ts";
 import { app, go } from "../state.ts";
-import { confirmAction, dialog, fail, field, h, pickFiles, status } from "../ui.ts";
+import { confirmAction, dialog, fail, field, h, pickFiles, status, empty } from "../ui.ts";
 
 const FIELDS: [keyof Mapping, string][] = [
   ["name", "Full name"],
@@ -169,6 +169,6 @@ export async function rosterView(main: HTMLElement): Promise<void> {
             )),
           ),
         )
-      : h("p", {}, "No students yet. Import a CSV roster, such as a gradebook export from your learning management system, or add students one at a time."),
+      : empty("empty-students", "No students yet. Import a CSV roster, such as a gradebook export from your learning management system, or add students one at a time."),
   );
 }

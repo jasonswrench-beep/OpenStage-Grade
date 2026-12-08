@@ -5,7 +5,7 @@
 import { api, type Comment, type Rubric } from "../api.ts";
 import { matches } from "../logic.ts";
 import { go } from "../state.ts";
-import { confirmAction, dialog, fail, field, h, pickFiles, pickSave, status } from "../ui.ts";
+import { confirmAction, dialog, fail, field, h, pickFiles, pickSave, status, empty } from "../ui.ts";
 
 /** Every level of every rubric, for tying a comment to one. */
 async function levelChoices(): Promise<{ value: string; label: string; criterionId: number; levelId: number }[]> {
@@ -114,6 +114,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
   onlyDups.addEventListener("change", draw);
   main.append(
     h("h1", { tabindex: "-1" }, "Comment library"),
+    comments.length === 0 ? empty("empty-comments", "No comments yet. Add one with New comment, import a list, or save one from the grading screen.") : "",
     h("p", {}, `${comments.length} comments. Comments are inserted into feedback exactly as stored.${dups.length ? ` ${dups.length} pair(s) look nearly the same.` : ""}`),
     h("div", { class: "button-row" },
       h("button", { type: "button", class: "primary", onclick: () => editComment(null, refresh) }, "New comment…"),

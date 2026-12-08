@@ -3,7 +3,7 @@
 
 import { api, NEEDS_PASSPHRASE, type CourseInfo } from "../api.ts";
 import { app, go, prefs } from "../state.ts";
-import { dialog, errorText, fail, field, h, pickFolder, status } from "../ui.ts";
+import { dialog, errorText, fail, field, h, pickFolder, status, empty } from "../ui.ts";
 
 export async function opened(info: CourseInfo): Promise<void> {
   app.course = info;
@@ -38,7 +38,7 @@ async function askPassphrase(folder: string): Promise<void> {
   });
   let info: CourseInfo | null = null;
   await dialog("This course is locked", h("div", {},
-    h("p", {}, "Its student data is encrypted. Enter the passphrase that was set when it was locked."),
+    empty("locked-course", "Its student data is encrypted. Enter the passphrase that was set when it was locked."),
     field("Passphrase", pass),
   ), [
     {
@@ -112,7 +112,7 @@ export async function homeView(main: HTMLElement): Promise<void> {
       h("button", { type: "button", onclick: () => openCourse() }, "Open course…"),
     ),
     recent.length === 0
-      ? ""
+      ? empty("empty-courses", "No courses yet. Start with New course, or open a course folder you already have.")
       : h(
           "section",
           { "aria-labelledby": "recent-h" },

@@ -87,6 +87,13 @@ model file and `cargo test -- --ignored`.
 On a Mac (not yet built or tested there): install the Xcode command line tools, CMake and Node.js, then
 `npm run tauri build -- --bundles app,dmg`. The Mac settings and icon are in `src-tauri/tauri.conf.json` and `src-tauri/icons/`.
 
+## Design
+
+`design/` holds the graphics package: the app and course file icons, installer images, the 54 interface icons and five
+illustrations the app uses, the palette with its measured contrast (`design/design/PALETTE.md`), mockups of every screen, and an
+offline design preview (`design/OpenStage_Grade_Preview.html`). The app uses the icons and palette; the mockups' layouts are a
+proposal for later.
+
 ## Test material
 
 Real student papers are never committed, included in an installer, uploaded or used as shared sample data. Development with real papers
