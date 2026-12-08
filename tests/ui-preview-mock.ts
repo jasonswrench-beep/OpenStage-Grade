@@ -217,6 +217,7 @@ const handlers: Record<string, (args: Any) => Any> = {
   apa_review: () => [
     { rule: "cite.missing-reference", severity: "error", paragraph: 1, start: 59, end: 77, message: "Hale et al. (2019) is cited but has no entry in the reference list.", palette_code: "apa-missing-ref" },
     { rule: "cite.quote-locator", severity: "warning", paragraph: 2, start: 39, end: 52, message: "A direct quotation needs a page or paragraph number.", palette_code: null },
+    { rule: "refs.uncited", severity: "warning", paragraph: null, start: null, end: null, message: "Walker (2017) is in the reference list but is not cited in the text.", palette_code: null },
   ],
 };
 

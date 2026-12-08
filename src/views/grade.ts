@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
-// The grading screen: the student's work on one side, the rubric and comments on the other, all of it workable from the keyboard.
-// Every pick and keystroke is saved at once.
+// The grading screen: the student's work fills the window, and a toolbar on the right opens one evaluation panel at a time
+// (Rubric, Comments, APA 7, Citations, Feedback, AI assist). Every panel works from the keyboard; Escape closes the open one and
+// returns focus to its toolbar button. Every pick and keystroke is saved at once.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type PaletteComment, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
 import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go, prefs } from "../state.ts";
-import { fail, field, flushSaves, h, queued, status } from "../ui.ts";
+import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
 
 interface Row {
@@ -26,6 +27,14 @@ function flatten(r: Rubric): Row[] {
   });
   return rows;
 }
+
+type ToolId = "rubric" | "comments" | "apa" | "citations" | "feedback" | "ai";
+/** The panel left open, kept while moving between students in this session; the grading screen first opens with none. */
+let openTool: ToolId | null = null;
+/** Reading size of the student's work, as a share of the text size. */
+let readingScale = 1;
+/** Citation checks: the APA findings that match in-text citations and reference entries in both directions. */
+const CITATION_RULES = new Set(["cite.missing-reference", "cite.reference-mismatch", "refs.uncited", "refs.missing-list"]);
 
 function savedState(text: string): void {
   const el = document.getElementById("save-state");
@@ -72,12 +81,15 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   };
 
   // ------------------------------------------------------------------ total
-  const totalEl = h("p", { class: "total", "aria-live": "polite", "aria-atomic": "true" });
+  const totalEl = h("p", { class: "total" });
+  const barTotal = h("span", { class: "bar-total" });
   const showTotal = () => {
     const t = sheet.total;
     if (!t) return;
     const pct = t.weighted ? "%" : "";
     const fmt = (v: number) => `${formatFixed(v, a.decimals)}${pct}`;
+    const scored = rows.filter((r) => scoreOf(r)?.score != null).length;
+    barTotal.replaceChildren(h("strong", {}, fmt(t.value)), ` of ${formatMilli(t.possible)}${pct}`, h("small", {}, ` ${scored} of ${rows.length} rows scored`));
     const d = sheet.dual;
     if (d) {
       const which = d.useRead === "final" ? (d.finalScore == null ? "final score, not entered yet" : "final score") : `${d.useRead} read`;
@@ -173,7 +185,6 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     box.value = s?.comment ?? "";
     commentBoxes.set(r.key, box);
     const desc = h("p", { class: "level-desc", id: `desc-${r.key.replace(":", "-")}` });
-    const aiBox = h("div", { class: "ai-suggestion", hidden: true });
     const showDesc = () => {
       const l = r.levels.find((x) => String(x.id) === select.value);
       desc.textContent = l?.description ?? "";
@@ -243,7 +254,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     });
     for (const c of [select, scoreIn, libSelect, libIn]) c.addEventListener("focus", onFocus);
     const header = r.subrow && r.criterion.subrows[0] === r.subrow ? h("h3", { class: "crit-head" }, r.criterion.title) : null;
-    return { r, select, aiBox, el: h("div", { class: "grade-row", "data-row": r.key }, header,
+    return { r, select, el: h("div", { class: "grade-row", "data-row": r.key }, header,
       h("div", { class: "row-label" }, r.subrow ? `${r.subrow.letter}. ${r.subrow.title}` : r.label, h("span", { class: "max" }, ` (max ${formatMilli(r.max)})`)),
       a.dual
         ? [
@@ -252,7 +263,6 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           ]
         : h("div", { class: "row-controls" }, select, scoreIn),
       desc,
-      aiBox,
       box,
       h("button", {
         type: "button", class: "small link",
@@ -314,23 +324,34 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }
   }
 
+  /** Where a chosen comment goes: the comment box last worked in, or Additional comments. */
+  const boxName = (box: HTMLTextAreaElement) => box.getAttribute("aria-label") ?? "Additional comments";
   function insertComment(lib: Comment | null, apa: PaletteComment | null): void {
     const box = target ?? additional;
     const at = box.selectionStart ?? box.value.length;
     const atEnd = box.selectionEnd ?? at;
     const needsSpace = at > 0 && !/\s$/.test(box.value.slice(0, at));
+    // The box usually sits in a panel that is closed while the comment list is open, so focus stays here and the status says where it went.
+    const done = () => {
+      if (box.offsetParent !== null) box.focus();
+      else status(`Inserted into ${boxName(box)}. Choose Show it to read or tailor it.`);
+    };
     if (needsSpace) {
       box.value = box.value.slice(0, at) + " " + box.value.slice(at);
       box.setSelectionRange(at + 1, atEnd + 1);
-      insertInto(box, at + 1, atEnd + 1, lib, apa).then(() => box.focus());
-    } else insertInto(box, at, atEnd, lib, apa).then(() => box.focus());
+      insertInto(box, at + 1, atEnd + 1, lib, apa).then(done);
+    } else insertInto(box, at, atEnd, lib, apa).then(done);
   }
 
   // ------------------------------------------------------------------ comment panel
   const search = h("input", { type: "search", placeholder: "Search comments (Ctrl+K)", id: "comment-search" });
   const source = h("select", { "aria-label": "Comment source" }, h("option", { value: "lib" }, "My library"), h("option", { value: "apa" }, "APA 7 palette"));
   const list = h("ul", { class: "comment-list", "aria-label": "Comments" });
+  const targetName = h("strong", {});
+  const targetLine = h("p", { class: "hint target-line" }, "Inserts into: ", targetName, " ",
+    h("button", { type: "button", class: "small link", onclick: () => reveal(target ?? additional) }, "Show it"));
   function drawComments(): void {
+    targetName.textContent = boxName(target ?? additional);
     const q = search.value;
     let items: { title: string; text: string; code: string; lib: Comment | null; apa: PaletteComment | null; fit: boolean }[];
     if (source.value === "apa") {
@@ -366,8 +387,12 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   api.apaPalette().then((p) => (palette = p)).catch(() => undefined);
 
   // ------------------------------------------------------------------ viewer
-  const viewer = h("div", { class: "viewer", tabindex: "0", "aria-label": `Work by ${student.name}` });
+  const viewer = h("div", { class: "viewer", tabindex: "0", role: "region", "aria-label": `Work by ${student.name}, scroll to read` });
+  viewer.style.setProperty("--reading-scale", String(readingScale));
   const apaOut = h("div", { class: "apa-findings" });
+  const citeOut = h("div", { class: "apa-findings" });
+  /** The APA review of the file shown, run once when the APA 7 or Citations panel first needs it. */
+  let findings: Finding[] | null = null;
   let currentWork: WorkFile | null = mine[0] ?? null;
   let currentView: View | null = null;
   /** A locked course's PDF or image, held in memory only; released when another file is shown. */
@@ -403,13 +428,17 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     additional.value = body ? `${body}\n${stamp}` : stamp;
     additional.setSelectionRange(additional.value.length, additional.value.length);
     additional.dispatchEvent(new Event("input"));
-    additional.focus();
+    reveal(additional);
     status(`Added ${stamp.trim()} to Additional comments. Type the comment, or a slash and a code.`);
   }
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
     player = null;
+    findings = null;
     apaOut.replaceChildren();
+    citeOut.replaceChildren();
+    fileName.replaceChildren(icon(fileIcon(w)), w ? fileLabel(w, mine.indexOf(w)) : "No work file");
+    for (const b of fileTabs?.querySelectorAll("button") ?? []) b.setAttribute("aria-pressed", String(b.dataset.work === String(w?.id)));
     if (blobUrl) {
       URL.revokeObjectURL(blobUrl);
       blobUrl = null;
@@ -488,28 +517,47 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     el.scrollIntoView({ block: "center" });
   }
 
-  async function runApa(): Promise<void> {
-    if (!currentWork) return status("There is no work file to review.");
-    if (currentView?.kind !== "text") return status("APA review reads .docx, .txt and .md files.");
+  function findingList(items: Finding[]): HTMLElement {
+    const word = { error: "Error", warning: "Check", note: "Note" } as const;
+    return h("ol", { class: "findings" }, items.map((f) => {
+      const pc = palette.find((p) => p.code === f.palette_code);
+      return h("li", { class: `sev-${f.severity}` },
+        h("span", { class: "sev" }, word[f.severity] + ": "),
+        h("button", { type: "button", class: "link", "aria-label": `${f.message} Show in the work`, onclick: () => highlight(f) }, f.message),
+        pc ? h("button", { type: "button", class: "small", "aria-label": `Insert APA comment /${pc.code}`, onclick: () => insertComment(null, pc) }, `Insert /${pc.code}`) : null,
+      );
+    }));
+  }
+
+  /** Runs the APA 7 review once for the file shown and fills both the APA 7 and the Citations panels. */
+  async function runApa(again = false): Promise<void> {
+    if (findings && !again) return;
+    const why = !currentWork ? "There is no work file to review." : currentView?.kind !== "text" ? "APA review reads .docx, .txt and .md files. This work file is another kind." : null;
+    if (why) {
+      apaOut.replaceChildren(h("p", { class: "hint" }, why));
+      citeOut.replaceChildren(h("p", { class: "hint" }, why));
+      return;
+    }
+    apaOut.replaceChildren(h("p", { class: "hint" }, "Reviewing…"));
+    citeOut.replaceChildren(h("p", { class: "hint" }, "Checking…"));
     try {
       if (!palette.length) palette = await api.apaPalette();
-      const findings = await api.apaReview(currentWork.id);
-      const word = { error: "Error", warning: "Check", note: "Note" } as const;
+      findings = await api.apaReview(currentWork!.id);
+      const style = findings.filter((f) => !CITATION_RULES.has(f.rule));
+      const cites = findings.filter((f) => CITATION_RULES.has(f.rule));
       apaOut.replaceChildren(
-        h("h3", {}, `APA 7 review: ${findings.length} item(s)`),
-        findings.length
-          ? h("ol", { class: "findings" }, findings.map((f) => {
-              const pc = palette.find((p) => p.code === f.palette_code);
-              return h("li", { class: `sev-${f.severity}` },
-                h("span", { class: "sev" }, word[f.severity] + ": "),
-                h("button", { type: "button", class: "link", onclick: () => highlight(f) }, f.message),
-                pc ? h("button", { type: "button", class: "small", "aria-label": `Insert APA comment /${pc.code}`, onclick: () => insertComment(null, pc) }, `Insert /${pc.code}`) : null,
-              );
-            }))
-          : h("p", {}, "No APA 7 problems were found by the automatic checks. Page layout, margins and page numbers are not checked."),
+        h("h3", {}, `${style.length} item${style.length === 1 ? "" : "s"} to review`),
+        style.length ? findingList(style) : h("p", {}, "No APA 7 style problems were found by the automatic checks. Page layout, margins and page numbers are not checked."),
+        cites.length ? h("p", { class: "hint" }, `Citation and reference matching has ${cites.length} more in Citations.`) : "",
+      );
+      citeOut.replaceChildren(
+        h("h3", {}, `${cites.length} item${cites.length === 1 ? "" : "s"} to review`),
+        cites.length ? findingList(cites) : h("p", {}, "Every in-text citation found has a reference entry, and every reference entry is cited."),
       );
       status(`APA 7 review found ${findings.length} item(s). These are suggestions; you decide.`);
     } catch (e) {
+      apaOut.replaceChildren();
+      citeOut.replaceChildren();
       fail(e);
     }
   }
@@ -518,10 +566,16 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   let aiPanel: HTMLElement | null = null;
   if (prefs.aiAssist) {
     const st = await api.aiStatus().catch(() => null);
-    if (st?.present) aiPanel = buildAiPanel();
+    aiPanel = st?.present
+      ? buildAiPanel()
+      : h("div", {},
+          h("p", {}, "AI assist is turned on, but the model file has not been added yet."),
+          h("button", { type: "button", onclick: async () => { await flushSaves(); go({ view: "settings" }); } }, "Settings and privacy"),
+        );
   }
   function buildAiPanel(): HTMLElement {
     const note = h("p", { class: "hint", "aria-live": "polite" });
+    const suggestList = h("div", { class: "ai-suggestions" });
     const draftBox = h("div", { class: "ai-draft", hidden: true });
     const stop = h("button", { type: "button", hidden: true, onclick: () => void api.aiCancel() }, "Stop");
     const suggestBtn = h("button", { type: "button" }, "Suggest levels with AI");
@@ -548,32 +602,35 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       note.textContent = "Starting…";
       const r = await busy(() => api.aiSuggest(assignmentId, studentId, currentWork!.id));
       if (!r) return;
-      let shown = 0;
+      const items: HTMLElement[] = [];
       for (const x of rowEls) {
         const sg = r.suggestions.find((g) => g.criterionId === x.r.criterion.id && g.subrowId === (x.r.subrow?.id ?? 0));
-        x.aiBox.hidden = !sg;
         if (!sg) continue;
-        shown++;
         const n = x.r.levels.findIndex((l) => l.id === sg.levelId);
         const lv = n >= 0 ? x.r.levels[n] : null;
-        x.aiBox.replaceChildren(...([
+        const item = h("section", { class: "ai-suggestion", tabindex: "-1" });
+        item.append(...([
+          h("h3", {}, x.r.label),
           h("p", {}, h("strong", {}, "AI suggestion: "), lv ? `${n + 1}. ${lv.label} (${formatMilli(lv.score)}). ` : "Could not tell from the work. ", sg.reason),
           sg.missing ? h("p", {}, h("strong", {}, "Seems to lack: "), sg.missing) : null,
           lv
             ? h("button", {
                 type: "button", class: "small",
                 "aria-label": `Use the AI suggestion for ${x.r.label}: ${lv.label}`,
-                onclick: () => {
+                onclick: (e: Event) => {
                   x.select.value = String(lv.id);
                   x.select.dispatchEvent(new Event("change"));
-                  x.aiBox.hidden = true;
-                  x.select.focus();
+                  (e.currentTarget as HTMLElement).replaceWith(h("p", { class: "used" }, icon("status-graded"), `Used: ${lv.label}. Open Rubric to review the row.`));
+                  item.focus();
+                  status(`${x.r.label}: level set to ${lv.label}.`);
                 },
               }, "Use this level")
             : null,
         ].filter((el) => el !== null) as HTMLElement[]));
+        items.push(item);
       }
-      note.textContent = `Suggestions for ${shown} row${shown === 1 ? "" : "s"} are shown under each row. Nothing changes until you choose Use this level.${r.clipped ? " The work was long, so only its first part was read." : ""}`;
+      suggestList.replaceChildren(...items);
+      note.textContent = `Suggestions for ${items.length} row${items.length === 1 ? "" : "s"} are below. Nothing changes until you choose Use this level.${r.clipped ? " The work was long, so only its first part was read." : ""}`;
     });
     draftBtn.addEventListener("click", async () => {
       await flushSaves();
@@ -595,7 +652,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
               additional.value = additional.value.trim() === "" ? para : `${additional.value.replace(/\s+$/, "")}\n\n${para}`;
               additional.dispatchEvent(new Event("input"));
               draftBox.hidden = true;
-              additional.focus();
+              reveal(additional);
               status("Added the draft to Additional comments.");
             },
           }, "Add to Additional comments"),
@@ -605,70 +662,161 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       note.textContent = "The draft is below. It uses only the levels and comments you chose.";
       area.focus();
     });
-    return h("div", { class: "ai-panel", role: "group", "aria-label": "AI suggestions" },
+    return h("div", { class: "ai-panel" },
+      h("p", { class: "hint" }, icon("local-only"), " Runs on this computer. Suggestions stay separate from your scores and comments until you choose to use them."),
       h("div", { class: "button-row" }, suggestBtn, draftBtn, stop),
       note,
+      suggestList,
       draftBox,
     );
   }
 
   // ------------------------------------------------------------------ layout
-  const studentPick = h("select", { "aria-label": "Student" }, students.map((s, i) => h("option", { value: String(s.id), selected: i === index }, s.name)));
+  const studentPick = h("select", { id: "student-pick" }, students.map((s, i) => h("option", { value: String(s.id), selected: i === index }, s.name)));
   studentPick.addEventListener("change", async () => {
     await flushSaves();
     go({ view: "grade", assignmentId, studentId: Number(studentPick.value) });
   });
-  const fileTabs = mine.length > 1
-    ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", onclick: () => showWork(w) }, fileLabel(w, i))))
-    : null;
-  const topBar = h("div", { class: "grade-top" },
+  const reviewBar = h("div", { class: "review-bar", role: "group", "aria-label": "Student and grading progress" },
     h("button", { type: "button", class: "link", onclick: async () => { await flushSaves(); go({ view: "assignment", id: assignmentId }); } }, `← ${a.name}`),
     h("h1", { tabindex: "-1", class: "grade-title" }, `Grading: ${student.name}`),
     h("div", { class: "student-nav" },
       h("button", { type: "button", onclick: () => moveTo(-1), title: "Alt+Left", disabled: index === 0 }, "Previous"),
+      h("label", { for: "student-pick", class: "quiet-label" }, "Student"),
       studentPick,
-      h("button", { type: "button", class: "primary", onclick: () => moveTo(1), title: "Alt+Right or Ctrl+Enter", disabled: index === students.length - 1 }, "Next student"),
+      h("span", { class: "student-index" }, `${index + 1} of ${students.length}`),
     ),
-    totalEl,
+    h("button", { type: "button", class: "grade-score", "aria-live": "polite", "aria-atomic": "true", title: "Open the rubric", onclick: () => setTool("rubric") }, icon("nav-rubrics"), barTotal),
+    h("button", { type: "button", class: "primary", onclick: () => moveTo(1), title: "Alt+Right or Ctrl+Enter", disabled: index === students.length - 1 }, "Next student"),
   );
-  main.append(
-    topBar,
-    h("div", { class: "grade-grid" },
-      h("section", { class: "pane pane-work", "aria-label": "Student work" },
-        h("div", { class: "pane-head" }, h("h2", {}, mine.length ? mine.map((m, i) => fileLabel(m, i)).join(", ") : "Work"), h("button", { type: "button", class: "small", onclick: runApa }, "APA 7 review")),
-        fileTabs, apaOut, viewer),
-      h("section", { class: "pane pane-rubric", "aria-label": "Rubric" },
-        h("h2", {}, rubric.name),
-        aiPanel,
-        ...rowEls.map((x) => x.el),
-        readBox,
-        field("Additional comments", additional, "Shown on the last page of the PDF form and in feedback exports."),
-        h("button", {
-          type: "button", class: "small",
-          onclick: async () => {
-            try {
-              await flushSaves();
-              const para = await api.feedbackParagraph(assignmentId, studentId);
-              if (!para) return status("Pick some levels first; the paragraph is built from them.");
-              additional.value = additional.value.trim() === "" ? para : `${additional.value.replace(/\s+$/, "")}\n\n${para}`;
-              additional.dispatchEvent(new Event("input"));
-              additional.focus();
-              status("Added a feedback paragraph to Additional comments. Edit it as you like.");
-            } catch (e) {
-              fail(e);
-            }
-          },
-        }, "Add feedback paragraph (what worked, what was lacking)"),
-      ),
-      h("section", { class: "pane pane-comments", "aria-label": "Comments" },
-        h("h2", {}, "Comments"),
-        h("div", { class: "comment-tools" }, source, search),
-        h("p", { class: "hint" }, "Choose a comment to insert it where you were typing, or type a slash and its code in a comment box."),
-        list,
-      ),
-    ),
-    h("p", { class: "shortcuts hint" }, "Keys: Alt+Right or Ctrl+Enter next student, Alt+Left previous, Alt+Down and Alt+Up next and previous row, 1 to 9 on a level list picks that level, Ctrl+K comment search. With audio or video: Alt+T comment at current time, Alt+K play or pause, Alt+J and Alt+L back and forward 5 seconds."),
+
+  // The work: its file name, its files, the reading size and the viewer.
+  function fileIcon(w: WorkFile | null): string {
+    const n = (w?.originalName ?? "").toLowerCase();
+    if (!w) return "file-missing";
+    if (/\.(docx?|rtf|odt)$/.test(n)) return "file-word";
+    if (/\.pdf$/.test(n)) return "file-pdf";
+    if (/\.(mp3|wav|m4a|aac|ogg|flac)$/.test(n)) return "file-audio";
+    if (/\.(mp4|mov|webm|m4v|avi|mkv)$/.test(n)) return "file-video";
+    return "file-text";
+  }
+  const fileName = h("span", { class: "filename" });
+  const fileTabs = mine.length > 1
+    ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", "data-work": String(w.id), "aria-pressed": "false", onclick: () => showWork(w) }, fileLabel(w, i))))
+    : null;
+  const sizePick = h("select", { id: "reading-size" }, [1, 1.25, 1.5, 1.75, 2].map((v) => h("option", { value: String(v), selected: v === readingScale }, `${Math.round(v * 100)}%`)));
+  sizePick.addEventListener("change", () => {
+    readingScale = Number(sizePick.value);
+    viewer.style.setProperty("--reading-scale", sizePick.value);
+  });
+  const workArea = h("section", { class: "work-viewer", "aria-label": "Student work" },
+    h("div", { class: "reader-toolbar" }, fileName, fileTabs, h("span", { class: "reader-end" }, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
+    viewer,
   );
+
+  // The evaluation panels: one open at a time, each built once so nothing typed is lost when another opens.
+  const rubricBody = h("div", {},
+    h("div", { class: "tool-summary" }, h("h3", {}, rubric.name), totalEl),
+    ...rowEls.map((x) => x.el),
+    readBox,
+    h("p", { class: "shortcuts hint" }, "Keys: Alt+Right or Ctrl+Enter next student, Alt+Left previous, Alt+Down and Alt+Up next and previous row, 1 to 9 on a level list picks that level, Ctrl+K comment search, Escape closes the panel. With audio or video: Alt+T comment at current time, Alt+K play or pause, Alt+J and Alt+L back and forward 5 seconds."),
+  );
+  const commentsBody = h("div", {},
+    h("div", { class: "comment-tools" }, h("label", { for: "comment-search", class: "quiet-label" }, "Search comments (Ctrl+K)"), search, source),
+    targetLine,
+    h("p", { class: "hint" }, "Choose a comment to insert it, or type a slash and its code in any comment box."),
+    list,
+  );
+  const apaBody = h("div", {},
+    h("p", { class: "hint" }, "Style findings for the work shown. Choose a finding to see its passage. These are suggestions; you decide."),
+    h("button", { type: "button", class: "small", onclick: () => runApa(true) }, "Review again"),
+    apaOut,
+  );
+  const citationsBody = h("div", {},
+    h("p", { class: "hint" }, "Matches in-text citations and reference entries in both directions. Choose a finding to see its passage."),
+    citeOut,
+  );
+  const feedbackBody = h("div", {},
+    field("Additional comments", additional, "Shown on the last page of the PDF form and in feedback exports. Timed comments from audio and video go here too."),
+    h("button", {
+      type: "button", class: "small",
+      onclick: async () => {
+        try {
+          await flushSaves();
+          const para = await api.feedbackParagraph(assignmentId, studentId);
+          if (!para) return status("Pick some levels first; the paragraph is built from them.");
+          additional.value = additional.value.trim() === "" ? para : `${additional.value.replace(/\s+$/, "")}\n\n${para}`;
+          additional.dispatchEvent(new Event("input"));
+          additional.focus();
+          status("Added a feedback paragraph to Additional comments. Edit it as you like.");
+        } catch (e) {
+          fail(e);
+        }
+      },
+    }, "Add feedback paragraph (what worked, what was lacking)"),
+  );
+  const tools: { id: ToolId; label: string; icon: string; body: HTMLElement }[] = [
+    { id: "rubric", label: "Rubric", icon: "nav-rubrics", body: rubricBody },
+    { id: "comments", label: "Comments", icon: "nav-comments", body: commentsBody },
+    { id: "apa", label: "APA 7", icon: "apa-review", body: apaBody },
+    { id: "citations", label: "Citations", icon: "file-text", body: citationsBody },
+    { id: "feedback", label: "Feedback", icon: "edit", body: feedbackBody },
+  ];
+  if (aiPanel) tools.push({ id: "ai", label: "AI assist", icon: "ai-suggest", body: aiPanel });
+  if (openTool && !tools.some((t) => t.id === openTool)) openTool = null;
+
+  const toolHeading = h("h2", { id: "tool-heading", tabindex: "-1" });
+  const panel = h("aside", { class: "tool-slot", id: "evaluation-panel", "aria-labelledby": "tool-heading" },
+    h("div", { class: "tool-header" }, toolHeading, h("button", { type: "button", class: "small with-icon", title: "Escape", onclick: () => closeTool() }, icon("close"), "Close")),
+    h("div", { class: "tool-content" }, tools.map((t) => t.body)),
+  );
+  const railButtons = new Map(tools.map((t) => [t.id, h("button", {
+    type: "button", "aria-expanded": "false", "aria-controls": "evaluation-panel",
+    onclick: () => setTool(openTool === t.id ? null : t.id),
+  }, icon(t.icon), h("span", {}, t.label))]));
+  const rail = h("nav", { class: "evaluation-rail", "aria-label": "Evaluation tools" }, h("div", { class: "rail-heading", "aria-hidden": "true" }, "Evaluate"), [...railButtons.values()]);
+  const grid = h("div", { class: "work-grid" }, workArea, panel, rail);
+
+  /** The first paragraph in view and how far down it sits, so the work keeps its place when a panel opens or closes. */
+  const anchor = () => {
+    const top = viewer.getBoundingClientRect().top;
+    const el = [...viewer.querySelectorAll<HTMLElement>("[data-para]")].find((x) => x.getBoundingClientRect().bottom > top + 4);
+    return el ? { el, offset: el.getBoundingClientRect().top - top } : null;
+  };
+  function setTool(id: ToolId | null, focusHeading = true): void {
+    const keep = anchor();
+    openTool = id;
+    grid.dataset.open = String(id !== null);
+    panel.hidden = id === null;
+    for (const t of tools) {
+      t.body.hidden = t.id !== id;
+      railButtons.get(t.id)!.setAttribute("aria-expanded", String(t.id === id));
+    }
+    toolHeading.textContent = tools.find((t) => t.id === id)?.label ?? "";
+    if (keep) viewer.scrollTop += keep.el.getBoundingClientRect().top - viewer.getBoundingClientRect().top - keep.offset;
+    if (id === "apa" || id === "citations") void runApa();
+    if (id === "comments") drawComments();
+    if (id && focusHeading) {
+      toolHeading.focus({ preventScroll: true });
+      // With large text the panel sits under the work; bring it into view.
+      if (grid.offsetWidth && panel.getBoundingClientRect().top > window.innerHeight) panel.scrollIntoView({ block: "start" });
+    }
+  }
+  function closeTool(): void {
+    const was = openTool;
+    setTool(null);
+    if (was) railButtons.get(was)?.focus();
+  }
+  /** Opens the panel holding a control and moves focus to it. */
+  function reveal(el: HTMLElement): void {
+    const t = tools.find((x) => x.body.contains(el));
+    if (t && openTool !== t.id) setTool(t.id, false);
+    el.focus();
+    el.scrollIntoView({ block: "nearest" });
+  }
+
+  main.append(reviewBar, grid);
+  setTool(openTool, false);
   showTotal();
   drawComments();
   await showWork(currentWork);
@@ -691,12 +839,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     } else if (e.altKey && e.key === "ArrowLeft") {
       e.preventDefault();
       moveTo(-1);
-    } else if (e.altKey && e.key === "ArrowDown") {
+    } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
-      focusRow(1);
-    } else if (e.altKey && e.key === "ArrowUp") {
-      e.preventDefault();
-      focusRow(-1);
+      if (openTool !== "rubric") setTool("rubric", false);
+      focusRow(e.key === "ArrowDown" ? 1 : -1);
     } else if (e.altKey && !e.ctrlKey && /^[tkjl]$/i.test(e.key) && player) {
       e.preventDefault();
       const k = e.key.toLowerCase();
@@ -705,10 +851,17 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       else player.currentTime = Math.max(0, player.currentTime + (k === "j" ? -5 : 5));
     } else if (e.ctrlKey && (e.key === "k" || e.key === "K")) {
       e.preventDefault();
+      if (openTool !== "comments") setTool("comments", false);
       search.focus();
+      search.select();
+    } else if (e.key === "Escape" && openTool && !e.defaultPrevented && !document.querySelector("dialog[open]")) {
+      e.preventDefault();
+      closeTool();
     }
   };
   document.addEventListener("keydown", onKey);
-  rowEls[0]?.select.focus();
+  // With the rubric open, start on its first row as before; otherwise on the heading, which names the student.
+  if (openTool === "rubric") rowEls[0]?.select.focus();
+  else main.querySelector<HTMLElement>("h1.grade-title")?.focus();
   savedState("");
 }

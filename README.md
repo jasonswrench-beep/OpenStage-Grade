@@ -94,7 +94,7 @@ tag it also makes the .dmg. The Mac settings and icon are in `src-tauri/tauri.co
 illustrations the app uses, the palette with its measured contrast (`design/design/PALETTE.md`), mockups of every screen, and an
 offline design preview (`design/OpenStage_Grade_Preview.html`). The app uses the coral A+ app icon on navy, the installer header
 and sidebar images, the interface icons, illustrations and coral palette. The course file icon waits for a file-association feature. The
-mockups' layouts are a proposal for later.
+grading screen follows the mockups' layout: the work fills the window and a toolbar on the right opens one panel at a time.
 
 ## Test material
 

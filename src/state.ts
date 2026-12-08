@@ -80,4 +80,6 @@ export function applyPrefs(): void {
   const root = document.documentElement;
   root.dataset.theme = prefs.theme;
   root.style.fontSize = `${prefs.textSize}%`;
+  // At 150 percent and above, wide side-by-side layouts stack so nothing needs sideways scrolling.
+  root.classList.toggle("large-text", prefs.textSize >= 150);
 }
