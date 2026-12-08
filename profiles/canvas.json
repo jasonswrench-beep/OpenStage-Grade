@@ -1,0 +1,19 @@
+{
+  "id": "canvas",
+  "name": "Canvas",
+  "description": "Matches the columns of a Canvas gradebook export, so the file can be imported back into the Canvas gradebook. Canvas does not take feedback text from a CSV, so feedback goes out as PDF forms.",
+  "columnHint": "Type the assignment's column heading exactly as it appears in a Canvas gradebook export, including the number in parentheses, for example: Essay 1 (123456).",
+  "delimiter": ",",
+  "bom": true,
+  "needs": ["lmsId", "sisId"],
+  "columns": [
+    { "header": "Student", "value": "{sortName}" },
+    { "header": "ID", "value": "{lmsId}" },
+    { "header": "SIS User ID", "value": "{sisId}" },
+    { "header": "SIS Login ID", "value": "{email}" },
+    { "header": "Section", "value": "{section}" },
+    { "header": "{column}", "value": "{score}" }
+  ],
+  "preRows": [["    Points Possible", "", "", "", "", "{possible}"]],
+  "endRow": null
+}

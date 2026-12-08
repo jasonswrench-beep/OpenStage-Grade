@@ -1,0 +1,46 @@
+[package]
+name = "openstage-grade"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Rubric-based grading of student work that stays on the instructor's own computer"
+
+[lib]
+name = "grade"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openstage-grade"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# The project file: one SQLite database per course folder (the library is compiled in, nothing to install).
+rusqlite = { version = "0.32", features = ["bundled"] }
+# Roster and comment CSV files.
+csv = "1"
+# Reading .docx student work (a zip of XML parts).
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+# The tagged PDF grading form.
+pdf-writer = "0.15"
+ttf-parser = "0.25"
+subsetter = "0.2"
+# The APA 7 review (this repository's own crate).
+# apa7 = { path = "../crates/apa7" }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+opt-level = "s"
+strip = true
+panic = "abort"

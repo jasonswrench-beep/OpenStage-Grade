@@ -1,0 +1,19 @@
+node_modules/
+dist/
+src-tauri/target/
+src-tauri/gen/
+crates/*/target/
+*.log
+.DS_Store
+
+# Student work and real grading data never enter this repository.
+# Real papers for development live in test-data/private/ (ignored) or outside the repo.
+test-data/private/
+*.osgrade
+*.osgrade-wal
+*.osgrade-shm
+originals/
+# The specification is Jason's own file and is kept outside the repository.
+*.docx
+!test-data/synthetic/**/*.docx
+!templates/**/*.docx

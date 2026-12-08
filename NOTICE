@@ -1,0 +1,18 @@
+OpenStage Grade
+Copyright 2026 Jason S. Wrench
+
+Licensed under the Apache License, Version 2.0 (LICENSE).
+
+The app icon is the OpenStage Suite icon, supplied by Jason S. Wrench (a placeholder until OpenStage Grade has its own).
+
+Third-party components built into the program (all permissive licences):
+- Tauri and its dialog plugin (MIT or Apache 2.0)
+- serde, serde_json (MIT or Apache 2.0)
+- rusqlite (MIT) and SQLite, compiled in (public domain)
+- csv (MIT or Unlicense)
+- zip (MIT), quick-xml (MIT)
+- pdf-writer, subsetter (MIT or Apache 2.0), ttf-parser (MIT or Apache 2.0)
+- @tauri-apps/api and @tauri-apps/plugin-dialog (MIT or Apache 2.0)
+
+PDF grading forms embed a subset of a font found on the computer (Arial on Windows and Mac by default, set in
+templates/grading-form.json). No font is shipped with the app.

@@ -1,0 +1,17 @@
+{
+  "id": "d2l-brightspace",
+  "name": "D2L Brightspace",
+  "description": "The Brightspace grades import format: OrgDefinedId, Username, one points column, and the End-of-Line Indicator column Brightspace requires.",
+  "columnHint": "Type the grade item's name exactly as it appears in Brightspace. The app adds \" Points Grade\" after it, as Brightspace expects.",
+  "delimiter": ",",
+  "bom": false,
+  "needs": ["sisId", "username"],
+  "columns": [
+    { "header": "OrgDefinedId", "value": "{sisId}" },
+    { "header": "Username", "value": "#{username}" },
+    { "header": "{column} Points Grade", "value": "{score}" },
+    { "header": "End-of-Line Indicator", "value": "#" }
+  ],
+  "preRows": [],
+  "endRow": null
+}

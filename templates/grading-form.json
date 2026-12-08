@@ -1,0 +1,30 @@
+{
+  "comment": "The PDF grading form's layout. Change this file to change the form; no code changes needed. Sizes are in points (72 to an inch). Column widths are fractions of the width inside the margins and should add up to 1.",
+  "page": { "width": 792, "height": 612, "margin": 36 },
+  "lang": "en-US",
+  "fonts": {
+    "regular": ["arial.ttf", "Arial.ttf", "LiberationSans-Regular.ttf", "DejaVuSans.ttf", "segoeui.ttf"],
+    "bold": ["arialbd.ttf", "Arial Bold.ttf", "LiberationSans-Bold.ttf", "DejaVuSans-Bold.ttf", "segoeuib.ttf"]
+  },
+  "colors": {
+    "band": "#D4AF37",
+    "bandText": "#000000",
+    "subtleFill": "#F8F1D8",
+    "rule": "#808080",
+    "text": "#000000"
+  },
+  "sizes": { "title": 16, "info": 10.5, "header": 10.5, "body": 10, "small": 8.5, "padding": 4 },
+  "title": "{assignment}",
+  "info": ["Student: {student}", "Course: {course}", "Date: {date}", "Score: {total} of {possible}"],
+  "columns": [
+    { "key": "criterion", "label": "Criterion", "width": 0.33, "align": "left" },
+    { "key": "max", "label": "Max Pts", "width": 0.08, "align": "center" },
+    { "key": "score", "label": "Score", "width": 0.09, "align": "center" },
+    { "key": "comments", "label": "Comments", "width": 0.5, "align": "left" }
+  ],
+  "showLevelInScore": true,
+  "showCriterionDescription": true,
+  "totalLabel": "TOTAL",
+  "additionalTitle": "Additional Comments",
+  "additionalOnNewPage": true
+}

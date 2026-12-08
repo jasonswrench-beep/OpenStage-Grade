@@ -1,0 +1,17 @@
+{
+  "id": "blackboard",
+  "name": "Blackboard",
+  "description": "A Grade Center upload file keyed on Username. Blackboard matches the grade column by its heading, so copy that heading from a Grade Center download.",
+  "columnHint": "Type the grade column heading exactly as it appears in a Grade Center download, for example: Essay 1 [Total Pts: 100 Score] |123456.",
+  "delimiter": ",",
+  "bom": false,
+  "needs": ["username"],
+  "columns": [
+    { "header": "Last Name", "value": "{lastName}" },
+    { "header": "First Name", "value": "{firstName}" },
+    { "header": "Username", "value": "{username}" },
+    { "header": "{column}", "value": "{score}" }
+  ],
+  "preRows": [],
+  "endRow": null
+}

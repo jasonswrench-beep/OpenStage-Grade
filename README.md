@@ -1,0 +1,54 @@
+# OpenStage Grade
+
+A free desktop app for rubric-based grading of student work. Every file, score and comment stays on the instructor's own computer.
+
+An instructor builds a rubric, loads student work, picks a scored level for each criterion, inserts comments from a personal library, and
+exports feedback and grades. It covers papers, speeches, outlines, case analyses and similar assignments graded against a rubric. It does not
+host courses, collect submissions or connect to any learning management system: grades leave the app only as files the instructor exports
+and uploads by hand.
+
+## Privacy
+
+- The grading features make no network calls. The app contains no HTTP code, and the window may connect only to the app itself.
+- No telemetry, crash upload or background sync.
+- A "Local only" badge is always in the status bar.
+- The app warns when a course folder is inside a folder a cloud service syncs.
+- Exports go only to a folder the instructor picks.
+
+FERPA compliance also depends on institutional policy and on how exported files are handled afterward. The app commits to a local-only
+design, not to legal certification.
+
+## What is here (Phase 1)
+
+- Courses as folders: one SQLite project file (`course.osgrade`) plus an `originals` folder of student files, which are never edited.
+  Every change is saved at once.
+- Rubric builder: criteria, lettered sub-rows, maximum points, levels with scores and descriptions, optional percentage weights.
+- Roster import from CSV, including gradebook exports, with a column mapping step.
+- Student work: .docx, .pdf, .txt, .md and images, matched to students by file name.
+- Comment library: comments inserted exactly as stored, shortcut codes (type `/code`), tags, usage counts, near-duplicate flags, version
+  history, CSV import and export.
+- Keyboard-first grading screen with the work, the rubric and the comments side by side.
+- Tagged PDF grading forms from a template file (`templates/grading-form.json`).
+- Grade CSV for Canvas, D2L Brightspace, Blackboard and Moodle, from profile files (`profiles/`).
+- Class summary CSV.
+- APA 7 review (`crates/apa7`).
+
+## Building
+
+Needs Node.js 22 or later and Rust. On Windows:
+
+```
+npm install
+npm run tauri dev
+```
+
+Tests: `npm test` (interface logic) and `cargo test` in `src-tauri` and in `crates/apa7`.
+
+## Test material
+
+Real student papers are never committed, included in an installer, uploaded or used as shared sample data. Development with real papers
+uses `test-data/private/`, which git ignores. Public test material is synthetic, written for the purpose, in `test-data/synthetic/`.
+
+## Licence
+
+Apache License 2.0. See LICENSE and NOTICE.

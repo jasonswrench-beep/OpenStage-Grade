@@ -1,0 +1,424 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Reading student work for the viewer and the APA review. A .docx is read as paragraphs with the formatting that matters for APA (style,
+//! alignment, indents, line spacing, font, size, bold), resolved through the document's styles. Plain text and Markdown are read as
+//! paragraphs. PDFs and images are shown by the window itself from the course's originals folder. Nothing is ever written to the file.
+
+use crate::project::{err, Result};
+use quick_xml::events::{BytesStart, Event};
+use quick_xml::Reader;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::io::Read;
+use std::path::Path;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Para {
+    pub text: String,
+    pub style: Option<String>,
+    pub heading_level: Option<u8>,
+    pub alignment: Option<String>,
+    pub first_line_indent_twips: Option<i32>,
+    pub hanging_indent_twips: Option<i32>,
+    pub line_spacing: Option<f32>,
+    pub font: Option<String>,
+    pub font_size_pt: Option<f32>,
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum View {
+    /// Text the window lays out itself.
+    Text { paragraphs: Vec<Para>, formatted: bool },
+    /// A file the window shows directly (PDF, image).
+    File { path: String, mime: String },
+    Unsupported { message: String },
+}
+
+pub fn kind_of(path: &Path) -> String {
+    path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+pub fn view(path: &Path) -> Result<View> {
+    let ext = kind_of(path);
+    match ext.as_str() {
+        "docx" => Ok(View::Text { paragraphs: read_docx(path)?, formatted: true }),
+        "txt" | "text" => Ok(View::Text { paragraphs: read_text(&std::fs::read(path).map_err(err)?, false), formatted: false }),
+        "md" | "markdown" => Ok(View::Text { paragraphs: read_text(&std::fs::read(path).map_err(err)?, true), formatted: false }),
+        "pdf" => Ok(View::File { path: path.to_string_lossy().into_owned(), mime: "application/pdf".into() }),
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "bmp" => Ok(View::File { path: path.to_string_lossy().into_owned(), mime: format!("image/{ext}") }),
+        _ => Ok(View::Unsupported { message: format!("Files of type .{ext} cannot be shown yet. The file is kept in the course folder.") }),
+    }
+}
+
+pub fn read_text(bytes: &[u8], markdown: bool) -> Vec<Para> {
+    let text = crate::roster::decode(bytes).replace("\r\n", "\n");
+    let mut out = Vec::new();
+    for block in text.split("\n\n") {
+        let block = block.trim_matches('\n');
+        if block.trim().is_empty() {
+            continue;
+        }
+        if markdown {
+            // Each Markdown heading line is its own paragraph.
+            let mut buf = String::new();
+            for line in block.lines() {
+                let hashes = line.chars().take_while(|&c| c == '#').count();
+                if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+                    if !buf.trim().is_empty() {
+                        out.push(Para { text: buf.trim().to_string(), ..Default::default() });
+                        buf.clear();
+                    }
+                    out.push(Para { text: line[hashes..].trim().to_string(), heading_level: Some(hashes as u8), ..Default::default() });
+                } else {
+                    if !buf.is_empty() {
+                        buf.push(' ');
+                    }
+                    buf.push_str(line.trim());
+                }
+            }
+            if !buf.trim().is_empty() {
+                out.push(Para { text: buf.trim().to_string(), ..Default::default() });
+            }
+        } else {
+            // Plain text: a blank line separates paragraphs; single line breaks inside one are kept as spaces unless the lines are short
+            // (a title page or a reference list typed one entry per line).
+            let lines: Vec<&str> = block.lines().collect();
+            if lines.len() > 1 && lines.iter().all(|l| l.trim().len() < 60) {
+                out.extend(lines.iter().filter(|l| !l.trim().is_empty()).map(|l| Para { text: l.trim().to_string(), ..Default::default() }));
+            } else {
+                out.push(Para { text: lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "), ..Default::default() });
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// .docx
+
+#[derive(Debug, Clone, Default)]
+struct Props {
+    jc: Option<String>,
+    first_line: Option<i32>,
+    hanging: Option<i32>,
+    line: Option<f32>,
+    font: Option<String>,
+    size: Option<f32>,
+    bold: Option<bool>,
+    italic: Option<bool>,
+    outline: Option<u8>,
+}
+
+impl Props {
+    fn over(&self, base: &Props) -> Props {
+        Props {
+            jc: self.jc.clone().or(base.jc.clone()),
+            first_line: self.first_line.or(base.first_line),
+            hanging: self.hanging.or(base.hanging),
+            line: self.line.or(base.line),
+            font: self.font.clone().or(base.font.clone()),
+            size: self.size.or(base.size),
+            bold: self.bold.or(base.bold),
+            italic: self.italic.or(base.italic),
+            outline: self.outline.or(base.outline),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct Style {
+    name: String,
+    based_on: Option<String>,
+    props: Props,
+}
+
+fn zip_part(path: &Path, name: &str) -> Result<Option<String>> {
+    let f = std::fs::File::open(path).map_err(err)?;
+    let mut z = zip::ZipArchive::new(f).map_err(|_| "This .docx file could not be opened. It may be damaged or not a Word file.".to_string())?;
+    let r = match z.by_name(name) {
+        Ok(mut part) => {
+            let mut s = String::new();
+            part.read_to_string(&mut s).map_err(err)?;
+            Some(s)
+        }
+        Err(_) => None,
+    };
+    Ok(r)
+}
+
+fn attr(e: &BytesStart, key: &str) -> Option<String> {
+    e.attributes().flatten().find(|a| a.key.as_ref() == key.as_bytes()).and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
+}
+
+fn on_off(e: &BytesStart) -> bool {
+    !matches!(attr(e, "w:val").as_deref(), Some("0") | Some("false") | Some("off"))
+}
+
+/// Applies one property element (inside pPr or rPr) to `p`.
+fn apply_prop(e: &BytesStart, p: &mut Props) {
+    match e.name().as_ref() {
+        b"w:jc" => p.jc = attr(e, "w:val"),
+        b"w:ind" => {
+            if let Some(v) = attr(e, "w:firstLine").and_then(|v| v.parse().ok()) {
+                p.first_line = Some(v);
+            }
+            if let Some(v) = attr(e, "w:hanging").and_then(|v| v.parse().ok()) {
+                p.hanging = Some(v);
+            }
+        }
+        b"w:spacing" => {
+            if let Some(line) = attr(e, "w:line").and_then(|v| v.parse::<f32>().ok()) {
+                let rule = attr(e, "w:lineRule").unwrap_or_else(|| "auto".into());
+                if rule == "auto" {
+                    p.line = Some((line / 240.0 * 100.0).round() / 100.0);
+                }
+            }
+        }
+        b"w:rFonts" => {
+            if let Some(f) = attr(e, "w:ascii").or_else(|| attr(e, "w:hAnsi")) {
+                p.font = Some(f);
+            }
+        }
+        b"w:sz" => p.size = attr(e, "w:val").and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.0),
+        b"w:b" => p.bold = Some(on_off(e)),
+        b"w:i" => p.italic = Some(on_off(e)),
+        b"w:outlineLvl" => p.outline = attr(e, "w:val").and_then(|v| v.parse::<u8>().ok()).map(|v| v + 1),
+        _ => {}
+    }
+}
+
+fn read_styles(xml: &str) -> (Props, HashMap<String, Style>, Option<String>) {
+    let mut defaults = Props::default();
+    let mut styles = HashMap::new();
+    let mut default_para: Option<String> = None;
+    let mut r = Reader::from_str(xml);
+    let mut cur: Option<(String, Style)> = None;
+    let mut in_defaults = false;
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"w:docDefaults" => in_defaults = true,
+                b"w:style" => {
+                    let id = attr(&e, "w:styleId").unwrap_or_default();
+                    if attr(&e, "w:type").as_deref() == Some("paragraph") && attr(&e, "w:default").as_deref() == Some("1") {
+                        default_para = Some(id.clone());
+                    }
+                    cur = Some((id, Style::default()));
+                }
+                b"w:name" => {
+                    if let Some((_, s)) = cur.as_mut() {
+                        s.name = attr(&e, "w:val").unwrap_or_default();
+                    }
+                }
+                b"w:basedOn" => {
+                    if let Some((_, s)) = cur.as_mut() {
+                        s.based_on = attr(&e, "w:val");
+                    }
+                }
+                _ => {
+                    if let Some((_, s)) = cur.as_mut() {
+                        apply_prop(&e, &mut s.props);
+                    } else if in_defaults {
+                        apply_prop(&e, &mut defaults);
+                    }
+                }
+            },
+            Ok(Event::End(e)) => match e.name().as_ref() {
+                b"w:docDefaults" => in_defaults = false,
+                b"w:style" => {
+                    if let Some((id, s)) = cur.take() {
+                        styles.insert(id, s);
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    (defaults, styles, default_para)
+}
+
+fn resolve(styles: &HashMap<String, Style>, id: &str, depth: u8) -> Props {
+    match styles.get(id) {
+        Some(s) if depth < 20 => {
+            let base = s.based_on.as_deref().map(|b| resolve(styles, b, depth + 1)).unwrap_or_default();
+            s.props.over(&base)
+        }
+        _ => Props::default(),
+    }
+}
+
+fn heading_from_name(name: &str) -> Option<u8> {
+    let n = name.to_lowercase();
+    n.strip_prefix("heading ").and_then(|d| d.trim().parse().ok()).filter(|d| (1..=9).contains(d))
+}
+
+pub fn read_docx(path: &Path) -> Result<Vec<Para>> {
+    let doc = zip_part(path, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
+    let (defaults, styles, default_para) = zip_part(path, "word/styles.xml")?.map(|s| read_styles(&s)).unwrap_or_default();
+    let mut out = Vec::new();
+    let mut r = Reader::from_str(&doc);
+    // State for the paragraph being read.
+    let mut in_p = false;
+    let mut in_ppr = false;
+    let mut in_rpr = false;
+    let mut in_t = false;
+    let mut in_del = 0u32;
+    let mut style_id: Option<String> = None;
+    let mut direct = Props::default();
+    let mut run = Props::default();
+    let mut runs: Vec<(usize, Props)> = Vec::new(); // characters, run props
+    let mut text = String::new();
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) => match e.name().as_ref() {
+                b"w:p" => {
+                    in_p = true;
+                    style_id = None;
+                    direct = Props::default();
+                    runs.clear();
+                    text.clear();
+                }
+                b"w:pPr" if in_p => in_ppr = true,
+                b"w:rPr" if in_p && !in_ppr => in_rpr = true,
+                b"w:r" => run = Props::default(),
+                b"w:t" => in_t = true,
+                b"w:del" => in_del += 1,
+                _ => {
+                    if in_rpr {
+                        apply_prop(&e, &mut run);
+                    } else if in_ppr {
+                        apply_prop(&e, &mut direct);
+                    }
+                }
+            },
+            Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"w:pStyle" if in_ppr => style_id = attr(&e, "w:val"),
+                b"w:tab" if in_p && !in_ppr && in_del == 0 => text.push('\t'),
+                b"w:br" | b"w:cr" if in_p && in_del == 0 => text.push('\n'),
+                _ => {
+                    if in_rpr {
+                        apply_prop(&e, &mut run);
+                    } else if in_ppr && !in_rpr {
+                        apply_prop(&e, &mut direct);
+                    }
+                }
+            },
+            Ok(Event::Text(t)) if in_t && in_del == 0 => {
+                let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                runs.push((s.chars().count(), run.clone()));
+                text.push_str(&s);
+            }
+            Ok(Event::End(e)) => match e.name().as_ref() {
+                b"w:t" => in_t = false,
+                b"w:pPr" => in_ppr = false,
+                b"w:rPr" => in_rpr = false,
+                b"w:del" => in_del = in_del.saturating_sub(1),
+                b"w:p" if in_p => {
+                    in_p = false;
+                    let sid = style_id.clone().or(default_para.clone());
+                    let style_props = sid.as_deref().map(|s| resolve(&styles, s, 0)).unwrap_or_default();
+                    let para = direct.over(&style_props.over(&defaults));
+                    // Run formatting that covers most of the text wins over the paragraph's own.
+                    let total: usize = runs.iter().map(|(n, _)| n).sum();
+                    let majority = |f: &dyn Fn(&Props) -> bool| total > 0 && runs.iter().filter(|(_, p)| f(p)).map(|(n, _)| n).sum::<usize>() * 2 > total;
+                    let font = runs.iter().find_map(|(_, p)| p.font.clone()).filter(|_| majority(&|p: &Props| p.font.is_some())).or(para.font.clone());
+                    let size = runs.iter().find_map(|(_, p)| p.size).filter(|_| majority(&|p: &Props| p.size.is_some())).or(para.size);
+                    let bold = if majority(&|p: &Props| p.bold == Some(true)) { Some(true) } else { Some(para.bold.unwrap_or(false)) };
+                    let italic = if majority(&|p: &Props| p.italic == Some(true)) { Some(true) } else { Some(para.italic.unwrap_or(false)) };
+                    let name = sid.as_deref().and_then(|s| styles.get(s)).map(|s| s.name.clone());
+                    let heading = name.as_deref().and_then(heading_from_name).or(para.outline).map(|h| h.min(9));
+                    out.push(Para {
+                        text: std::mem::take(&mut text),
+                        style: name,
+                        heading_level: heading,
+                        alignment: Some(match para.jc.as_deref() {
+                            Some("center") => "center".into(),
+                            Some("right") | Some("end") => "right".into(),
+                            Some("both") | Some("distribute") => "justify".into(),
+                            _ => "left".into(),
+                        }),
+                        first_line_indent_twips: Some(para.first_line.unwrap_or(0)),
+                        hanging_indent_twips: Some(para.hanging.unwrap_or(0)),
+                        line_spacing: Some(para.line.unwrap_or(1.0)),
+                        font,
+                        font_size_pt: size,
+                        bold,
+                        italic,
+                    });
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("This .docx file could not be read: {e}")),
+            _ => {}
+        }
+    }
+    // Empty paragraphs (blank lines) are layout, not content.
+    out.retain(|p| !p.text.trim().is_empty());
+    Ok(out)
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use std::io::Write;
+
+    /// Builds a minimal .docx for tests (synthetic content only).
+    pub fn make_docx(path: &Path, body: &str, styles: &str) {
+        let f = std::fs::File::create(path).unwrap();
+        let mut z = zip::ZipWriter::new(f);
+        let o = zip::write::SimpleFileOptions::default();
+        z.start_file("[Content_Types].xml", o).unwrap();
+        z.write_all(br#"<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/></Types>"#).unwrap();
+        z.start_file("word/document.xml", o).unwrap();
+        write!(z, r#"<?xml version="1.0"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{body}</w:body></w:document>"#).unwrap();
+        z.start_file("word/styles.xml", o).unwrap();
+        write!(z, r#"<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#).unwrap();
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn docx_paragraphs_and_formatting() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.docx");
+        let styles = r#"<w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Times New Roman"/><w:sz w:val="24"/></w:rPr></w:rPrDefault>
+            <w:pPrDefault><w:pPr><w:spacing w:line="480" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults>
+            <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:ind w:firstLine="720"/></w:pPr></w:style>
+            <w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:pPr><w:jc w:val="center"/><w:ind w:firstLine="0"/></w:pPr><w:rPr><w:b/></w:rPr></w:style>"#;
+        let body = r#"<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Method</w:t></w:r></w:p>
+            <w:p><w:r><w:t xml:space="preserve">Body text </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>here</w:t></w:r><w:del><w:r><w:delText>gone</w:delText></w:r></w:del></w:p>
+            <w:p/>
+            <w:p><w:pPr><w:ind w:left="720" w:hanging="720"/><w:spacing w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:t>Lee, A. (2020). Title.</w:t></w:r></w:p>"#;
+        make_docx(&p, body, styles);
+        let paras = read_docx(&p).unwrap();
+        assert_eq!(paras.len(), 3);
+        assert_eq!(paras[0].text, "Method");
+        assert_eq!(paras[0].heading_level, Some(1));
+        assert_eq!(paras[0].alignment.as_deref(), Some("center"));
+        assert_eq!(paras[0].bold, Some(true));
+        assert_eq!(paras[0].first_line_indent_twips, Some(0));
+        assert_eq!(paras[1].text, "Body text here");
+        assert_eq!(paras[1].first_line_indent_twips, Some(720));
+        assert_eq!(paras[1].line_spacing, Some(2.0));
+        assert_eq!(paras[1].font.as_deref(), Some("Times New Roman"));
+        assert_eq!(paras[1].font_size_pt, Some(12.0));
+        assert_eq!(paras[2].hanging_indent_twips, Some(720));
+        assert_eq!(paras[2].line_spacing, Some(1.0));
+    }
+
+    #[test]
+    fn text_and_markdown() {
+        let t = read_text(b"Title\nName\n\nA long paragraph that wraps across two lines in the file and should be joined into one paragraph\nhere.", false);
+        assert_eq!(t.len(), 3);
+        assert!(t[2].text.ends_with("paragraph here."));
+        let m = read_text(b"# Intro\nSome text\nmore\n\n## Part\nx", true);
+        assert_eq!(m[0].heading_level, Some(1));
+        assert_eq!(m[1].text, "Some text more");
+        assert_eq!(m[2].heading_level, Some(2));
+    }
+}

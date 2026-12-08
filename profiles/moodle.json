@@ -1,0 +1,18 @@
+{
+  "id": "moodle",
+  "name": "Moodle",
+  "description": "A Moodle grade import CSV keyed on email address, with a feedback column. During import in Moodle, map Email address to the user's email, the score column to the assignment, and Feedback to its feedback.",
+  "columnHint": "Any heading works; Moodle asks which grade item each column goes to during import. The assignment's name is a good choice.",
+  "delimiter": ",",
+  "bom": true,
+  "needs": ["email"],
+  "columns": [
+    { "header": "Email address", "value": "{email}" },
+    { "header": "First name", "value": "{firstName}" },
+    { "header": "Last name", "value": "{lastName}" },
+    { "header": "{column}", "value": "{score}" },
+    { "header": "Feedback", "value": "{feedback}" }
+  ],
+  "preRows": [],
+  "endRow": null
+}

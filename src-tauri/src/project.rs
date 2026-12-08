@@ -1,0 +1,1134 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The project file. Each course is a folder holding one SQLite database (`course.osgrade`) and an `originals` folder with the students'
+//! files, which are copied in and never edited. Every change is written at once in its own transaction with full synchronous writes, so a
+//! crash or a force-quit loses nothing that was entered. The database carries a format version (`PRAGMA user_version`) so later releases can
+//! migrate it.
+
+use crate::score::{self, CriterionInput, Milli, Rounding, RowInput, Total};
+use rusqlite::{params, Connection, OptionalExtension, Transaction};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+pub const DB_NAME: &str = "course.osgrade";
+pub const ORIGINALS: &str = "originals";
+/// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
+pub const FORMAT_VERSION: i32 = 1;
+
+pub type Result<T> = std::result::Result<T, String>;
+
+pub fn err<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+const SCHEMA: &str = r#"
+CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE rubrics (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, weighted INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE criteria (
+  id INTEGER PRIMARY KEY, rubric_id INTEGER NOT NULL REFERENCES rubrics(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL, title TEXT NOT NULL, description TEXT NOT NULL DEFAULT '',
+  max_milli INTEGER NOT NULL DEFAULT 0, weight_milli INTEGER
+);
+CREATE TABLE subrows (
+  id INTEGER PRIMARY KEY, criterion_id INTEGER NOT NULL REFERENCES criteria(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL, letter TEXT NOT NULL, title TEXT NOT NULL, max_milli INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE levels (
+  id INTEGER PRIMARY KEY, criterion_id INTEGER NOT NULL REFERENCES criteria(id) ON DELETE CASCADE,
+  subrow_id INTEGER REFERENCES subrows(id) ON DELETE CASCADE,
+  position INTEGER NOT NULL, label TEXT NOT NULL, score_milli INTEGER NOT NULL, description TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE assignments (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, rubric_id INTEGER REFERENCES rubrics(id) ON DELETE SET NULL,
+  rounding TEXT NOT NULL DEFAULT 'none', decimals INTEGER NOT NULL DEFAULT 2, position INTEGER NOT NULL DEFAULT 0,
+  lms_column TEXT NOT NULL DEFAULT '', created TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE students (
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL, sort_name TEXT NOT NULL DEFAULT '', first_name TEXT NOT NULL DEFAULT '',
+  last_name TEXT NOT NULL DEFAULT '', sis_id TEXT NOT NULL DEFAULT '', email TEXT NOT NULL DEFAULT '', username TEXT NOT NULL DEFAULT '',
+  lms_id TEXT NOT NULL DEFAULT '', section TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE work_files (
+  id INTEGER PRIMARY KEY, assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  rel_path TEXT NOT NULL, original_name TEXT NOT NULL, added TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE TABLE scores (
+  assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  criterion_id INTEGER NOT NULL REFERENCES criteria(id) ON DELETE CASCADE,
+  subrow_id INTEGER NOT NULL DEFAULT 0,
+  level_id INTEGER, score_milli INTEGER, comment TEXT NOT NULL DEFAULT '', auto_text TEXT NOT NULL DEFAULT '',
+  updated TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (assignment_id, student_id, criterion_id, subrow_id)
+);
+CREATE TABLE student_notes (
+  assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+  student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+  additional TEXT NOT NULL DEFAULT '', final_override INTEGER,
+  updated TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (assignment_id, student_id)
+);
+CREATE TABLE comments (
+  id INTEGER PRIMARY KEY, code TEXT, title TEXT NOT NULL DEFAULT '', text TEXT NOT NULL,
+  criterion_id INTEGER REFERENCES criteria(id) ON DELETE SET NULL, level_id INTEGER REFERENCES levels(id) ON DELETE SET NULL,
+  tags TEXT NOT NULL DEFAULT '', uses INTEGER NOT NULL DEFAULT 0,
+  created TEXT NOT NULL DEFAULT (datetime('now')), updated TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE UNIQUE INDEX comments_code ON comments(code) WHERE code IS NOT NULL AND code <> '';
+CREATE TABLE comment_versions (
+  id INTEGER PRIMARY KEY, comment_id INTEGER NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  text TEXT NOT NULL, saved TEXT NOT NULL DEFAULT (datetime('now'))
+);
+"#;
+
+pub struct Project {
+    pub dir: PathBuf,
+    pub conn: Connection,
+}
+
+fn configure(conn: &Connection) -> Result<()> {
+    conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL;").map_err(err)
+}
+
+impl Project {
+    /// Makes a new course folder (or uses an empty one) and its database.
+    pub fn create(dir: &Path, course_name: &str) -> Result<Project> {
+        std::fs::create_dir_all(dir.join(ORIGINALS)).map_err(err)?;
+        let db = dir.join(DB_NAME);
+        if db.exists() {
+            return Err("This folder already holds a course. Open it instead.".into());
+        }
+        let conn = Connection::open(&db).map_err(err)?;
+        configure(&conn)?;
+        conn.execute_batch(SCHEMA).map_err(err)?;
+        conn.pragma_update(None, "user_version", FORMAT_VERSION).map_err(err)?;
+        conn.execute("INSERT INTO meta(key, value) VALUES ('course_name', ?1), ('app', 'OpenStage Grade')", params![course_name]).map_err(err)?;
+        Ok(Project { dir: dir.to_path_buf(), conn })
+    }
+
+    pub fn open(dir: &Path) -> Result<Project> {
+        let db = dir.join(DB_NAME);
+        if !db.is_file() {
+            return Err(format!("No course was found in {}. Pick the course folder (the one that holds {DB_NAME}).", dir.display()));
+        }
+        let conn = Connection::open(&db).map_err(err)?;
+        configure(&conn)?;
+        let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(err)?;
+        if version > FORMAT_VERSION {
+            return Err(format!("This course was saved by a newer OpenStage Grade (format {version}). Update the app to open it."));
+        }
+        // Migrations from older formats go here, one step at a time, when format 2 exists.
+        std::fs::create_dir_all(dir.join(ORIGINALS)).map_err(err)?;
+        Ok(Project { dir: dir.to_path_buf(), conn })
+    }
+
+    pub fn course_name(&self) -> Result<String> {
+        self.conn.query_row("SELECT value FROM meta WHERE key = 'course_name'", [], |r| r.get(0)).map_err(err)
+    }
+
+    pub fn set_course_name(&self, name: &str) -> Result<()> {
+        self.conn.execute("UPDATE meta SET value = ?1 WHERE key = 'course_name'", params![name]).map_err(err)?;
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Rubrics
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Level {
+    pub id: Option<i64>,
+    pub label: String,
+    pub score: Milli,
+    pub description: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subrow {
+    pub id: Option<i64>,
+    pub letter: String,
+    pub title: String,
+    pub max: Milli,
+    pub levels: Vec<Level>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Criterion {
+    pub id: Option<i64>,
+    pub title: String,
+    pub description: String,
+    pub max: Milli,
+    pub weight: Option<Milli>,
+    pub levels: Vec<Level>,
+    pub subrows: Vec<Subrow>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Rubric {
+    pub id: Option<i64>,
+    pub name: String,
+    pub weighted: bool,
+    pub criteria: Vec<Criterion>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RubricSummary {
+    pub id: i64,
+    pub name: String,
+    pub criteria: i64,
+    pub max: Milli,
+    pub weighted: bool,
+}
+
+fn levels_of(conn: &Connection, criterion: i64, subrow: Option<i64>) -> Result<Vec<Level>> {
+    let mut st = conn
+        .prepare("SELECT id, label, score_milli, description FROM levels WHERE criterion_id = ?1 AND subrow_id IS ?2 ORDER BY position, id")
+        .map_err(err)?;
+    let rows = st
+        .query_map(params![criterion, subrow], |r| Ok(Level { id: Some(r.get(0)?), label: r.get(1)?, score: r.get(2)?, description: r.get(3)? }))
+        .map_err(err)?;
+    rows.collect::<std::result::Result<_, _>>().map_err(err)
+}
+
+impl Project {
+    pub fn rubric_list(&self) -> Result<Vec<RubricSummary>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT r.id, r.name, r.weighted, COUNT(c.id), COALESCE(SUM(c.max_milli), 0) FROM rubrics r LEFT JOIN criteria c ON c.rubric_id = r.id
+                 GROUP BY r.id ORDER BY r.name COLLATE NOCASE",
+            )
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| Ok(RubricSummary { id: r.get(0)?, name: r.get(1)?, weighted: r.get::<_, i64>(2)? != 0, criteria: r.get(3)?, max: r.get(4)? }))
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    pub fn rubric_get(&self, id: i64) -> Result<Rubric> {
+        let (name, weighted): (String, i64) =
+            self.conn.query_row("SELECT name, weighted FROM rubrics WHERE id = ?1", params![id], |r| Ok((r.get(0)?, r.get(1)?))).map_err(err)?;
+        let mut st = self
+            .conn
+            .prepare("SELECT id, title, description, max_milli, weight_milli FROM criteria WHERE rubric_id = ?1 ORDER BY position, id")
+            .map_err(err)?;
+        let crits: Vec<(i64, String, String, Milli, Option<Milli>)> = st
+            .query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .map_err(err)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(err)?;
+        let mut criteria = Vec::new();
+        for (cid, title, description, max, weight) in crits {
+            let mut sst = self
+                .conn
+                .prepare("SELECT id, letter, title, max_milli FROM subrows WHERE criterion_id = ?1 ORDER BY position, id")
+                .map_err(err)?;
+            let subs: Vec<(i64, String, String, Milli)> = sst
+                .query_map(params![cid], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                .map_err(err)?
+                .collect::<std::result::Result<_, _>>()
+                .map_err(err)?;
+            let mut subrows = Vec::new();
+            for (sid, letter, stitle, smax) in subs {
+                subrows.push(Subrow { id: Some(sid), letter, title: stitle, max: smax, levels: levels_of(&self.conn, cid, Some(sid))? });
+            }
+            criteria.push(Criterion { id: Some(cid), title, description, max, weight, levels: levels_of(&self.conn, cid, None)?, subrows });
+        }
+        Ok(Rubric { id: Some(id), name, weighted: weighted != 0, criteria })
+    }
+
+    /// Saves a whole rubric. Rows that keep their id keep their scores; rows left out are deleted with their scores.
+    pub fn rubric_save(&mut self, rubric: &Rubric) -> Result<Rubric> {
+        let tx = self.conn.transaction().map_err(err)?;
+        let rid = match rubric.id {
+            Some(id) => {
+                tx.execute("UPDATE rubrics SET name = ?1, weighted = ?2 WHERE id = ?3", params![rubric.name, rubric.weighted as i64, id]).map_err(err)?;
+                id
+            }
+            None => {
+                tx.execute("INSERT INTO rubrics(name, weighted) VALUES (?1, ?2)", params![rubric.name, rubric.weighted as i64]).map_err(err)?;
+                tx.last_insert_rowid()
+            }
+        };
+        let mut keep_c = Vec::new();
+        for (pos, c) in rubric.criteria.iter().enumerate() {
+            let cid = upsert(
+                &tx,
+                c.id,
+                "UPDATE criteria SET position = ?1, title = ?2, description = ?3, max_milli = ?4, weight_milli = ?5 WHERE id = ?6 AND rubric_id = ?7",
+                "INSERT INTO criteria(position, title, description, max_milli, weight_milli, rubric_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![pos as i64, c.title, c.description, c.max, c.weight],
+                rid,
+            )?;
+            keep_c.push(cid);
+            let mut keep_s = Vec::new();
+            let mut keep_l = Vec::new();
+            for (spos, s) in c.subrows.iter().enumerate() {
+                let sid = upsert(
+                    &tx,
+                    s.id,
+                    "UPDATE subrows SET position = ?1, letter = ?2, title = ?3, max_milli = ?4 WHERE id = ?5 AND criterion_id = ?6",
+                    "INSERT INTO subrows(position, letter, title, max_milli, criterion_id) VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![spos as i64, s.letter, s.title, s.max],
+                    cid,
+                )?;
+                keep_s.push(sid);
+                for (lpos, l) in s.levels.iter().enumerate() {
+                    keep_l.push(save_level(&tx, l, lpos, cid, Some(sid))?);
+                }
+            }
+            for (lpos, l) in c.levels.iter().enumerate() {
+                keep_l.push(save_level(&tx, l, lpos, cid, None)?);
+            }
+            delete_missing(&tx, "subrows", "criterion_id", cid, &keep_s)?;
+            delete_missing(&tx, "levels", "criterion_id", cid, &keep_l)?;
+            // Scores of sub-rows that were removed, and criterion-level scores when sub-rows now exist (or the reverse).
+            tx.execute(
+                "DELETE FROM scores WHERE criterion_id = ?1 AND subrow_id <> 0 AND subrow_id NOT IN (SELECT id FROM subrows WHERE criterion_id = ?1)",
+                params![cid],
+            )
+            .map_err(err)?;
+            if c.subrows.is_empty() {
+                tx.execute("DELETE FROM scores WHERE criterion_id = ?1 AND subrow_id <> 0", params![cid]).map_err(err)?;
+            } else {
+                tx.execute("DELETE FROM scores WHERE criterion_id = ?1 AND subrow_id = 0", params![cid]).map_err(err)?;
+            }
+        }
+        delete_missing(&tx, "criteria", "rubric_id", rid, &keep_c)?;
+        tx.commit().map_err(err)?;
+        self.rubric_get(rid)
+    }
+
+    pub fn rubric_duplicate(&mut self, id: i64, name: &str) -> Result<Rubric> {
+        let mut r = self.rubric_get(id)?;
+        r.id = None;
+        r.name = name.to_string();
+        for c in &mut r.criteria {
+            c.id = None;
+            c.levels.iter_mut().for_each(|l| l.id = None);
+            for s in &mut c.subrows {
+                s.id = None;
+                s.levels.iter_mut().for_each(|l| l.id = None);
+            }
+        }
+        self.rubric_save(&r)
+    }
+
+    pub fn rubric_delete(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM rubrics WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
+    }
+}
+
+fn upsert(tx: &Transaction, id: Option<i64>, update: &str, insert: &str, p: &[&dyn rusqlite::ToSql], parent: i64) -> Result<i64> {
+    if let Some(id) = id {
+        let mut args: Vec<&dyn rusqlite::ToSql> = p.to_vec();
+        args.push(&id);
+        args.push(&parent);
+        if tx.execute(update, args.as_slice()).map_err(err)? == 1 {
+            return Ok(id);
+        }
+    }
+    let mut args: Vec<&dyn rusqlite::ToSql> = p.to_vec();
+    args.push(&parent);
+    tx.execute(insert, args.as_slice()).map_err(err)?;
+    Ok(tx.last_insert_rowid())
+}
+
+fn save_level(tx: &Transaction, l: &Level, pos: usize, cid: i64, sid: Option<i64>) -> Result<i64> {
+    if let Some(id) = l.id {
+        let n = tx
+            .execute(
+                "UPDATE levels SET position = ?1, label = ?2, score_milli = ?3, description = ?4, subrow_id = ?5 WHERE id = ?6 AND criterion_id = ?7",
+                params![pos as i64, l.label, l.score, l.description, sid, id, cid],
+            )
+            .map_err(err)?;
+        if n == 1 {
+            return Ok(id);
+        }
+    }
+    tx.execute(
+        "INSERT INTO levels(position, label, score_milli, description, subrow_id, criterion_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![pos as i64, l.label, l.score, l.description, sid, cid],
+    )
+    .map_err(err)?;
+    Ok(tx.last_insert_rowid())
+}
+
+fn delete_missing(tx: &Transaction, table: &str, parent_col: &str, parent: i64, keep: &[i64]) -> Result<()> {
+    let list = keep.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",");
+    let sql = if keep.is_empty() {
+        format!("DELETE FROM {table} WHERE {parent_col} = ?1")
+    } else {
+        format!("DELETE FROM {table} WHERE {parent_col} = ?1 AND id NOT IN ({list})")
+    };
+    tx.execute(&sql, params![parent]).map_err(err)?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Assignments
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Assignment {
+    pub id: i64,
+    pub name: String,
+    pub rubric_id: Option<i64>,
+    pub rounding: String,
+    pub decimals: i64,
+    pub lms_column: String,
+}
+
+impl Project {
+    pub fn assignment_list(&self) -> Result<Vec<Assignment>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column FROM assignments ORDER BY position, id")
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Assignment { id: r.get(0)?, name: r.get(1)?, rubric_id: r.get(2)?, rounding: r.get(3)?, decimals: r.get(4)?, lms_column: r.get(5)? })
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    pub fn assignment_get(&self, id: i64) -> Result<Assignment> {
+        self.assignment_list()?.into_iter().find(|a| a.id == id).ok_or_else(|| "That assignment no longer exists.".to_string())
+    }
+
+    pub fn assignment_create(&self, name: &str, rubric_id: Option<i64>) -> Result<Assignment> {
+        let pos: i64 = self.conn.query_row("SELECT COALESCE(MAX(position), 0) + 1 FROM assignments", [], |r| r.get(0)).map_err(err)?;
+        self.conn
+            .execute("INSERT INTO assignments(name, rubric_id, position) VALUES (?1, ?2, ?3)", params![name, rubric_id, pos])
+            .map_err(err)?;
+        self.assignment_get(self.conn.last_insert_rowid())
+    }
+
+    pub fn assignment_update(&self, a: &Assignment) -> Result<Assignment> {
+        let rounding = Rounding::parse(&a.rounding).as_str();
+        self.conn
+            .execute(
+                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5 WHERE id = ?6",
+                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.id],
+            )
+            .map_err(err)?;
+        self.assignment_get(a.id)
+    }
+
+    /// Deletes the assignment with its scores, comments typed for it, and its copies of student files.
+    pub fn assignment_delete(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM assignments WHERE id = ?1", params![id]).map_err(err)?;
+        let folder = self.dir.join(ORIGINALS).join(id.to_string());
+        if folder.exists() {
+            std::fs::remove_dir_all(folder).map_err(err)?;
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Students
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Student {
+    pub id: Option<i64>,
+    pub name: String,
+    pub sort_name: String,
+    pub first_name: String,
+    pub last_name: String,
+    pub sis_id: String,
+    pub email: String,
+    pub username: String,
+    pub lms_id: String,
+    pub section: String,
+}
+
+impl Project {
+    pub fn student_list(&self) -> Result<Vec<Student>> {
+        let mut st = self
+            .conn
+            .prepare(
+                "SELECT id, name, sort_name, first_name, last_name, sis_id, email, username, lms_id, section FROM students
+                 ORDER BY CASE WHEN sort_name <> '' THEN sort_name ELSE name END COLLATE NOCASE, id",
+            )
+            .map_err(err)?;
+        let rows = st
+            .query_map([], |r| {
+                Ok(Student {
+                    id: Some(r.get(0)?),
+                    name: r.get(1)?,
+                    sort_name: r.get(2)?,
+                    first_name: r.get(3)?,
+                    last_name: r.get(4)?,
+                    sis_id: r.get(5)?,
+                    email: r.get(6)?,
+                    username: r.get(7)?,
+                    lms_id: r.get(8)?,
+                    section: r.get(9)?,
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Adds or updates a student. A student whose SIS ID, LMS ID or email matches an existing one updates that row instead of duplicating it.
+    pub fn student_save(&self, s: &Student) -> Result<i64> {
+        let mut s = s.clone();
+        if s.name.trim().is_empty() {
+            s.name = format!("{} {}", s.first_name.trim(), s.last_name.trim()).trim().to_string();
+        }
+        if s.sort_name.trim().is_empty() && !s.last_name.trim().is_empty() {
+            s.sort_name = format!("{}, {}", s.last_name.trim(), s.first_name.trim());
+        }
+        if s.name.is_empty() {
+            return Err("A student needs a name.".into());
+        }
+        let id = match s.id {
+            Some(id) => Some(id),
+            None => self
+                .conn
+                .query_row(
+                    "SELECT id FROM students WHERE (?1 <> '' AND sis_id = ?1) OR (?2 <> '' AND lms_id = ?2) OR (?3 <> '' AND lower(email) = lower(?3)) LIMIT 1",
+                    params![s.sis_id, s.lms_id, s.email],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(err)?,
+        };
+        match id {
+            Some(id) => {
+                self.conn
+                    .execute(
+                        "UPDATE students SET name=?1, sort_name=?2, first_name=?3, last_name=?4, sis_id=?5, email=?6, username=?7, lms_id=?8, section=?9 WHERE id=?10",
+                        params![s.name, s.sort_name, s.first_name, s.last_name, s.sis_id, s.email, s.username, s.lms_id, s.section, id],
+                    )
+                    .map_err(err)?;
+                Ok(id)
+            }
+            None => {
+                self.conn
+                    .execute(
+                        "INSERT INTO students(name, sort_name, first_name, last_name, sis_id, email, username, lms_id, section) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)",
+                        params![s.name, s.sort_name, s.first_name, s.last_name, s.sis_id, s.email, s.username, s.lms_id, s.section],
+                    )
+                    .map_err(err)?;
+                Ok(self.conn.last_insert_rowid())
+            }
+        }
+    }
+
+    pub fn student_delete(&self, id: i64) -> Result<()> {
+        let files = self.work_paths_for_student(id)?;
+        self.conn.execute("DELETE FROM students WHERE id = ?1", params![id]).map_err(err)?;
+        for f in files {
+            let _ = std::fs::remove_file(f);
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Student work files
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkFile {
+    pub id: i64,
+    pub assignment_id: i64,
+    pub student_id: i64,
+    pub original_name: String,
+    pub path: String,
+}
+
+impl Project {
+    /// Copies a file into originals/<assignment>/<student>/ and records it. The source file is only read.
+    pub fn work_add(&self, assignment_id: i64, student_id: i64, source: &Path) -> Result<WorkFile> {
+        let name = source.file_name().ok_or("That is not a file.")?.to_string_lossy().into_owned();
+        let folder = self.dir.join(ORIGINALS).join(assignment_id.to_string()).join(student_id.to_string());
+        std::fs::create_dir_all(&folder).map_err(err)?;
+        let mut target = folder.join(&name);
+        let mut n = 2;
+        while target.exists() {
+            let stem = Path::new(&name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+            let ext = Path::new(&name).extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+            target = folder.join(format!("{stem} ({n}){ext}"));
+            n += 1;
+        }
+        std::fs::copy(source, &target).map_err(err)?;
+        let rel = target.strip_prefix(&self.dir).map_err(err)?.to_string_lossy().replace('\\', "/");
+        self.conn
+            .execute(
+                "INSERT INTO work_files(assignment_id, student_id, rel_path, original_name) VALUES (?1, ?2, ?3, ?4)",
+                params![assignment_id, student_id, rel, name],
+            )
+            .map_err(err)?;
+        Ok(WorkFile { id: self.conn.last_insert_rowid(), assignment_id, student_id, original_name: name, path: target.to_string_lossy().into_owned() })
+    }
+
+    pub fn work_list(&self, assignment_id: i64) -> Result<Vec<WorkFile>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files WHERE assignment_id = ?1 ORDER BY student_id, id")
+            .map_err(err)?;
+        let rows = st
+            .query_map(params![assignment_id], |r| {
+                let rel: String = r.get(4)?;
+                Ok(WorkFile {
+                    id: r.get(0)?,
+                    assignment_id: r.get(1)?,
+                    student_id: r.get(2)?,
+                    original_name: r.get(3)?,
+                    path: self.dir.join(rel).to_string_lossy().into_owned(),
+                })
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    pub fn work_get(&self, id: i64) -> Result<WorkFile> {
+        self.conn
+            .query_row("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files WHERE id = ?1", params![id], |r| {
+                let rel: String = r.get(4)?;
+                Ok(WorkFile {
+                    id: r.get(0)?,
+                    assignment_id: r.get(1)?,
+                    student_id: r.get(2)?,
+                    original_name: r.get(3)?,
+                    path: self.dir.join(rel).to_string_lossy().into_owned(),
+                })
+            })
+            .map_err(err)
+    }
+
+    pub fn work_remove(&self, id: i64) -> Result<()> {
+        let w = self.work_get(id)?;
+        self.conn.execute("DELETE FROM work_files WHERE id = ?1", params![id]).map_err(err)?;
+        let _ = std::fs::remove_file(&w.path);
+        Ok(())
+    }
+
+    fn work_paths_for_student(&self, student_id: i64) -> Result<Vec<PathBuf>> {
+        let mut st = self.conn.prepare("SELECT rel_path FROM work_files WHERE student_id = ?1").map_err(err)?;
+        let rows = st.query_map(params![student_id], |r| r.get::<_, String>(0)).map_err(err)?;
+        Ok(rows.filter_map(|r| r.ok()).map(|rel| self.dir.join(rel)).collect())
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Grading
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScoreRow {
+    pub criterion_id: i64,
+    pub subrow_id: i64,
+    pub level_id: Option<i64>,
+    pub score: Option<Milli>,
+    pub comment: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GradeSheet {
+    pub assignment_id: i64,
+    pub student_id: i64,
+    pub rows: Vec<ScoreRow>,
+    pub additional: String,
+    pub total: Option<Total>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OverviewRow {
+    pub student_id: i64,
+    pub name: String,
+    pub files: i64,
+    pub scored_rows: i64,
+    pub total: Option<Total>,
+}
+
+impl Project {
+    fn score_rows(&self, assignment_id: i64, student_id: i64) -> Result<Vec<ScoreRow>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT criterion_id, subrow_id, level_id, score_milli, comment FROM scores WHERE assignment_id = ?1 AND student_id = ?2")
+            .map_err(err)?;
+        let rows = st
+            .query_map(params![assignment_id, student_id], |r| {
+                Ok(ScoreRow { criterion_id: r.get(0)?, subrow_id: r.get(1)?, level_id: r.get(2)?, score: r.get(3)?, comment: r.get(4)? })
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// The total for one student, from the rubric the assignment uses.
+    pub fn total_for(&self, assignment: &Assignment, rubric: &Rubric, rows: &[ScoreRow]) -> Total {
+        let find = |c: i64, s: i64| rows.iter().find(|r| r.criterion_id == c && r.subrow_id == s).and_then(|r| r.score);
+        let inputs: Vec<CriterionInput> = rubric
+            .criteria
+            .iter()
+            .map(|c| {
+                let cid = c.id.unwrap_or_default();
+                CriterionInput {
+                    max: c.max,
+                    weight: c.weight,
+                    score: find(cid, 0),
+                    subrows: c.subrows.iter().map(|s| RowInput { max: s.max, score: find(cid, s.id.unwrap_or_default()) }).collect(),
+                }
+            })
+            .collect();
+        score::total(&inputs, rubric.weighted, Rounding::parse(&assignment.rounding))
+    }
+
+    pub fn grade_get(&self, assignment_id: i64, student_id: i64) -> Result<GradeSheet> {
+        let a = self.assignment_get(assignment_id)?;
+        let rows = self.score_rows(assignment_id, student_id)?;
+        let additional = self
+            .conn
+            .query_row("SELECT additional FROM student_notes WHERE assignment_id = ?1 AND student_id = ?2", params![assignment_id, student_id], |r| r.get(0))
+            .optional()
+            .map_err(err)?
+            .unwrap_or_default();
+        let total = match a.rubric_id {
+            Some(rid) => Some(self.total_for(&a, &self.rubric_get(rid)?, &rows)),
+            None => None,
+        };
+        Ok(GradeSheet { assignment_id, student_id, rows, additional, total })
+    }
+
+    /// Sets the level and score of one row. When a level is picked and the row's comment is empty or still holds the text filled in for the
+    /// previous level, the most-used library comment tied to the new level fills it, verbatim.
+    pub fn grade_set_score(
+        &self,
+        assignment_id: i64,
+        student_id: i64,
+        criterion_id: i64,
+        subrow_id: i64,
+        level_id: Option<i64>,
+        score: Option<Milli>,
+    ) -> Result<GradeSheet> {
+        let score = match (level_id, score) {
+            (Some(l), None) => Some(self.conn.query_row("SELECT score_milli FROM levels WHERE id = ?1", params![l], |r| r.get(0)).map_err(err)?),
+            (_, s) => s,
+        };
+        let existing: Option<(String, String)> = self
+            .conn
+            .query_row(
+                "SELECT comment, auto_text FROM scores WHERE assignment_id=?1 AND student_id=?2 AND criterion_id=?3 AND subrow_id=?4",
+                params![assignment_id, student_id, criterion_id, subrow_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(err)?;
+        let (mut comment, mut auto) = existing.unwrap_or_default();
+        if let Some(l) = level_id {
+            let fill: Option<(i64, String)> = self
+                .conn
+                .query_row("SELECT id, text FROM comments WHERE level_id = ?1 ORDER BY uses DESC, id LIMIT 1", params![l], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()
+                .map_err(err)?;
+            if comment.is_empty() || comment == auto {
+                match fill {
+                    Some((cid, text)) => {
+                        comment = text.clone();
+                        auto = text;
+                        self.conn.execute("UPDATE comments SET uses = uses + 1 WHERE id = ?1", params![cid]).map_err(err)?;
+                    }
+                    None => {
+                        if comment == auto {
+                            comment.clear();
+                        }
+                        auto.clear();
+                    }
+                }
+            }
+        }
+        self.conn
+            .execute(
+                "INSERT INTO scores(assignment_id, student_id, criterion_id, subrow_id, level_id, score_milli, comment, auto_text, updated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, datetime('now'))
+                 ON CONFLICT(assignment_id, student_id, criterion_id, subrow_id) DO UPDATE SET
+                   level_id = excluded.level_id, score_milli = excluded.score_milli, comment = excluded.comment, auto_text = excluded.auto_text,
+                   updated = excluded.updated",
+                params![assignment_id, student_id, criterion_id, subrow_id, level_id, score, comment, auto],
+            )
+            .map_err(err)?;
+        self.grade_get(assignment_id, student_id)
+    }
+
+    pub fn grade_set_comment(&self, assignment_id: i64, student_id: i64, criterion_id: i64, subrow_id: i64, text: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO scores(assignment_id, student_id, criterion_id, subrow_id, comment, updated) VALUES (?1, ?2, ?3, ?4, ?5, datetime('now'))
+                 ON CONFLICT(assignment_id, student_id, criterion_id, subrow_id) DO UPDATE SET comment = excluded.comment, updated = excluded.updated",
+                params![assignment_id, student_id, criterion_id, subrow_id, text],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn grade_set_additional(&self, assignment_id: i64, student_id: i64, text: &str) -> Result<()> {
+        self.conn
+            .execute(
+                "INSERT INTO student_notes(assignment_id, student_id, additional, updated) VALUES (?1, ?2, ?3, datetime('now'))
+                 ON CONFLICT(assignment_id, student_id) DO UPDATE SET additional = excluded.additional, updated = excluded.updated",
+                params![assignment_id, student_id, text],
+            )
+            .map_err(err)?;
+        Ok(())
+    }
+
+    pub fn overview(&self, assignment_id: i64) -> Result<Vec<OverviewRow>> {
+        let a = self.assignment_get(assignment_id)?;
+        let rubric = match a.rubric_id {
+            Some(r) => Some(self.rubric_get(r)?),
+            None => None,
+        };
+        let files = self.work_list(assignment_id)?;
+        let mut out = Vec::new();
+        for s in self.student_list()? {
+            let sid = s.id.unwrap_or_default();
+            let rows = self.score_rows(assignment_id, sid)?;
+            out.push(OverviewRow {
+                student_id: sid,
+                name: s.name.clone(),
+                files: files.iter().filter(|f| f.student_id == sid).count() as i64,
+                scored_rows: rows.iter().filter(|r| r.score.is_some()).count() as i64,
+                total: rubric.as_ref().map(|r| self.total_for(&a, r, &rows)),
+            });
+        }
+        Ok(out)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
+// Comment library
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Comment {
+    pub id: Option<i64>,
+    pub code: String,
+    pub title: String,
+    pub text: String,
+    pub criterion_id: Option<i64>,
+    pub level_id: Option<i64>,
+    pub tags: String,
+    pub uses: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentVersion {
+    pub id: i64,
+    pub text: String,
+    pub saved: String,
+}
+
+const COMMENT_COLS: &str = "id, COALESCE(code, ''), title, text, criterion_id, level_id, tags, uses";
+
+fn comment_row(r: &rusqlite::Row) -> rusqlite::Result<Comment> {
+    Ok(Comment {
+        id: Some(r.get(0)?),
+        code: r.get(1)?,
+        title: r.get(2)?,
+        text: r.get(3)?,
+        criterion_id: r.get(4)?,
+        level_id: r.get(5)?,
+        tags: r.get(6)?,
+        uses: r.get(7)?,
+    })
+}
+
+impl Project {
+    pub fn comment_list(&self) -> Result<Vec<Comment>> {
+        let mut st = self.conn.prepare(&format!("SELECT {COMMENT_COLS} FROM comments ORDER BY uses DESC, title COLLATE NOCASE, id")).map_err(err)?;
+        let rows = st.query_map([], comment_row).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    pub fn comment_get(&self, id: i64) -> Result<Comment> {
+        self.conn.query_row(&format!("SELECT {COMMENT_COLS} FROM comments WHERE id = ?1"), params![id], comment_row).map_err(err)
+    }
+
+    /// Saves a comment exactly as written (no trimming or rewording). An edit keeps the earlier text in the version history.
+    pub fn comment_save(&self, c: &Comment) -> Result<Comment> {
+        if c.text.is_empty() {
+            return Err("A comment needs some text.".into());
+        }
+        let code = c.code.trim().trim_start_matches('/').to_string();
+        if code.chars().any(char::is_whitespace) {
+            return Err("A shortcut code cannot contain spaces.".into());
+        }
+        let code: Option<String> = if code.is_empty() { None } else { Some(code) };
+        if let Some(code) = &code {
+            let clash: Option<i64> = self
+                .conn
+                .query_row("SELECT id FROM comments WHERE code = ?1 AND id IS NOT ?2", params![code, c.id], |r| r.get(0))
+                .optional()
+                .map_err(err)?;
+            if clash.is_some() {
+                return Err(format!("Another comment already uses the code /{code}."));
+            }
+        }
+        let id = match c.id {
+            Some(id) => {
+                let old = self.comment_get(id)?;
+                if old.text != c.text {
+                    self.conn.execute("INSERT INTO comment_versions(comment_id, text) VALUES (?1, ?2)", params![id, old.text]).map_err(err)?;
+                }
+                self.conn
+                    .execute(
+                        "UPDATE comments SET code=?1, title=?2, text=?3, criterion_id=?4, level_id=?5, tags=?6, updated=datetime('now') WHERE id=?7",
+                        params![code, c.title, c.text, c.criterion_id, c.level_id, c.tags, id],
+                    )
+                    .map_err(err)?;
+                id
+            }
+            None => {
+                self.conn
+                    .execute(
+                        "INSERT INTO comments(code, title, text, criterion_id, level_id, tags) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![code, c.title, c.text, c.criterion_id, c.level_id, c.tags],
+                    )
+                    .map_err(err)?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        self.comment_get(id)
+    }
+
+    pub fn comment_delete(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM comments WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Counts one use and returns the stored text, byte for byte.
+    pub fn comment_use(&self, id: i64) -> Result<String> {
+        self.conn.execute("UPDATE comments SET uses = uses + 1 WHERE id = ?1", params![id]).map_err(err)?;
+        self.conn.query_row("SELECT text FROM comments WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)
+    }
+
+    pub fn comment_history(&self, id: i64) -> Result<Vec<CommentVersion>> {
+        let mut st = self.conn.prepare("SELECT id, text, saved FROM comment_versions WHERE comment_id = ?1 ORDER BY id DESC").map_err(err)?;
+        let rows = st.query_map(params![id], |r| Ok(CommentVersion { id: r.get(0)?, text: r.get(1)?, saved: r.get(2)? })).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    pub fn comment_restore(&self, id: i64, version_id: i64) -> Result<Comment> {
+        let text: String = self
+            .conn
+            .query_row("SELECT text FROM comment_versions WHERE id = ?1 AND comment_id = ?2", params![version_id, id], |r| r.get(0))
+            .map_err(err)?;
+        let mut c = self.comment_get(id)?;
+        c.text = text;
+        self.comment_save(&c)
+    }
+}
+
+/// Words of a comment for comparing, lower case, punctuation removed.
+fn words(s: &str) -> Vec<String> {
+    s.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_lowercase())
+        .collect()
+}
+
+/// Pairs of comments whose wording is nearly the same (80 percent or more of their distinct words shared), most similar first.
+pub fn near_duplicates(comments: &[Comment]) -> Vec<(i64, i64, u32)> {
+    use std::collections::HashSet;
+    let sets: Vec<(i64, HashSet<String>)> = comments.iter().map(|c| (c.id.unwrap_or_default(), words(&c.text).into_iter().collect())).collect();
+    let mut out = Vec::new();
+    for i in 0..sets.len() {
+        for j in i + 1..sets.len() {
+            let (a, b) = (&sets[i].1, &sets[j].1);
+            if a.is_empty() || b.is_empty() {
+                continue;
+            }
+            let inter = a.intersection(b).count() as f64;
+            let union = a.union(b).count() as f64;
+            let sim = inter / union;
+            if sim >= 0.8 {
+                out.push((sets[i].0, sets[j].0, (sim * 100.0).round() as u32));
+            }
+        }
+    }
+    out.sort_by(|x, y| y.2.cmp(&x.2));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp() -> (tempfile::TempDir, Project) {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::create(&d.path().join("course"), "COMM 101").unwrap();
+        (d, p)
+    }
+
+    fn sample_rubric() -> Rubric {
+        let lv = |label: &str, score: Milli| Level { id: None, label: label.into(), score, description: format!("{label} work") };
+        Rubric {
+            id: None,
+            name: "Speech".into(),
+            weighted: false,
+            criteria: vec![
+                Criterion {
+                    id: None,
+                    title: "Introduction".into(),
+                    description: String::new(),
+                    max: 10_000,
+                    weight: None,
+                    levels: vec![],
+                    subrows: vec![
+                        Subrow { id: None, letter: "A".into(), title: "Attention".into(), max: 5_000, levels: vec![lv("Strong", 5_000), lv("Weak", 2_500)] },
+                        Subrow { id: None, letter: "B".into(), title: "Thesis".into(), max: 5_000, levels: vec![lv("Strong", 5_000), lv("Weak", 2_000)] },
+                    ],
+                },
+                Criterion {
+                    id: None,
+                    title: "Delivery".into(),
+                    description: String::new(),
+                    max: 15_000,
+                    weight: None,
+                    levels: vec![lv("Excellent", 15_000), lv("Good", 12_000), lv("Fair", 9_000)],
+                    subrows: vec![],
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn create_open_and_version() {
+        let (d, p) = temp();
+        assert_eq!(p.course_name().unwrap(), "COMM 101");
+        drop(p);
+        let p = Project::open(&d.path().join("course")).unwrap();
+        let v: i32 = p.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(v, FORMAT_VERSION);
+        assert!(Project::create(&d.path().join("course"), "again").is_err());
+    }
+
+    #[test]
+    fn rubric_round_trip_and_grading() {
+        let (_d, mut p) = temp();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        assert_eq!(r.criteria.len(), 2);
+        assert_eq!(r.criteria[0].subrows[1].levels.len(), 2);
+        let a = p.assignment_create("Speech 1", r.id).unwrap();
+        let s = p.student_save(&Student { first_name: "Ada".into(), last_name: "Quill".into(), sis_id: "1001".into(), ..Default::default() }).unwrap();
+        let c0 = &r.criteria[0];
+        let c1 = &r.criteria[1];
+        p.grade_set_score(a.id, s, c0.id.unwrap(), c0.subrows[0].id.unwrap(), c0.subrows[0].levels[1].id, None).unwrap();
+        p.grade_set_score(a.id, s, c0.id.unwrap(), c0.subrows[1].id.unwrap(), None, Some(4_500)).unwrap();
+        let g = p.grade_set_score(a.id, s, c1.id.unwrap(), 0, c1.levels[1].id, None).unwrap();
+        let t = g.total.unwrap();
+        // 2.5 + 4.5 + 12 = 19 of 25
+        assert_eq!((t.value, t.possible, t.complete), (19_000, 25_000, true));
+        // Removing sub-row B drops its score.
+        let mut r2 = r.clone();
+        r2.criteria[0].subrows.pop();
+        let r2 = p.rubric_save(&r2).unwrap();
+        let t = p.grade_get(a.id, s).unwrap().total.unwrap();
+        assert_eq!(t.value, 14_500);
+        assert_eq!(r2.criteria[0].subrows.len(), 1);
+    }
+
+    #[test]
+    fn level_fills_library_comment_verbatim() {
+        let (_d, mut p) = temp();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        let a = p.assignment_create("Speech 1", r.id).unwrap();
+        let s = p.student_save(&Student { name: "Bo Reyes".into(), ..Default::default() }).unwrap();
+        let c1 = &r.criteria[1];
+        // Odd spacing, curly quotes, a trailing newline and non-ASCII must survive byte for byte.
+        let text = "  Great eye contact \u{2014} \u{201c}steady\u{201d} pace.\nKeep it up!  \n";
+        let good = p.comment_save(&Comment { text: text.into(), level_id: c1.levels[1].id, criterion_id: c1.id, ..Default::default() }).unwrap();
+        p.comment_save(&Comment { text: "Fair delivery.".into(), level_id: c1.levels[2].id, ..Default::default() }).unwrap();
+        let g = p.grade_set_score(a.id, s, c1.id.unwrap(), 0, c1.levels[1].id, None).unwrap();
+        assert_eq!(g.rows[0].comment.as_bytes(), text.as_bytes());
+        // Picking another level replaces the auto-filled text.
+        let g = p.grade_set_score(a.id, s, c1.id.unwrap(), 0, c1.levels[2].id, None).unwrap();
+        assert_eq!(g.rows[0].comment, "Fair delivery.");
+        // Once the instructor edits it, a new level no longer overwrites it.
+        p.grade_set_comment(a.id, s, c1.id.unwrap(), 0, "My own words").unwrap();
+        let g = p.grade_set_score(a.id, s, c1.id.unwrap(), 0, c1.levels[1].id, None).unwrap();
+        assert_eq!(g.rows[0].comment, "My own words");
+        assert_eq!(p.comment_use(good.id.unwrap()).unwrap().as_bytes(), text.as_bytes());
+        assert_eq!(p.comment_get(good.id.unwrap()).unwrap().uses, 2);
+    }
+
+    #[test]
+    fn comment_history_codes_and_duplicates() {
+        let (_d, p) = temp();
+        let c = p.comment_save(&Comment { code: "/thesis".into(), text: "State your thesis clearly.".into(), ..Default::default() }).unwrap();
+        assert_eq!(c.code, "thesis");
+        assert!(p.comment_save(&Comment { code: "thesis".into(), text: "x".into(), ..Default::default() }).is_err());
+        let mut c2 = c.clone();
+        c2.text = "State your thesis clearly in the introduction.".into();
+        p.comment_save(&c2).unwrap();
+        let h = p.comment_history(c.id.unwrap()).unwrap();
+        assert_eq!(h[0].text, "State your thesis clearly.");
+        let back = p.comment_restore(c.id.unwrap(), h[0].id).unwrap();
+        assert_eq!(back.text, "State your thesis clearly.");
+        p.comment_save(&Comment { text: "State your thesis clearly!".into(), ..Default::default() }).unwrap();
+        let d = near_duplicates(&p.comment_list().unwrap());
+        assert_eq!(d.len(), 1);
+    }
+
+    #[test]
+    fn students_dedupe_on_ids() {
+        let (_d, p) = temp();
+        let a = p.student_save(&Student { name: "A One".into(), sis_id: "9".into(), ..Default::default() }).unwrap();
+        let b = p.student_save(&Student { name: "A One (renamed)".into(), sis_id: "9".into(), ..Default::default() }).unwrap();
+        assert_eq!(a, b);
+        assert_eq!(p.student_list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn work_files_are_copies() {
+        let (d, p) = temp();
+        let src = d.path().join("paper.txt");
+        std::fs::write(&src, "hello").unwrap();
+        let s = p.student_save(&Student { name: "C".into(), ..Default::default() }).unwrap();
+        let a = p.assignment_create("A", None).unwrap();
+        let w1 = p.work_add(a.id, s, &src).unwrap();
+        let w2 = p.work_add(a.id, s, &src).unwrap();
+        assert_ne!(w1.path, w2.path);
+        assert!(w2.path.ends_with("paper (2).txt"));
+        assert_eq!(std::fs::read_to_string(&src).unwrap(), "hello");
+        p.work_remove(w1.id).unwrap();
+        assert!(!Path::new(&w1.path).exists());
+        assert!(src.exists());
+    }
+
+    #[test]
+    fn committed_writes_survive_without_close() {
+        // A force-quit is modelled by leaking the connection (no clean close, no checkpoint) and opening the file again.
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("course");
+        let mut p = Project::create(&dir, "X").unwrap();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        let a = p.assignment_create("A", r.id).unwrap();
+        let s = p.student_save(&Student { name: "D".into(), ..Default::default() }).unwrap();
+        let c1 = r.criteria[1].id.unwrap();
+        p.grade_set_score(a.id, s, c1, 0, None, Some(11_000)).unwrap();
+        p.grade_set_comment(a.id, s, c1, 0, "typed so far").unwrap();
+        std::mem::forget(p);
+        let p = Project::open(&dir).unwrap();
+        let g = p.grade_get(a.id, s).unwrap();
+        assert_eq!(g.rows[0].score, Some(11_000));
+        assert_eq!(g.rows[0].comment, "typed so far");
+    }
+}
