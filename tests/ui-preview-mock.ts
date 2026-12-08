@@ -26,7 +26,7 @@ const db: Any = {
       ],
     },
   ],
-  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "", blind: true }],
+  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "", blind: true, dual: true, dualUse: "strict" }],
   students: [
     { id: 1, name: "Ada Quill", sortName: "Quill, Ada", firstName: "Ada", lastName: "Quill", sisId: "10042", email: "aquill@example.edu", username: "aquill", lmsId: "501", section: "01" },
     { id: 2, name: "Bo Reyes", sortName: "Reyes, Bo", firstName: "Bo", lastName: "Reyes", sisId: "10043", email: "breyes@example.edu", username: "breyes", lmsId: "502", section: "01" },
@@ -35,6 +35,7 @@ const db: Any = {
   work: [{ id: 1, assignmentId: 1, studentId: 1, originalName: "quill_outline.docx", path: "C:/Grading/x.docx" }],
   scores: [] as Any[],
   notes: {} as Record<string, string>,
+  reads: {} as Record<string, { useRead: string | null; finalScore: number | null }>,
   comments: [
     { id: 1, code: "thesis", title: "Thesis", text: "State your thesis in one sentence at the end of the introduction.", criterionId: 10, levelId: 1011, tags: "intro", uses: 3 },
     { id: 2, code: "support", title: "Support", text: "Each main point needs at least one cited source.", criterionId: 11, levelId: null, tags: "body, sources", uses: 7 },
@@ -43,11 +44,11 @@ const db: Any = {
 };
 
 function rows(a: number, s: number) {
-  return db.scores.filter((x: Any) => x.a === a && x.s === s).map((x: Any) => ({ criterionId: x.c, subrowId: x.sub, levelId: x.levelId, score: x.score, comment: x.comment }));
+  return db.scores.filter((x: Any) => x.a === a && x.s === s).map((x: Any) => ({ criterionId: x.c, subrowId: x.sub, levelId: x.levelId, score: x.score, comment: x.comment, liberalLevelId: x.libLevelId ?? null, liberalScore: x.libScore ?? null }));
 }
-function total(a: number, s: number) {
+function total(a: number, s: number, liberal = false) {
   const r = db.rubrics[0];
-  const rs = rows(a, s);
+  const rs = rows(a, s).map((x: Any) => (liberal && x.liberalScore != null ? { ...x, score: x.liberalScore } : x));
   let value = 0, possible = 0, complete = true;
   for (const c of r.criteria) {
     const parts = c.subrows.length ? c.subrows.map((x: Any) => [x.id, x.max]) : [[0, c.max]];
@@ -60,7 +61,14 @@ function total(a: number, s: number) {
   return { criteria: [], value, possible, weighted: false, complete };
 }
 function sheet(a: number, s: number) {
-  return { assignmentId: a, studentId: s, rows: rows(a, s), additional: db.notes[`${a}:${s}`] ?? "", total: total(a, s) };
+  const asg = db.assignments.find((x: Any) => x.id === a);
+  const base = { assignmentId: a, studentId: s, rows: rows(a, s), additional: db.notes[`${a}:${s}`] ?? "", total: total(a, s), dual: null as Any };
+  if (!asg?.dual) return base;
+  const rd = db.reads[`${a}:${s}`] ?? { useRead: null, finalScore: null };
+  const useRead = rd.useRead ?? asg.dualUse;
+  const strict = total(a, s), liberal = total(a, s, true);
+  const chosen = useRead === "liberal" ? liberal : useRead === "final" ? { ...strict, value: rd.finalScore ?? strict.value, complete: rd.finalScore != null } : strict;
+  return { ...base, total: chosen, dual: { strict, liberal, useRead, useDefault: rd.useRead == null, finalScore: rd.finalScore } };
 }
 function upsert(a: number, s: number, c: number, sub: number) {
   let x = db.scores.find((y: Any) => y.a === a && y.s === s && y.c === c && y.sub === sub);
@@ -109,6 +117,15 @@ const handlers: Record<string, (args: Any) => Any> = {
     if (levelId != null && (x.comment === "" || x.comment === x.auto)) { x.comment = fill?.text ?? ""; x.auto = x.comment; }
     return sheet(assignmentId, studentId);
   },
+  grade_set_liberal: ({ assignmentId, studentId, criterionId, subrowId, levelId, score }) => {
+    const x = upsert(assignmentId, studentId, criterionId, subrowId);
+    const all = db.rubrics[0].criteria.flatMap((c: Any) => c.levels.concat(c.subrows.flatMap((s: Any) => s.levels)));
+    x.libLevelId = levelId;
+    x.libScore = levelId != null && score == null ? all.find((l: Any) => l.id === levelId).score : score;
+    return sheet(assignmentId, studentId);
+  },
+  grade_set_read: ({ assignmentId, studentId, useRead, finalScore }) => { db.reads[`${assignmentId}:${studentId}`] = { useRead, finalScore }; return sheet(assignmentId, studentId); },
+  feedback_paragraph: () => "What worked: Introduction (Thesis).\nWhat was lacking: Body: Thin support.",
   grade_set_comment: ({ assignmentId, studentId, criterionId, subrowId, text }) => { upsert(assignmentId, studentId, criterionId, subrowId).comment = text; },
   grade_set_additional: ({ assignmentId, studentId, text }) => { db.notes[`${assignmentId}:${studentId}`] = text; },
   comment_list: () => db.comments,
@@ -124,6 +141,15 @@ const handlers: Record<string, (args: Any) => Any> = {
     { code: "apa-amp", title: "Ampersand in narrative citations", text: "In a narrative citation, write \"and\" between the authors; use \"&\" only inside parentheses.", tags: ["citations"] },
     { code: "apa-missing-ref", title: "Citation missing from references", text: "Every source you cite in the text needs an entry in the reference list.", tags: ["references"] },
   ],
+  "plugin:dialog|open": () => "C:/Grading/Sample grading workbook.xlsx",
+  workbook_sheets: () => [
+    { name: "Rubric", rows: 5, headers: ["Criterion", "Part", "Max Pts", "Rating", "Points", "Descriptor"], kind: "rubric",
+      mapping: { criterion: 0, subrow: 1, max: 2, level: 3, score: 4, description: 5 },
+      preview: [["Introduction", "A. Attention getter", "5", "Strong", "5", "Vivid."], ["", "", "", "Weak", "2.5", "Generic."]] },
+    { name: "Canned comments", rows: 12, headers: ["Code", "Text", "Criterion", "Level"], kind: "comments", mapping: { criterion: 2, subrow: null, max: null, level: 3, score: null, description: null }, preview: [] },
+    { name: "Notes", rows: 2, headers: ["Anything"], kind: "", mapping: { criterion: null, subrow: null, max: null, level: null, score: null, description: null }, preview: [] },
+  ],
+  workbook_import: () => ({ rubricId: 1, criteria: 2, levels: 7, comments: 12 }),
   apa_review: () => [
     { rule: "cite.missing-reference", severity: "error", paragraph: 1, start: 59, end: 77, message: "Hale et al. (2019) is cited but has no entry in the reference list.", palette_code: "apa-missing-ref" },
     { rule: "cite.quote-locator", severity: "warning", paragraph: 2, start: 39, end: 52, message: "A direct quotation needs a page or paragraph number.", palette_code: null },

@@ -9,6 +9,7 @@ pub mod project;
 pub mod roster;
 pub mod score;
 pub mod work;
+pub mod workbook;
 
 mod commands;
 

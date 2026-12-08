@@ -104,7 +104,73 @@ pub fn read_docx(path: &Path) -> Result<(Vec<Table>, Vec<String>)> {
 
 /// Excel: the first worksheet as rows of text (numbers as written in the cell).
 pub fn read_xlsx(path: &Path) -> Result<Table> {
-    let shared: Vec<String> = match part(path, "xl/sharedStrings.xml")? {
+    let sheets = xlsx_sheets(path)?;
+    let first = sheets.first().map(|s| s.1.clone()).unwrap_or_else(|| "xl/worksheets/sheet1.xml".into());
+    read_sheet_part(path, &first)
+}
+
+/// Excel: one worksheet, by the name shown on its tab.
+pub fn read_xlsx_sheet(path: &Path, name: &str) -> Result<Table> {
+    let sheets = xlsx_sheets(path)?;
+    let (_, part_name) = sheets.iter().find(|s| s.0 == name).ok_or_else(|| format!("The workbook has no sheet named \"{name}\"."))?;
+    read_sheet_part(path, part_name)
+}
+
+/// Excel: the worksheets in tab order, as (name, part path inside the file).
+pub fn xlsx_sheets(path: &Path) -> Result<Vec<(String, String)>> {
+    let Some(wb) = part(path, "xl/workbook.xml")? else {
+        return Err("This file is not an Excel workbook (.xlsx).".into());
+    };
+    let rels = part(path, "xl/_rels/workbook.xml.rels")?.unwrap_or_default();
+    let mut targets: Vec<(String, String)> = Vec::new();
+    let mut r = Reader::from_str(&rels);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == b"Relationship" => {
+                let (mut id, mut target) = (String::new(), String::new());
+                for a in e.attributes().flatten() {
+                    match a.key.as_ref() {
+                        b"Id" => id = String::from_utf8_lossy(&a.value).into_owned(),
+                        b"Target" => target = String::from_utf8_lossy(&a.value).into_owned(),
+                        _ => {}
+                    }
+                }
+                let target = match target.strip_prefix('/') {
+                    Some(abs) => abs.to_string(),
+                    None => format!("xl/{target}"),
+                };
+                targets.push((id, target));
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    let mut r = Reader::from_str(&wb);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == b"sheet" => {
+                let (mut name, mut rid) = (String::new(), String::new());
+                for a in e.attributes().flatten() {
+                    match a.key.as_ref() {
+                        b"name" => name = a.unescape_value().map(|v| v.into_owned()).unwrap_or_default(),
+                        b"r:id" => rid = String::from_utf8_lossy(&a.value).into_owned(),
+                        _ => {}
+                    }
+                }
+                if let Some((_, t)) = targets.iter().find(|t| t.0 == rid) {
+                    out.push((name, t.clone()));
+                }
+            }
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+fn shared_strings(path: &Path) -> Result<Vec<String>> {
+    Ok(match part(path, "xl/sharedStrings.xml")? {
         Some(xml) => {
             let mut r = Reader::from_str(&xml);
             let mut out = Vec::new();
@@ -139,8 +205,12 @@ pub fn read_xlsx(path: &Path) -> Result<Table> {
             out
         }
         None => Vec::new(),
-    };
-    let sheet = part(path, "xl/worksheets/sheet1.xml")?.ok_or("This workbook has no first sheet in the expected place.")?;
+    })
+}
+
+fn read_sheet_part(path: &Path, part_name: &str) -> Result<Table> {
+    let shared = shared_strings(path)?;
+    let sheet = part(path, part_name)?.ok_or("A sheet of this workbook is missing from the file.")?;
     let mut r = Reader::from_str(&sheet);
     let mut rows: Table = Vec::new();
     let mut row: Vec<String> = Vec::new();
@@ -279,6 +349,10 @@ fn col_name(mut i: usize) -> String {
 
 /// An Excel workbook with one sheet. Cells that are whole numbers are written as numbers; everything else as text, exactly.
 pub fn write_xlsx(path: &Path, sheet_name: &str, table: &Table) -> Result<()> {
+    write_xlsx_sheets(path, &[(sheet_name, table)])
+}
+
+fn sheet_xml(table: &Table) -> String {
     let mut rows = String::new();
     for (r, row) in table.iter().enumerate() {
         rows.push_str(&format!(r#"<row r="{}">"#, r + 1));
@@ -293,18 +367,38 @@ pub fn write_xlsx(path: &Path, sheet_name: &str, table: &Table) -> Result<()> {
         }
         rows.push_str("</row>");
     }
-    let sheet_name = esc(&sheet_name.chars().filter(|c| !"[]:*?/\\".contains(*c)).take(31).collect::<String>());
-    zip_write(
-        path,
-        &[
-            ("[Content_Types].xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/><Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#.into()),
-            ("_rels/.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.into()),
-            ("xl/_rels/workbook.xml.rels", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#.into()),
-            ("xl/workbook.xml", format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="{sheet_name}" sheetId="1" r:id="rId1"/></sheets></workbook>"#)),
-            ("xl/styles.xml", r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>"#.into()),
-            ("xl/worksheets/sheet1.xml", format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#)),
-        ],
-    )
+    format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#)
+}
+
+/// An Excel workbook with one sheet per (name, table), headings in bold.
+pub fn write_xlsx_sheets(path: &Path, sheets: &[(&str, &Table)]) -> Result<()> {
+    let n = sheets.len().max(1);
+    let overrides: String = (1..=n)
+        .map(|i| format!(r#"<Override PartName="/xl/worksheets/sheet{i}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>"#))
+        .collect();
+    let rels: String = (1..=n)
+        .map(|i| format!(r#"<Relationship Id="rId{i}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{i}.xml"/>"#))
+        .collect();
+    let tabs: String = sheets
+        .iter()
+        .enumerate()
+        .map(|(i, (name, _))| {
+            let name = esc(&name.chars().filter(|c| !"[]:*?/\\".contains(*c)).take(31).collect::<String>());
+            format!(r#"<sheet name="{name}" sheetId="{}" r:id="rId{}"/>"#, i + 1, i + 1)
+        })
+        .collect();
+    let mut parts: Vec<(String, String)> = vec![
+        ("[Content_Types].xml".into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>{overrides}<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>"#)),
+        ("_rels/.rels".into(), r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.into()),
+        ("xl/_rels/workbook.xml.rels".into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}<Relationship Id="rId{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>"#, n + 1)),
+        ("xl/workbook.xml".into(), format!(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>{tabs}</sheets></workbook>"#)),
+        ("xl/styles.xml".into(), r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts><fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills><borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs></styleSheet>"#.into()),
+    ];
+    for (i, (_, table)) in sheets.iter().enumerate() {
+        parts.push((format!("xl/worksheets/sheet{}.xml", i + 1), sheet_xml(table)));
+    }
+    let refs: Vec<(&str, String)> = parts.iter().map(|(a, b)| (a.as_str(), b.clone())).collect();
+    zip_write(path, &refs)
 }
 
 /// Comments read from a Word file: the first table with a Text heading, or else one comment per paragraph.

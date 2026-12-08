@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 2;
+pub const FORMAT_VERSION: i32 = 3;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -95,9 +95,19 @@ CREATE TABLE blind_codes (
 );
 "#;
 
+/// Format 3: dual scoring. The existing score columns hold the strict read; the liberal read sits beside it. Each student's note says which
+/// read goes to the gradebook (NULL means the assignment's default), and final_override (already present) holds a hand-entered final score.
+const MIGRATE_3: &str = r#"
+ALTER TABLE assignments ADD COLUMN dual INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE assignments ADD COLUMN dual_use TEXT NOT NULL DEFAULT 'strict';
+ALTER TABLE scores ADD COLUMN liberal_level_id INTEGER;
+ALTER TABLE scores ADD COLUMN liberal_milli INTEGER;
+ALTER TABLE student_notes ADD COLUMN use_read TEXT;
+"#;
+
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -414,17 +424,39 @@ pub struct Assignment {
     pub lms_column: String,
     #[serde(default)]
     pub blind: bool,
+    /// Dual scoring: a strict and a liberal read of every row.
+    #[serde(default)]
+    pub dual: bool,
+    /// Which read goes to the gradebook unless a student's sheet says otherwise: "strict" or "liberal".
+    #[serde(default = "strict")]
+    pub dual_use: String,
+}
+
+fn strict() -> String {
+    "strict".into()
+}
+
+/// "liberal" stays liberal, "final" stays final where allowed; anything else is strict.
+fn read_name(s: &str, allow_final: bool) -> &'static str {
+    match s {
+        "liberal" => "liberal",
+        "final" if allow_final => "final",
+        _ => "strict",
+    }
 }
 
 impl Project {
     pub fn assignment_list(&self) -> Result<Vec<Assignment>> {
         let mut st = self
             .conn
-            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind FROM assignments ORDER BY position, id")
+            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind, dual, dual_use FROM assignments ORDER BY position, id")
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
-                Ok(Assignment { id: r.get(0)?, name: r.get(1)?, rubric_id: r.get(2)?, rounding: r.get(3)?, decimals: r.get(4)?, lms_column: r.get(5)?, blind: r.get::<_, i64>(6)? != 0 })
+                Ok(Assignment { id: r.get(0)?, name: r.get(1)?, rubric_id: r.get(2)?, rounding: r.get(3)?, decimals: r.get(4)?, lms_column: r.get(5)?, blind: r.get::<_, i64>(6)? != 0,
+                    dual: r.get::<_, i64>(7)? != 0,
+                    dual_use: r.get(8)?,
+                })
             })
             .map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
@@ -446,8 +478,8 @@ impl Project {
         let rounding = Rounding::parse(&a.rounding).as_str();
         self.conn
             .execute(
-                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6 WHERE id = ?7",
-                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.id],
+                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6, dual = ?7, dual_use = ?8 WHERE id = ?9",
+                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.dual as i64, read_name(&a.dual_use, false), a.id],
             )
             .map_err(err)?;
         self.assignment_get(a.id)
@@ -664,6 +696,36 @@ pub struct ScoreRow {
     pub level_id: Option<i64>,
     pub score: Option<Milli>,
     pub comment: String,
+    /// The liberal read (dual scoring). An empty liberal read counts as the strict one.
+    #[serde(default)]
+    pub liberal_level_id: Option<i64>,
+    #[serde(default)]
+    pub liberal_score: Option<Milli>,
+}
+
+impl ScoreRow {
+    /// The liberal read, or the strict read where no liberal one is entered.
+    pub fn liberal(&self) -> (Option<i64>, Option<Milli>) {
+        if self.liberal_score.is_some() {
+            (self.liberal_level_id, self.liberal_score)
+        } else {
+            (self.level_id, self.score)
+        }
+    }
+}
+
+/// Both reads of a dual-scored sheet and the choice of which goes to the gradebook.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DualTotals {
+    pub strict: Total,
+    pub liberal: Total,
+    /// "strict", "liberal" or "final".
+    pub use_read: String,
+    /// True when the student's sheet follows the assignment's default choice.
+    pub use_default: bool,
+    /// The hand-entered final score, in the same units as a total's value.
+    pub final_score: Option<Milli>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -673,7 +735,33 @@ pub struct GradeSheet {
     pub student_id: i64,
     pub rows: Vec<ScoreRow>,
     pub additional: String,
+    /// The total that goes to the gradebook (for a dual-scored assignment, the chosen read or the final score).
     pub total: Option<Total>,
+    #[serde(default)]
+    pub dual: Option<DualTotals>,
+}
+
+impl GradeSheet {
+    /// The sheet as it goes into exports: for a dual-scored sheet using the liberal read, each row carries the liberal level and score.
+    pub fn recorded(&self) -> GradeSheet {
+        let mut out = self.clone();
+        if let Some(d) = &self.dual {
+            if d.use_read == "liberal" {
+                for r in &mut out.rows {
+                    let (l, s) = r.liberal();
+                    r.level_id = l;
+                    r.score = s;
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether anything is scored, counting a hand-entered final score.
+    pub fn any_scored(&self) -> bool {
+        self.rows.iter().any(|r| r.score.is_some() || r.liberal_score.is_some())
+            || self.dual.as_ref().is_some_and(|d| d.use_read == "final" && d.final_score.is_some())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -690,11 +778,19 @@ impl Project {
     fn score_rows(&self, assignment_id: i64, student_id: i64) -> Result<Vec<ScoreRow>> {
         let mut st = self
             .conn
-            .prepare("SELECT criterion_id, subrow_id, level_id, score_milli, comment FROM scores WHERE assignment_id = ?1 AND student_id = ?2")
+            .prepare("SELECT criterion_id, subrow_id, level_id, score_milli, comment, liberal_level_id, liberal_milli FROM scores WHERE assignment_id = ?1 AND student_id = ?2")
             .map_err(err)?;
         let rows = st
             .query_map(params![assignment_id, student_id], |r| {
-                Ok(ScoreRow { criterion_id: r.get(0)?, subrow_id: r.get(1)?, level_id: r.get(2)?, score: r.get(3)?, comment: r.get(4)? })
+                Ok(ScoreRow {
+                    criterion_id: r.get(0)?,
+                    subrow_id: r.get(1)?,
+                    level_id: r.get(2)?,
+                    score: r.get(3)?,
+                    comment: r.get(4)?,
+                    liberal_level_id: r.get(5)?,
+                    liberal_score: r.get(6)?,
+                })
             })
             .map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
@@ -719,20 +815,141 @@ impl Project {
         score::total(&inputs, rubric.weighted, Rounding::parse(&assignment.rounding))
     }
 
+    /// The gradebook total and, for a dual-scored assignment, both reads.
+    fn totals(&self, a: &Assignment, rubric: &Rubric, rows: &[ScoreRow], note: &Note) -> (Total, Option<DualTotals>) {
+        let strict_total = self.total_for(a, rubric, rows);
+        if !a.dual {
+            return (strict_total, None);
+        }
+        let lib_rows: Vec<ScoreRow> = rows
+            .iter()
+            .map(|r| {
+                let (l, s) = r.liberal();
+                ScoreRow { level_id: l, score: s, ..r.clone() }
+            })
+            .collect();
+        let liberal_total = self.total_for(a, rubric, &lib_rows);
+        let use_read = read_name(note.use_read.as_deref().unwrap_or(&a.dual_use), true).to_string();
+        let chosen = match use_read.as_str() {
+            "liberal" => liberal_total.clone(),
+            "final" => match note.final_override {
+                Some(v) => Total { value: v, complete: true, ..strict_total.clone() },
+                None => Total { complete: false, ..strict_total.clone() },
+            },
+            _ => strict_total.clone(),
+        };
+        let dual = DualTotals { strict: strict_total, liberal: liberal_total, use_read, use_default: note.use_read.is_none(), final_score: note.final_override };
+        (chosen, Some(dual))
+    }
+
+    fn note(&self, assignment_id: i64, student_id: i64) -> Result<Note> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT additional, final_override, use_read FROM student_notes WHERE assignment_id = ?1 AND student_id = ?2",
+                params![assignment_id, student_id],
+                |r| Ok(Note { additional: r.get(0)?, final_override: r.get(1)?, use_read: r.get(2)? }),
+            )
+            .optional()
+            .map_err(err)?
+            .unwrap_or_default())
+    }
+
     pub fn grade_get(&self, assignment_id: i64, student_id: i64) -> Result<GradeSheet> {
         let a = self.assignment_get(assignment_id)?;
         let rows = self.score_rows(assignment_id, student_id)?;
-        let additional = self
-            .conn
-            .query_row("SELECT additional FROM student_notes WHERE assignment_id = ?1 AND student_id = ?2", params![assignment_id, student_id], |r| r.get(0))
-            .optional()
-            .map_err(err)?
-            .unwrap_or_default();
-        let total = match a.rubric_id {
-            Some(rid) => Some(self.total_for(&a, &self.rubric_get(rid)?, &rows)),
-            None => None,
+        let note = self.note(assignment_id, student_id)?;
+        let (total, dual) = match a.rubric_id {
+            Some(rid) => {
+                let (t, d) = self.totals(&a, &self.rubric_get(rid)?, &rows, &note);
+                (Some(t), d)
+            }
+            None => (None, None),
         };
-        Ok(GradeSheet { assignment_id, student_id, rows, additional, total })
+        Ok(GradeSheet { assignment_id, student_id, rows, additional: note.additional, total, dual })
+    }
+
+    /// Sets the liberal read of one row (dual scoring). The liberal read never changes the row's comment.
+    pub fn grade_set_liberal(
+        &self,
+        assignment_id: i64,
+        student_id: i64,
+        criterion_id: i64,
+        subrow_id: i64,
+        level_id: Option<i64>,
+        score: Option<Milli>,
+    ) -> Result<GradeSheet> {
+        let score = match (level_id, score) {
+            (Some(l), None) => Some(self.conn.query_row("SELECT score_milli FROM levels WHERE id = ?1", params![l], |r| r.get(0)).map_err(err)?),
+            (_, s) => s,
+        };
+        self.conn
+            .execute(
+                "INSERT INTO scores(assignment_id, student_id, criterion_id, subrow_id, liberal_level_id, liberal_milli, updated)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, datetime('now'))
+                 ON CONFLICT(assignment_id, student_id, criterion_id, subrow_id) DO UPDATE SET
+                   liberal_level_id = excluded.liberal_level_id, liberal_milli = excluded.liberal_milli, updated = excluded.updated",
+                params![assignment_id, student_id, criterion_id, subrow_id, level_id, score],
+            )
+            .map_err(err)?;
+        self.grade_get(assignment_id, student_id)
+    }
+
+    /// Chooses which read goes to the gradebook for one student: "strict", "liberal", "final" (the hand-entered `final_score`), or None to
+    /// follow the assignment's default.
+    pub fn grade_set_read(&self, assignment_id: i64, student_id: i64, use_read: Option<&str>, final_score: Option<Milli>) -> Result<GradeSheet> {
+        let use_read = use_read.map(|u| read_name(u, true));
+        self.conn
+            .execute(
+                "INSERT INTO student_notes(assignment_id, student_id, use_read, final_override, updated) VALUES (?1, ?2, ?3, ?4, datetime('now'))
+                 ON CONFLICT(assignment_id, student_id) DO UPDATE SET use_read = excluded.use_read, final_override = excluded.final_override,
+                   updated = excluded.updated",
+                params![assignment_id, student_id, use_read, final_score],
+            )
+            .map_err(err)?;
+        self.grade_get(assignment_id, student_id)
+    }
+
+    /// A short feedback paragraph from the levels chosen in the read that goes to the gradebook: what worked (rows at 80 percent of their
+    /// maximum or more) and what was lacking (the rest, with the level's description). Unscored rows are left out. The instructor edits it.
+    pub fn feedback_paragraph(&self, assignment_id: i64, student_id: i64) -> Result<String> {
+        let a = self.assignment_get(assignment_id)?;
+        let rubric = self.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
+        let sheet = self.grade_get(assignment_id, student_id)?.recorded();
+        let mut worked = Vec::new();
+        let mut lacked = Vec::new();
+        for c in &rubric.criteria {
+            let cid = c.id.unwrap_or_default();
+            let mut rows: Vec<(String, Milli, i64, &[Level])> = Vec::new();
+            if c.subrows.is_empty() {
+                rows.push((c.title.clone(), c.max, 0, &c.levels));
+            } else {
+                for s in &c.subrows {
+                    rows.push((format!("{} ({})", c.title, s.title), s.max, s.id.unwrap_or_default(), &s.levels));
+                }
+            }
+            for (title, max, sid, levels) in rows {
+                let Some(r) = sheet.rows.iter().find(|r| r.criterion_id == cid && r.subrow_id == sid) else { continue };
+                let Some(score) = r.score else { continue };
+                let level = r.level_id.and_then(|l| levels.iter().find(|x| x.id == Some(l)));
+                if max > 0 && score as i128 * 5 >= max as i128 * 4 {
+                    worked.push(title);
+                } else {
+                    match level.filter(|l| !l.description.trim().is_empty()) {
+                        Some(l) => lacked.push(format!("{title}: {}", l.description.trim())),
+                        None => lacked.push(title),
+                    }
+                }
+            }
+        }
+        let mut out = Vec::new();
+        if !worked.is_empty() {
+            out.push(format!("What worked: {}.", worked.join("; ")));
+        }
+        if !lacked.is_empty() {
+            out.push(format!("What was lacking: {}.", lacked.join("; ")));
+        }
+        Ok(out.join("\n"))
     }
 
     /// Sets the level and score of one row. When a level is picked and the row's comment is empty or still holds the text filled in for the
@@ -828,16 +1045,24 @@ impl Project {
         for s in self.student_list()? {
             let sid = s.id.unwrap_or_default();
             let rows = self.score_rows(assignment_id, sid)?;
+            let note = self.note(assignment_id, sid)?;
             out.push(OverviewRow {
                 student_id: sid,
                 name: s.name.clone(),
                 files: files.iter().filter(|f| f.student_id == sid).count() as i64,
                 scored_rows: rows.iter().filter(|r| r.score.is_some()).count() as i64,
-                total: rubric.as_ref().map(|r| self.total_for(&a, r, &rows)),
+                total: rubric.as_ref().map(|r| self.totals(&a, r, &rows, &note).0),
             });
         }
         Ok(out)
     }
+}
+
+#[derive(Default)]
+struct Note {
+    additional: String,
+    final_override: Option<Milli>,
+    use_read: Option<String>,
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -1222,7 +1447,7 @@ mod tests {
         }
         let p = Project::open(&dir).unwrap();
         let v: i32 = p.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, FORMAT_VERSION);
         let mut a = p.assignment_list().unwrap().remove(0);
         assert!(!a.blind);
         a.blind = true;
@@ -1239,6 +1464,53 @@ mod tests {
         assert!(codes.iter().all(|c| c.1.starts_with("S-") && c.1.len() == 6));
         // Asking again gives the same codes.
         assert_eq!(p.blind_codes(a.id).unwrap(), codes);
+    }
+
+    #[test]
+    fn dual_scoring_reads_and_final_score() {
+        let (_d, mut p) = temp();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        let mut a = p.assignment_create("Case", r.id).unwrap();
+        a.dual = true;
+        let a = p.assignment_update(&a).unwrap();
+        assert_eq!(a.dual_use, "strict");
+        let s = p.student_save(&Student { name: "Di Park".into(), ..Default::default() }).unwrap();
+        let (c0, c1) = (&r.criteria[0], &r.criteria[1]);
+        let (sa, sb) = (c0.subrows[0].id.unwrap(), c0.subrows[1].id.unwrap());
+        p.grade_set_score(a.id, s, c0.id.unwrap(), sa, c0.subrows[0].levels[1].id, None).unwrap(); // 2.5
+        p.grade_set_score(a.id, s, c0.id.unwrap(), sb, c0.subrows[1].levels[0].id, None).unwrap(); // 5
+        p.grade_set_score(a.id, s, c1.id.unwrap(), 0, c1.levels[2].id, None).unwrap(); // 9
+        // The liberal read credits the weak attention-getter fully and delivery as good; sub-row B is not re-read and counts as strict.
+        p.grade_set_liberal(a.id, s, c0.id.unwrap(), sa, c0.subrows[0].levels[0].id, None).unwrap();
+        let g = p.grade_set_liberal(a.id, s, c1.id.unwrap(), 0, c1.levels[1].id, None).unwrap();
+        let d = g.dual.clone().unwrap();
+        assert_eq!((d.strict.value, d.liberal.value), (16_500, 22_000));
+        assert_eq!(g.total.as_ref().unwrap().value, 16_500);
+        // Exports follow the read chosen for the student.
+        let g = p.grade_set_read(a.id, s, Some("liberal"), None).unwrap();
+        assert_eq!(g.total.as_ref().unwrap().value, 22_000);
+        let rec = g.recorded();
+        assert_eq!(rec.rows.iter().find(|x| x.criterion_id == c1.id.unwrap()).unwrap().score, Some(12_000));
+        let g = p.grade_set_read(a.id, s, Some("final"), Some(20_000)).unwrap();
+        assert_eq!((g.total.as_ref().unwrap().value, g.total.as_ref().unwrap().complete), (20_000, true));
+        let ov = p.overview(a.id).unwrap();
+        assert_eq!(ov[0].total.as_ref().unwrap().value, 20_000);
+        // Back to the assignment default, which the instructor switches to liberal.
+        p.grade_set_read(a.id, s, None, None).unwrap();
+        let mut a2 = a.clone();
+        a2.dual_use = "liberal".into();
+        p.assignment_update(&a2).unwrap();
+        let g = p.grade_get(a.id, s).unwrap();
+        assert!(g.dual.as_ref().unwrap().use_default);
+        assert_eq!(g.total.unwrap().value, 22_000);
+        // The paragraph uses the liberal levels: attention (5/5) and thesis (5/5) worked; delivery at 12/15 also reaches 80 percent.
+        assert_eq!(p.feedback_paragraph(a.id, s).unwrap(), "What worked: Introduction (Attention); Introduction (Thesis); Delivery.");
+        a2.dual_use = "strict".into();
+        p.assignment_update(&a2).unwrap();
+        assert_eq!(
+            p.feedback_paragraph(a.id, s).unwrap(),
+            "What worked: Introduction (Thesis).\nWhat was lacking: Introduction (Attention): Weak work; Delivery: Fair work."
+        );
     }
 
     #[test]

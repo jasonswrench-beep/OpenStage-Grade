@@ -111,9 +111,9 @@ pub fn results(p: &Project, assignment: &Assignment) -> Result<(Rubric, Vec<Stud
     let rubric = p.rubric_get(rid)?;
     let mut out = Vec::new();
     for s in p.student_list()? {
-        let sheet = p.grade_get(assignment.id, s.id.unwrap_or_default())?;
+        let sheet = p.grade_get(assignment.id, s.id.unwrap_or_default())?.recorded();
         let t = sheet.total.clone().unwrap_or_else(|| score::total(&[], rubric.weighted, score::Rounding::None));
-        let any = sheet.rows.iter().any(|r| r.score.is_some());
+        let any = sheet.any_scored();
         out.push(StudentResult {
             feedback: feedback_text(&rubric, &sheet),
             score: any.then_some(t.value),

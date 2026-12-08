@@ -98,16 +98,18 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
   );
   const decimals = h("select", {}, [0, 1, 2, 3].map((d) => h("option", { value: String(d), selected: a.decimals === d }, String(d))));
   const blind = h("input", { type: "checkbox", checked: a.blind });
+  const dual = h("input", { type: "checkbox", checked: a.dual });
+  const dualUse = h("select", {}, [["strict", "Strict read"], ["liberal", "Liberal read"]].map(([v, l]) => h("option", { value: v, selected: a.dualUse === v }, l)));
   const saveIt = async () => {
     try {
-      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked });
+      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked, dual: dual.checked, dualUse: dualUse.value });
       status("Assignment settings saved.");
-      if (blind.checked !== a.blind) go({ view: "assignment", id: a.id });
+      if (blind.checked !== a.blind || dual.checked !== a.dual) go({ view: "assignment", id: a.id });
     } catch (e) {
       fail(e);
     }
   };
-  for (const c of [name, rubric, rounding, decimals, blind]) c.addEventListener("change", saveIt);
+  for (const c of [name, rubric, rounding, decimals, blind, dual, dualUse]) c.addEventListener("change", saveIt);
   return h(
     "details",
     { class: "panel" },
@@ -119,6 +121,8 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
       field("Decimals shown", decimals),
     ),
     h("label", { class: "check" }, blind, " Blind grading: show a code in place of each student's name while grading (exports still use real names)"),
+    h("label", { class: "check" }, dual, " Dual scoring: record a strict read and a liberal read of every row, side by side"),
+    a.dual ? h("div", { class: "grid-form" }, field("Gradebook uses", dualUse, "For each student you can still choose the other read, or type a final score.")) : null,
     h("button", {
       type: "button",
       class: "danger",

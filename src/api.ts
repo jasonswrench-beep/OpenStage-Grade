@@ -12,7 +12,7 @@ export interface Subrow { id: number | null; letter: string; title: string; max:
 export interface Criterion { id: number | null; title: string; description: string; max: Milli; weight: Milli | null; levels: Level[]; subrows: Subrow[] }
 export interface Rubric { id: number | null; name: string; weighted: boolean; criteria: Criterion[] }
 export interface RubricSummary { id: number; name: string; criteria: number; max: Milli; weighted: boolean }
-export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean }
+export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean; dual: boolean; dualUse: string }
 export interface Student {
   id: number | null; name: string; sortName: string; firstName: string; lastName: string;
   sisId: string; email: string; username: string; lmsId: string; section: string;
@@ -27,10 +27,16 @@ export type View =
   | { kind: "text"; paragraphs: Para[]; formatted: boolean }
   | { kind: "file"; path: string; mime: string }
   | { kind: "unsupported"; message: string };
-export interface ScoreRow { criterionId: number; subrowId: number; levelId: number | null; score: Milli | null; comment: string }
+export interface ScoreRow { criterionId: number; subrowId: number; levelId: number | null; score: Milli | null; comment: string; liberalLevelId: number | null; liberalScore: Milli | null }
 export interface CriterionResult { score: Milli | null; complete: boolean }
 export interface Total { criteria: CriterionResult[]; value: Milli; possible: Milli; weighted: boolean; complete: boolean }
-export interface GradeSheet { assignmentId: number; studentId: number; rows: ScoreRow[]; additional: string; total: Total | null }
+/** Column numbers (0-based) on a workbook's rubric sheet. */
+export interface RubricMapping { criterion: number | null; subrow: number | null; max: number | null; level: number | null; score: number | null; description: number | null }
+export interface SheetInfo { name: string; rows: number; headers: string[]; preview: string[][]; kind: string; mapping: RubricMapping }
+export interface WorkbookReport { rubricId: number | null; criteria: number; levels: number; comments: number }
+/** Dual scoring: both reads and which one goes to the gradebook ("strict", "liberal" or "final"). */
+export interface DualTotals { strict: Total; liberal: Total; useRead: string; useDefault: boolean; finalScore: Milli | null }
+export interface GradeSheet { assignmentId: number; studentId: number; rows: ScoreRow[]; additional: string; total: Total | null; dual: DualTotals | null }
 export interface OverviewRow { studentId: number; name: string; files: number; scoredRows: number; total: Total | null }
 export interface Comment { id: number | null; code: string; title: string; text: string; criterionId: number | null; levelId: number | null; tags: string; uses: number }
 export interface CommentVersion { id: number; text: string; saved: string }
@@ -80,6 +86,15 @@ export const api = {
   gradeSetComment: (assignmentId: number, studentId: number, criterionId: number, subrowId: number, text: string) =>
     invoke<void>("grade_set_comment", { assignmentId, studentId, criterionId, subrowId, text }),
   gradeSetAdditional: (assignmentId: number, studentId: number, text: string) => invoke<void>("grade_set_additional", { assignmentId, studentId, text }),
+  gradeSetLiberal: (assignmentId: number, studentId: number, criterionId: number, subrowId: number, levelId: number | null, score: Milli | null) =>
+    invoke<GradeSheet>("grade_set_liberal", { assignmentId, studentId, criterionId, subrowId, levelId, score }),
+  /** useRead: "strict", "liberal", "final", or null to follow the assignment. */
+  gradeSetRead: (assignmentId: number, studentId: number, useRead: string | null, finalScore: Milli | null) =>
+    invoke<GradeSheet>("grade_set_read", { assignmentId, studentId, useRead, finalScore }),
+  workbookSheets: (path: string) => invoke<SheetInfo[]>("workbook_sheets", { path }),
+  workbookImport: (path: string, rubricSheet: string | null, mapping: RubricMapping | null, rubricName: string, commentSheet: string | null) =>
+    invoke<WorkbookReport>("workbook_import", { path, rubricSheet, mapping, rubricName, commentSheet }),
+  feedbackParagraph: (assignmentId: number, studentId: number) => invoke<string>("feedback_paragraph", { assignmentId, studentId }),
   overview: (assignmentId: number) => invoke<OverviewRow[]>("overview", { assignmentId }),
 
   commentList: () => invoke<Comment[]>("comment_list"),

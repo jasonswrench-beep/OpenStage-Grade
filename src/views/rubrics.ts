@@ -6,12 +6,16 @@ import { api, type Criterion, type Level, type Rubric, type Subrow } from "../ap
 import { evenLevels, formatMilli, letterFor, parseMilli } from "../logic.ts";
 import { go } from "../state.ts";
 import { confirmAction, fail, field, h, queued, status } from "../ui.ts";
+import { importWorkbook } from "./workbook.ts";
 
 export async function rubricsView(main: HTMLElement): Promise<void> {
   const list = await api.rubricList();
   main.append(
     h("h1", { tabindex: "-1" }, "Rubrics"),
-    h("div", { class: "button-row" }, h("button", { type: "button", class: "primary", onclick: () => go({ view: "rubric", id: null }) }, "New rubric")),
+    h("div", { class: "button-row" },
+      h("button", { type: "button", class: "primary", onclick: () => go({ view: "rubric", id: null }) }, "New rubric"),
+      h("button", { type: "button", onclick: () => importWorkbook().catch(fail) }, "Import from a grading workbook…"),
+    ),
     list.length
       ? h("div", { class: "table-wrap" },
           h("table", { class: "data" },

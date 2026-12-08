@@ -77,21 +77,98 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     const t = sheet.total;
     if (!t) return;
     const pct = t.weighted ? "%" : "";
-    totalEl.textContent = `Total: ${formatFixed(t.value, a.decimals)}${pct} of ${formatMilli(t.possible)}${pct}${t.complete ? "" : " (not every row scored yet)"}`;
+    const fmt = (v: number) => `${formatFixed(v, a.decimals)}${pct}`;
+    const d = sheet.dual;
+    if (d) {
+      const which = d.useRead === "final" ? (d.finalScore == null ? "final score, not entered yet" : "final score") : `${d.useRead} read`;
+      totalEl.textContent = `Strict: ${fmt(d.strict.value)}; liberal: ${fmt(d.liberal.value)}; of ${formatMilli(t.possible)}${pct}. Gradebook: ${fmt(t.value)} (${which})${d.strict.complete ? "" : ", not every row scored yet"}.`;
+      showRead();
+      return;
+    }
+    totalEl.textContent = `Total: ${fmt(t.value)} of ${formatMilli(t.possible)}${pct}${t.complete ? "" : " (not every row scored yet)"}`;
   };
+
+  // ------------------------------------------------------------------ dual scoring: which read goes to the gradebook
+  const readName = `read-${studentId}`;
+  const readRadios = (["default", "strict", "liberal", "final"] as const).map((v) => h("input", { type: "radio", name: readName, value: v }));
+  const finalIn = h("input", { type: "text", inputmode: "decimal", class: "num-input", "aria-label": "Final score" });
+  const showRead = () => {
+    const d = sheet.dual;
+    if (!d) return;
+    const pick = d.useDefault ? "default" : d.useRead;
+    for (const r of readRadios) r.checked = r.value === pick;
+    if (document.activeElement !== finalIn) finalIn.value = d.finalScore != null ? formatMilli(d.finalScore) : "";
+  };
+  const saveRead = () => {
+    const pick = readRadios.find((r) => r.checked)?.value ?? "default";
+    const typed = finalIn.value.trim();
+    const v = typed === "" ? null : parseMilli(typed.replace(/%$/, ""));
+    if (typed !== "" && v === null) {
+      finalIn.setAttribute("aria-invalid", "true");
+      status("Type the final score as a number, for example 86.5.", "error");
+      return;
+    }
+    finalIn.removeAttribute("aria-invalid");
+    queued("read", async () => {
+      sheet = await api.gradeSetRead(assignmentId, studentId, pick === "default" ? null : pick, v);
+      showTotal();
+      savedState("Saved");
+    }).catch(fail);
+  };
+  for (const r of readRadios) r.addEventListener("change", saveRead);
+  finalIn.addEventListener("change", () => {
+    const f = readRadios.find((r) => r.value === "final")!;
+    if (finalIn.value.trim() !== "") f.checked = true;
+    saveRead();
+  });
+  const readBox = a.dual
+    ? h("fieldset", { class: "read-choice" },
+        h("legend", {}, "Score sent to the gradebook"),
+        h("label", { class: "check" }, readRadios[0], ` Assignment setting (${a.dualUse === "liberal" ? "liberal" : "strict"} read)`),
+        h("label", { class: "check" }, readRadios[1], " Strict read"),
+        h("label", { class: "check" }, readRadios[2], " Liberal read"),
+        h("label", { class: "check" }, readRadios[3], " Final score typed here: "), finalIn,
+      )
+    : null;
 
   // ------------------------------------------------------------------ rubric panel
   const scoreOf = (r: Row) => sheet.rows.find((x) => `${x.criterionId}:${x.subrowId}` === r.key);
   const subId = (r: Row) => r.subrow?.id ?? 0;
   const commentBoxes = new Map<string, HTMLTextAreaElement>();
 
+  /** On a level list, the keys 1 to 9 pick that level. */
+  const numberKeys = (select: HTMLSelectElement, levels: Level[]) =>
+    select.addEventListener("keydown", (e) => {
+      if (/^[1-9]$/.test(e.key) && !e.altKey && !e.ctrlKey) {
+        const n = Number(e.key);
+        if (n <= levels.length) {
+          e.preventDefault();
+          select.value = String(levels[n - 1].id);
+          select.dispatchEvent(new Event("change"));
+        }
+      }
+    });
+
   const rowEls = rows.map((r) => {
     const s = scoreOf(r);
-    const select = h("select", { "aria-label": `${r.label}, level`, "data-row": r.key },
+    const strictWord = a.dual ? "strict " : "";
+    const select = h("select", { "aria-label": `${r.label}, ${strictWord}level`, "data-row": r.key },
       h("option", { value: "" }, "Pick a level"),
       r.levels.map((l, i) => h("option", { value: String(l.id), selected: s?.levelId === l.id }, `${i + 1}. ${l.label} (${formatMilli(l.score)})`)),
     );
-    const scoreIn = h("input", { type: "text", inputmode: "decimal", class: "num-input", value: s?.score != null ? formatMilli(s.score) : "", "aria-label": `${r.label}, score out of ${formatMilli(r.max)}` });
+    const scoreIn = h("input", { type: "text", inputmode: "decimal", class: "num-input", value: s?.score != null ? formatMilli(s.score) : "", "aria-label": `${r.label}, ${strictWord}score out of ${formatMilli(r.max)}` });
+    // Dual scoring: the liberal read of the row. Left empty, it counts as the strict read.
+    const libSelect = h("select", { "aria-label": `${r.label}, liberal level` },
+      h("option", { value: "" }, "Same as strict"),
+      r.levels.map((l, i) => h("option", { value: String(l.id), selected: s?.liberalScore != null && s?.liberalLevelId === l.id }, `${i + 1}. ${l.label} (${formatMilli(l.score)})`)),
+    );
+    const libIn = h("input", { type: "text", inputmode: "decimal", class: "num-input", "aria-label": `${r.label}, liberal score out of ${formatMilli(r.max)}` });
+    const showLib = () => {
+      const now = scoreOf(r);
+      libIn.value = now?.liberalScore != null ? formatMilli(now.liberalScore) : "";
+      libIn.placeholder = now?.score != null ? formatMilli(now.score) : "";
+    };
+    showLib();
     const box = h("textarea", { rows: 2, "aria-label": `${r.label}, comment`, "data-row": r.key });
     box.value = s?.comment ?? "";
     commentBoxes.set(r.key, box);
@@ -108,6 +185,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       const now = scoreOf(r);
       scoreIn.value = now?.score != null ? formatMilli(now.score) : "";
       if (now && box.value !== now.comment) box.value = now.comment;
+      showLib();
       showTotal();
       savedState("Saved");
     };
@@ -117,17 +195,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       queued(`score:${r.key}`, async () => apply(await api.gradeSetScore(assignmentId, studentId, r.criterion.id!, subId(r), levelId, null))).catch(fail);
       drawComments();
     });
-    select.addEventListener("keydown", (e) => {
-      // Pick a level by its number.
-      if (/^[1-9]$/.test(e.key) && !e.altKey && !e.ctrlKey) {
-        const n = Number(e.key);
-        if (n <= r.levels.length) {
-          e.preventDefault();
-          select.value = String(r.levels[n - 1].id);
-          select.dispatchEvent(new Event("change"));
-        }
-      }
-    });
+    numberKeys(select, r.levels);
     scoreIn.addEventListener("change", () => {
       const v = scoreIn.value.trim() === "" ? null : parseMilli(scoreIn.value);
       if (scoreIn.value.trim() !== "" && v === null) {
@@ -144,6 +212,25 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       showDesc();
       queued(`score:${r.key}`, async () => apply(await api.gradeSetScore(assignmentId, studentId, r.criterion.id!, subId(r), levelId, v))).catch(fail);
     });
+    numberKeys(libSelect, r.levels);
+    libSelect.addEventListener("change", () => {
+      const levelId = libSelect.value ? Number(libSelect.value) : null;
+      queued(`liberal:${r.key}`, async () => apply(await api.gradeSetLiberal(assignmentId, studentId, r.criterion.id!, subId(r), levelId, null))).catch(fail);
+    });
+    libIn.addEventListener("change", () => {
+      const v = libIn.value.trim() === "" ? null : parseMilli(libIn.value);
+      if (libIn.value.trim() !== "" && v === null) {
+        libIn.setAttribute("aria-invalid", "true");
+        status("Type a score as a number, for example 7.5.", "error");
+        return;
+      }
+      libIn.removeAttribute("aria-invalid");
+      if (v !== null && v > r.max) status(`${r.label}: ${formatMilli(v)} is more than the maximum of ${formatMilli(r.max)}. Kept as typed.`);
+      const lv = r.levels.find((l) => String(l.id) === libSelect.value);
+      const levelId = lv && lv.score === v ? lv.id : null;
+      if (!levelId) libSelect.value = "";
+      queued(`liberal:${r.key}`, async () => apply(await api.gradeSetLiberal(assignmentId, studentId, r.criterion.id!, subId(r), levelId, v))).catch(fail);
+    });
     wireCommentBox(box, (text) => api.gradeSetComment(assignmentId, studentId, r.criterion.id!, subId(r), text));
     const onFocus = () => {
       activeRow = r;
@@ -153,12 +240,16 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       target = box;
       onFocus();
     });
-    select.addEventListener("focus", onFocus);
-    scoreIn.addEventListener("focus", onFocus);
+    for (const c of [select, scoreIn, libSelect, libIn]) c.addEventListener("focus", onFocus);
     const header = r.subrow && r.criterion.subrows[0] === r.subrow ? h("h3", { class: "crit-head" }, r.criterion.title) : null;
     return { r, select, el: h("div", { class: "grade-row", "data-row": r.key }, header,
       h("div", { class: "row-label" }, r.subrow ? `${r.subrow.letter}. ${r.subrow.title}` : r.label, h("span", { class: "max" }, ` (max ${formatMilli(r.max)})`)),
-      h("div", { class: "row-controls" }, select, scoreIn),
+      a.dual
+        ? [
+            h("div", { class: "row-controls" }, h("span", { class: "read-label", "aria-hidden": "true" }, "Strict"), select, scoreIn),
+            h("div", { class: "row-controls" }, h("span", { class: "read-label", "aria-hidden": "true" }, "Liberal"), libSelect, libIn),
+          ]
+        : h("div", { class: "row-controls" }, select, scoreIn),
       desc,
       box,
       h("button", {
@@ -382,7 +473,24 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       h("section", { class: "pane pane-rubric", "aria-label": "Rubric" },
         h("h2", {}, rubric.name),
         ...rowEls.map((x) => x.el),
+        readBox,
         field("Additional comments", additional, "Shown on the last page of the PDF form and in feedback exports."),
+        h("button", {
+          type: "button", class: "small",
+          onclick: async () => {
+            try {
+              await flushSaves();
+              const para = await api.feedbackParagraph(assignmentId, studentId);
+              if (!para) return status("Pick some levels first; the paragraph is built from them.");
+              additional.value = additional.value.trim() === "" ? para : `${additional.value.replace(/\s+$/, "")}\n\n${para}`;
+              additional.dispatchEvent(new Event("input"));
+              additional.focus();
+              status("Added a feedback paragraph to Additional comments. Edit it as you like.");
+            } catch (e) {
+              fail(e);
+            }
+          },
+        }, "Add feedback paragraph (what worked, what was lacking)"),
       ),
       h("section", { class: "pane pane-comments", "aria-label": "Comments" },
         h("h2", {}, "Comments"),

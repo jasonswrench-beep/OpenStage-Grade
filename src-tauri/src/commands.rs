@@ -8,6 +8,7 @@ use crate::project::{self, Assignment, Comment, CommentVersion, GradeSheet, Over
 use crate::roster::{self, Mapping, Preview};
 use crate::score::{format_fixed, format_milli, Milli};
 use crate::work::{self, View};
+use crate::workbook;
 use crate::AppState;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -43,6 +44,11 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         grade_set_score,
         grade_set_comment,
         grade_set_additional,
+        grade_set_liberal,
+        grade_set_read,
+        feedback_paragraph,
+        workbook_sheets,
+        workbook_import,
         overview,
         comment_list,
         comment_save,
@@ -303,6 +309,30 @@ fn grade_set_comment(state: State<AppState>, assignment_id: i64, student_id: i64
 fn grade_set_additional(state: State<AppState>, assignment_id: i64, student_id: i64, text: String) -> Result<()> {
     with(&state, |p| p.grade_set_additional(assignment_id, student_id, &text))
 }
+
+#[tauri::command]
+fn grade_set_liberal(
+    state: State<AppState>,
+    assignment_id: i64,
+    student_id: i64,
+    criterion_id: i64,
+    subrow_id: i64,
+    level_id: Option<i64>,
+    score: Option<Milli>,
+) -> Result<GradeSheet> {
+    with(&state, |p| p.grade_set_liberal(assignment_id, student_id, criterion_id, subrow_id, level_id, score))
+}
+
+/// `use_read` is "strict", "liberal", "final" or null (follow the assignment). `final_score` is used with "final".
+#[tauri::command]
+fn grade_set_read(state: State<AppState>, assignment_id: i64, student_id: i64, use_read: Option<String>, final_score: Option<Milli>) -> Result<GradeSheet> {
+    with(&state, |p| p.grade_set_read(assignment_id, student_id, use_read.as_deref(), final_score))
+}
+
+#[tauri::command]
+fn feedback_paragraph(state: State<AppState>, assignment_id: i64, student_id: i64) -> Result<String> {
+    with(&state, |p| p.feedback_paragraph(assignment_id, student_id))
+}
 #[tauri::command]
 fn overview(state: State<AppState>, assignment_id: i64) -> Result<Vec<OverviewRow>> {
     with(&state, |p| p.overview(assignment_id))
@@ -361,30 +391,102 @@ fn comment_import(state: State<AppState>, path: String) -> Result<usize> {
             rows
         }
     };
+    with(&state, |p| import_comments(p, &table, None))
+}
+
+/// Adds the comments in `table` (first row headings) to the library, skipping exact repeats. With `rubric`, Criterion and Level columns
+/// tie each comment to that rubric's criterion and level, matched by name. Comment text is stored exactly as it is in the table.
+fn import_comments(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>) -> Result<usize> {
     let headers = table.first().cloned().unwrap_or_default();
     let rows = &table[1.min(table.len())..];
     let col = |names: &[&str]| headers.iter().position(|h| names.contains(&h.trim().to_lowercase().as_str()));
-    let text_col = col(&["text", "comment", "comments", "feedback"]).ok_or("The file needs a column headed Text or Comment.")?;
+    let text_col = col(&["text", "comment", "comments", "feedback"]).ok_or("The comments need a column headed Text or Comment.")?;
     let (code_col, title_col, tags_col) = (col(&["code", "shortcut"]), col(&["title", "name"]), col(&["tags", "tag"]));
-    with(&state, |p| {
-        let mut existing: Vec<String> = p.comment_list()?.into_iter().map(|c| c.text).collect();
-        let mut n = 0;
-        for r in rows {
-            let get = |i: Option<usize>| i.and_then(|i| r.get(i)).cloned().unwrap_or_default();
-            let text = get(Some(text_col));
-            if text.trim().is_empty() || existing.contains(&text) {
-                continue;
-            }
-            let mut c = Comment { text: text.clone(), code: get(code_col).trim().to_string(), title: get(title_col), tags: get(tags_col), ..Default::default() };
-            if p.comment_save(&c).is_err() {
-                // A code already in use (or one with spaces): keep the comment, drop the code.
-                c.code.clear();
-                p.comment_save(&c)?;
-            }
-            existing.push(text);
-            n += 1;
+    let (crit_col, level_col) = (col(&["criterion", "criteria"]), col(&["level", "rating"]));
+    let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    let mut existing: Vec<String> = p.comment_list()?.into_iter().map(|c| c.text).collect();
+    let mut n = 0;
+    for r in rows {
+        let get = |i: Option<usize>| i.and_then(|i| r.get(i)).cloned().unwrap_or_default();
+        let text = get(Some(text_col));
+        if text.trim().is_empty() || existing.contains(&text) {
+            continue;
         }
-        Ok(n)
+        let mut c = Comment { text: text.clone(), code: get(code_col).trim().to_string(), title: get(title_col), tags: get(tags_col), ..Default::default() };
+        if let Some(rb) = rubric {
+            let crit_name = get(crit_col);
+            if let Some(cr) = rb.criteria.iter().find(|x| !crit_name.trim().is_empty() && same(&x.title, &crit_name)) {
+                c.criterion_id = cr.id;
+                let level_name = get(level_col);
+                if !level_name.trim().is_empty() {
+                    c.level_id = cr.levels.iter().chain(cr.subrows.iter().flat_map(|s| s.levels.iter())).find(|l| same(&l.label, &level_name)).and_then(|l| l.id);
+                }
+            }
+        }
+        if p.comment_save(&c).is_err() {
+            // A code already in use (or one with spaces): keep the comment, drop the code.
+            c.code.clear();
+            p.comment_save(&c)?;
+        }
+        existing.push(text);
+        n += 1;
+    }
+    Ok(n)
+}
+
+#[tauri::command]
+fn workbook_sheets(path: String) -> Result<Vec<workbook::SheetInfo>> {
+    workbook::sheets(Path::new(&path))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkbookReport {
+    rubric_id: Option<i64>,
+    criteria: usize,
+    levels: usize,
+    comments: usize,
+}
+
+/// Imports a grading workbook: a new rubric from `rubric_sheet` (with the column mapping the instructor confirmed) and comments from
+/// `comment_sheet`. Either sheet may be left out.
+#[tauri::command]
+fn workbook_import(
+    state: State<AppState>,
+    path: String,
+    rubric_sheet: Option<String>,
+    mapping: Option<workbook::RubricMapping>,
+    rubric_name: String,
+    comment_sheet: Option<String>,
+) -> Result<WorkbookReport> {
+    let path = Path::new(&path);
+    let rubric = match &rubric_sheet {
+        Some(sheet) => {
+            let table = workbook::rubric_table(path, sheet)?;
+            let name = if rubric_name.trim().is_empty() { sheet.clone() } else { rubric_name };
+            Some(workbook::rubric_from(&table, &mapping.unwrap_or_default(), &name)?)
+        }
+        None => None,
+    };
+    let comments = match &comment_sheet {
+        Some(sheet) => Some(workbook::comment_table(path, sheet)?),
+        None => None,
+    };
+    with(&state, |p| {
+        let saved = match &rubric {
+            Some(r) => Some(p.rubric_save(r)?),
+            None => None,
+        };
+        let n = match &comments {
+            Some(t) => import_comments(p, t, saved.as_ref())?,
+            None => 0,
+        };
+        Ok(WorkbookReport {
+            rubric_id: saved.as_ref().and_then(|r| r.id),
+            criteria: saved.as_ref().map_or(0, |r| r.criteria.len()),
+            levels: saved.as_ref().map_or(0, |r| r.criteria.iter().map(|c| c.levels.len() + c.subrows.iter().map(|s| s.levels.len()).sum::<usize>()).sum()),
+            comments: n,
+        })
     })
 }
 
@@ -521,7 +623,7 @@ fn safe_file_name(s: &str) -> String {
 
 /// Builds the form data for one student.
 pub fn form_for(p: &Project, a: &Assignment, rubric: &Rubric, student: &Student) -> Result<Form> {
-    let sheet = p.grade_get(a.id, student.id.unwrap_or_default())?;
+    let sheet = p.grade_get(a.id, student.id.unwrap_or_default())?.recorded();
     let decimals = a.decimals.clamp(0, 3) as u32;
     let level_label = |c: &project::Criterion, level: Option<i64>| -> String {
         let all = c.levels.iter().chain(c.subrows.iter().flat_map(|s| s.levels.iter()));
@@ -560,7 +662,7 @@ pub fn form_for(p: &Project, a: &Assignment, rubric: &Rubric, student: &Student)
         }
     }
     let t = sheet.total.clone();
-    let any = sheet.rows.iter().any(|r| r.score.is_some());
+    let any = sheet.any_scored();
     let (total, possible) = match t {
         Some(t) if any => (format_fixed(t.value, decimals) + if t.weighted { "%" } else { "" }, format_milli(t.possible) + if t.weighted { "%" } else { "" }),
         Some(t) => (String::new(), format_milli(t.possible)),
@@ -590,7 +692,7 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
                 if !ids.contains(&sid) {
                     continue;
                 }
-            } else if !p.grade_get(a.id, sid)?.rows.iter().any(|r| r.score.is_some()) {
+            } else if !p.grade_get(a.id, sid)?.any_scored() {
                 continue;
             }
             forms.push(form_for(p, &a, &rubric, &s)?);
@@ -676,6 +778,29 @@ fn privacy_status(state: State<AppState>) -> Result<PrivacyStatus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workbook_comments_link_to_the_new_rubric() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Project::create(&d.path().join("c"), "C").unwrap();
+        let book = d.path().join("grading.xlsx");
+        let t = |rows: &[&[&str]]| -> Vec<Vec<String>> { rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect() };
+        let rubric = t(&[&["Criterion", "Level", "Score"], &["Body", "Good", "4"], &["", "Weak", "2"]]);
+        let text = "  Support each point \u{2014} with a source.\n";
+        let comments = t(&[&["Code", "Text", "Criterion", "Level"], &["body", text, "body", "weak"], &["x", "Unlinked.", "Nope", ""]]);
+        crate::office::write_xlsx_sheets(&book, &[("Rubric", &rubric), ("Comments", &comments)]).unwrap();
+        let info = workbook::sheets(&book).unwrap();
+        let r = workbook::rubric_from(&workbook::rubric_table(&book, "Rubric").unwrap(), &info[0].mapping, "Essay").unwrap();
+        let saved = p.rubric_save(&r).unwrap();
+        let n = import_comments(&p, &workbook::comment_table(&book, "Comments").unwrap(), Some(&saved)).unwrap();
+        assert_eq!(n, 2);
+        let lib = p.comment_list().unwrap();
+        let linked = lib.iter().find(|c| c.code == "body").unwrap();
+        assert_eq!(linked.text.as_bytes(), text.as_bytes());
+        assert_eq!(linked.criterion_id, saved.criteria[0].id);
+        assert_eq!(linked.level_id, saved.criteria[0].levels[1].id);
+        assert_eq!(lib.iter().find(|c| c.code == "x").unwrap().criterion_id, None);
+    }
 
     #[test]
     fn file_names_match_students() {

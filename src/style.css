@@ -209,6 +209,9 @@ table.levels td:nth-child(3) { width: 55%; }
 .row-label .max { font-weight: 400; color: var(--muted); }
 .row-controls { display: flex; gap: 0.4rem; margin: 0.25rem 0; }
 .row-controls select { flex: 1; min-width: 0; }
+.read-label { width: 4rem; align-self: center; font-size: 0.9em; color: var(--muted, inherit); }
+.read-choice { margin: 0.75rem 0; border: 1px solid var(--border, currentColor); border-radius: 6px; padding: 0.5rem 0.75rem; }
+.read-choice label.check { display: block; margin: 0.2rem 0; }
 .level-desc { color: var(--muted); font-size: 0.88rem; margin: 0.1rem 0 0.3rem; }
 .comment-tools { display: flex; flex-direction: column; gap: 0.35rem; }
 .comment-list { list-style: none; padding: 0; margin: 0.4rem 0; }

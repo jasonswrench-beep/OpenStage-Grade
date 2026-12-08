@@ -38,6 +38,10 @@ From Phase 2, already in:
 
 - Blind grading: codes in place of names (and file names) while grading; exports use real names.
 - Purge: removes all student data from a course, overwriting it in the project file.
+- Dual scoring: a strict and a liberal read of every row, side by side, each totalled. The gradebook gets the read chosen for the
+  assignment, or per student, or a final score typed by hand.
+- Feedback paragraph: "what worked" and "what was lacking", built from the chosen levels and added to Additional comments for editing.
+- Grading workbook import: a rubric from one sheet (one row per level, columns mapped on import) and canned comments from another.
 
 ## Building
 
