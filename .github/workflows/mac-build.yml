@@ -2,7 +2,17 @@
 #
 # Run by hand (Actions tab, "Mac build", Run workflow): runs every test and compiles the release app, but makes no installer.
 # Pushing a release tag (v...) also packages the .app and .dmg and keeps them as a download on the run. Installers are only
-# made from tagged commits, so each one matches its tag exactly. Nothing here signs or notarises the app.
+# made from tagged commits, so each one matches its tag exactly. On a tag, the app is signed with the Developer ID
+# certificate and notarised by Apple; the run stops if anything needed is missing, so an unsigned installer is never made by
+# mistake. Runs by hand never sign.
+#
+# Repository secrets (Settings -> Secrets and variables -> Actions), used only on a tag:
+#   APPLE_CERTIFICATE           the Developer ID Application certificate, .p12 in base64
+#   APPLE_CERTIFICATE_PASSWORD  the password chosen when exporting that .p12
+#   APPLE_ID                    the Apple account email
+#   APPLE_PASSWORD              an app-specific password for that account
+# The signing identity and the team ID are read from the certificate itself (the same method as OpenStage Capture).
+# llama.cpp is built into the app's own program, so Tauri's signing covers it; there is no separate program to sign.
 #
 # Mac minutes count ten times against the account's Actions allowance, so this does not run on every push.
 
@@ -56,9 +66,80 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         run: npm run tauri build -- --no-bundle
 
-      - name: Package the .app and .dmg (tagged commits only)
+      # The certificate goes in a keychain of this run's own, deleted by the last step. A .p12 exported by OpenSSL 3 uses
+      # encryption the Mac keychain cannot read; if OpenSSL opens it with the password, it is re-packed with the older
+      # algorithms for this run only. The signing identity ("Developer ID Application: Name (TEAMID)") and the team ID are
+      # read from the certificate and handed to Tauri.
+      - name: Put the certificate in a keychain for this run (tagged commits only)
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        env:
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+        run: |
+          missing=0
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_ID APPLE_PASSWORD; do
+            if [ -z "${!name}" ]; then echo "::error::Repository secret $name is not set; it is needed to sign."; missing=1; fi
+          done
+          [ "$missing" -eq 0 ] || exit 1
+          umask 077
+          p12="$RUNNER_TEMP/sign.p12"
+          pem="$RUNNER_TEMP/cert.pem"
+          kc="$RUNNER_TEMP/build.keychain-db"
+          kcpw="$(uuidgen)"
+          trap 'rm -f "$pem"' EXIT
+          printf '%s' "$APPLE_CERTIFICATE" | tr -d ' \r\n' | base64 --decode > "$p12"
+          ossl=/opt/homebrew/opt/openssl@3/bin/openssl
+          [ -x "$ossl" ] || ossl="$(command -v openssl)"
+          security create-keychain -p "$kcpw" "$kc"
+          security set-keychain-settings -lut 21600 "$kc"
+          security unlock-keychain -p "$kcpw" "$kc"
+          if ! security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null; then
+            if ! "$ossl" pkcs12 -in "$p12" -passin env:APPLE_CERTIFICATE_PASSWORD -noout 2>/dev/null; then
+              echo "::error::Neither the Mac keychain nor OpenSSL can open the certificate with APPLE_CERTIFICATE_PASSWORD. The password secret is wrong, or APPLE_CERTIFICATE is not the base64 of the .p12."
+              exit 1
+            fi
+            echo "The .p12 uses encryption the Mac keychain cannot read; re-packing it with the older algorithms for this run."
+            "$ossl" pkcs12 -in "$p12" -passin env:APPLE_CERTIFICATE_PASSWORD -nodes -out "$pem" 2>/dev/null
+            "$ossl" pkcs12 -export -legacy -in "$pem" -passout env:APPLE_CERTIFICATE_PASSWORD -out "$p12"
+            rm -f "$pem"
+            security import "$p12" -k "$kc" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          fi
+          rm -f "$p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kcpw" "$kc" >/dev/null
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          identity="$(security find-identity -v -p codesigning "$kc" | sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | head -1)"
+          if [ -z "$identity" ]; then
+            echo "::error::The certificate is not a Developer ID Application certificate with its private key; it cannot sign for notarisation."
+            exit 1
+          fi
+          team="$(printf '%s' "$identity" | sed -n 's/.*(\([A-Z0-9]\{10\}\))$/\1/p')"
+          if [ -z "$team" ]; then
+            echo "::error::No team ID found in the signing identity: $identity"
+            exit 1
+          fi
+          echo "Signing as: $identity"
+          echo "APPLE_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+          echo "APPLE_TEAM_ID=$team" >> "$GITHUB_ENV"
+          echo "SIGN_KEYCHAIN=$kc" >> "$GITHUB_ENV"
+
+      - name: Package, sign and notarise the .app and .dmg (tagged commits only)
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
         run: npm run tauri build -- --bundles app,dmg
+
+      - name: Check the signature and notarisation (tagged commits only)
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        run: |
+          app="src-tauri/target/release/bundle/macos/OpenStage Grade.app"
+          codesign --verify --deep --strict --verbose=2 "$app"
+          codesign -dv --verbose=2 "$app" 2>&1 | grep -E '^(Authority|TeamIdentifier|Runtime Version|flags)'
+          codesign -dv "$app" 2>&1 | grep -q "TeamIdentifier=$APPLE_TEAM_ID" || { echo "::error::The app is not signed by team $APPLE_TEAM_ID."; exit 1; }
+          spctl --assess --type execute --verbose=2 "$app"
+          xcrun stapler validate "$app"
 
       - name: Keep the .dmg as a download
         if: ${{ startsWith(github.ref, 'refs/tags/') }}
@@ -67,3 +148,7 @@ jobs:
           name: openstage-grade-mac-${{ github.ref_name }}
           path: src-tauri/target/release/bundle/dmg/*.dmg
           if-no-files-found: error
+
+      - name: Delete this run's keychain
+        if: ${{ always() && env.SIGN_KEYCHAIN != '' }}
+        run: security delete-keychain "$SIGN_KEYCHAIN" || true

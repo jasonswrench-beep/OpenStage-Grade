@@ -1,5 +1,11 @@
 # Changes
 
+## 0.1.1
+
+- The Mac app is now signed with a Developer ID certificate and notarised by Apple, so it opens normally the first time,
+  with no right-click needed. Nothing in the app itself changed.
+- The Windows installer is still not code-signed; SmartScreen behaves as described under 0.1.0.
+
 ## 0.1.0 (first release)
 
 The first public version. Everything in the OpenStage Grade Specification, Phases 1 to 3.

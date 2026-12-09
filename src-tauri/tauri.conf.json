@@ -3,7 +3,7 @@
   "productName": "OpenStage Grade",
   "mainBinaryName": "openstage-grade",
   "identifier": "org.openstage.grade",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1440",
