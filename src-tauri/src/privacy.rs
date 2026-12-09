@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Privacy checks. The app makes no network calls while grading: there is no HTTP code in it, and the window's content security policy
-//! allows connections only to the app itself. This module warns when a course folder sits inside a folder that a cloud service syncs,
+//! Privacy checks. The app makes no network calls while grading, and the window's content security policy allows connections only to
+//! the app itself. The one network use is the AI model download the instructor starts in Settings (ai.rs), which sends no student or
+//! course data. This module warns when a course folder sits inside a folder that a cloud service syncs,
 //! because then the service, not this app, copies student work off the computer.
 
 use serde::Serialize;

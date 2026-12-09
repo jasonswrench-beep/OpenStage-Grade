@@ -103,10 +103,10 @@ export async function settingsView(main: HTMLElement): Promise<void> {
       ),
       h("h3", {}, "It does not"),
       h("ul", {},
-        h("li", {}, "Send student work, names, scores or comments anywhere. The grading features make no network connections at all."),
+        h("li", {}, "Send student work, names, scores or comments anywhere. The grading features make no network connections at all; the only download is the optional AI model, and only when you choose it."),
         h("li", {}, "Connect to a learning management system. You upload exported grade files yourself."),
         h("li", {}, "Collect usage data, upload crash reports, sync in the background or check for updates on its own."),
-        h("li", {}, "Use any online AI service. Optional AI help runs on a model file stored on this computer, which you add yourself; the app never downloads it."),
+        h("li", {}, "Use any online AI service. Optional AI help runs on a model file stored on this computer. The app downloads that file once, only when you choose Download the model, and sends nothing about your courses or students."),
       ),
       h("p", {}, "Following FERPA also depends on your institution's policies and on how you handle exported files afterward. If a course folder is inside a folder that a cloud service syncs, that service copies the data, and the app warns you when it sees this."),
     ),
@@ -128,7 +128,7 @@ async function aiPanel(main: HTMLElement): Promise<HTMLElement> {
     document.getElementById("ai-h")?.closest("section")?.replaceWith(fresh);
     fresh.querySelector<HTMLElement>("button")?.focus();
   };
-  const add = h("button", { type: "button", class: st.present ? "" : "primary" }, st.present ? "Replace the model file…" : "Add model file…");
+  const add = h("button", { type: "button", class: "" }, st.present ? "Replace the model file…" : "Add model file…");
   add.addEventListener("click", async () => {
     const [path] = await pickFiles(`The model file (${st.file})`, ["gguf"], false);
     if (!path) return;
@@ -154,31 +154,68 @@ async function aiPanel(main: HTMLElement): Promise<HTMLElement> {
     status("The model file is removed.");
     await redraw();
   });
-  const link = h("input", { type: "text", readonly: true, value: st.download, "aria-label": "Download address", class: "wide" });
+  // Download: the app fetches the pinned file itself, once, when asked. A stopped download carries on next time.
+  const bar = h("progress", { max: 100, value: st.size ? Math.floor((st.downloaded / st.size) * 100) : 0, "aria-label": "Model download", hidden: !st.downloading });
+  const showProgress = (t: string) => {
+    progress.textContent = `${t}…`;
+    const pct = /\((\d+)%\)/.exec(t);
+    if (pct) bar.value = Number(pct[1]);
+  };
+  const download = h("button", { type: "button", class: "primary", disabled: st.downloading },
+    st.downloaded > 0 && !st.downloading ? "Continue the download" : "Download the model");
+  let stopped = false; // Stopped by the instructor, not by a problem.
+  const stopDl = h("button", { type: "button", hidden: !st.downloading, onclick: () => { stopped = true; void api.aiDownloadCancel(); } }, "Stop the download");
+  const running = (on: boolean) => {
+    download.disabled = add.disabled = on;
+    stopDl.hidden = !on;
+    bar.hidden = !on;
+  };
+  download.addEventListener("click", async () => {
+    running(true);
+    stopped = false;
+    progress.textContent = "Starting the download…";
+    const unlisten = await api.onAiProgress(showProgress);
+    try {
+      await api.aiDownload();
+      status(`${st.name} is downloaded, checked and added. Turn on AI suggestions below to use it.`);
+      await redraw();
+    } catch (e) {
+      progress.textContent = "";
+      if (stopped) status("The download is stopped. Choose Continue the download to carry on from where it stopped.");
+      else status(errorText(e), "error");
+      await redraw();
+    } finally {
+      unlisten();
+      running(false);
+    }
+  });
+  if (st.downloading) {
+    // Settings was reopened while a download runs: follow it until it ends.
+    progress.textContent = "Downloading the model…";
+    void (async () => {
+      const unlisten = await api.onAiProgress(showProgress);
+      while ((await api.aiStatus()).downloading) await new Promise((r) => setTimeout(r, 1500));
+      unlisten();
+      await redraw();
+    })();
+  }
+  const sizeText = st.downloaded > 0 && !st.downloading ? ` ${gb(st.downloaded)} of ${gb(st.size)} is already downloaded, so it carries on from there.` : "";
   return h("section", { "aria-labelledby": "ai-h" },
     h("h2", { id: "ai-h" }, "Local AI assist (optional)"),
     h("p", {}, `While grading, a model running on this computer can suggest a level for each rubric row with a one-line reason, note what the work seems to lack, and draft a feedback paragraph from the levels you chose. Suggestions are never applied without your click, and nothing is sent anywhere. The model is ${st.name} (${st.licence} licence).`),
     st.present
       ? h("p", {}, h("strong", {}, "Model added: "), `${st.file}, ${gb(st.size)}, fingerprint checked.`)
       : h("div", {},
-          h("p", {}, `To add it: choose Download the model file. Your browser saves ${st.file} (${gb(st.size)}) to your Downloads folder, which can take a while. Then choose Add model file and pick it. The app checks the file's fingerprint before using it. You can also copy the file from a drive.`),
-          h("p", {}, "To see where the file comes from and its licence first, open the model page instead. On that page, the only thing you need is the small download link beside the file size."),
-          h("div", { class: "button-row" },
-            h("button", { type: "button", class: "primary", onclick: async () => {
-              try {
-                await api.aiOpenPage(true);
-                status(`Your browser is downloading ${st.file}. When it finishes, choose Add model file.`);
-              } catch (e) {
-                status(errorText(e), "error");
-              }
-            } }, "Download the model file"),
-            h("button", { type: "button", onclick: () => api.aiOpenPage().catch((e) => status(errorText(e), "error")) }, "Open the model page"),
-            h("button", { type: "button", onclick: async () => { await navigator.clipboard.writeText(st.download).catch(() => undefined); status("Copied the download address."); } }, "Copy the download address"),
+          h("p", {}, `To add it, choose Download the model. The app downloads ${st.file} (${gb(st.size)}) once from its official page, checks its fingerprint and adds it. Nothing about your courses or students is sent. It can take a while; you can keep working in the app.${sizeText}`),
+          h("div", { class: "button-row" }, download, stopDl),
+          bar,
+          h("p", { class: "hint" },
+            "Already have the file, for example on a drive? Choose Add model file. ",
+            h("button", { type: "button", class: "link", onclick: () => api.aiOpenPage().catch((e) => status(errorText(e), "error")) }, "See where the file comes from and its licence"),
           ),
-          field("Download address", link),
         ),
-    h("div", { class: "button-row" }, add, remove),
     progress,
-    h("label", { class: "check" }, on, st.present ? " Show AI suggestions on the grading screen" : " Show AI suggestions on the grading screen (add the model file first)"),
+    h("div", { class: "button-row" }, add, remove),
+    h("label", { class: "check" }, on, st.present ? " Show AI suggestions on the grading screen" : " Show AI suggestions on the grading screen (download the model first)"),
   );
 }

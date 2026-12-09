@@ -55,6 +55,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         ai_status,
         ai_open_page,
         ai_import,
+        ai_download,
+        ai_download_cancel,
         ai_remove,
         ai_cancel,
         ai_suggest,
@@ -1070,11 +1072,10 @@ fn ai_status(app: AppHandle) -> Result<ai::ModelStatus> {
     Ok(ai::status(&models_dir(&app)?))
 }
 
-/// Opens the model file's page, or with `download` its direct download address, in the instructor's own browser. The app itself
-/// fetches nothing: the browser does the download.
+/// Opens the model file's page (its source and licence) in the instructor's own browser.
 #[tauri::command]
-fn ai_open_page(download: Option<bool>) -> Result<()> {
-    let url = if download.unwrap_or(false) { ai::MODEL_DOWNLOAD } else { ai::MODEL_PAGE };
+fn ai_open_page() -> Result<()> {
+    let url = ai::MODEL_PAGE;
     #[cfg(target_os = "windows")]
     let r = std::process::Command::new("explorer").arg(url).spawn();
     #[cfg(target_os = "macos")]
@@ -1102,6 +1103,39 @@ async fn ai_import(app: AppHandle, path: String) -> Result<ai::ModelStatus> {
     .await
     .map_err(project::err)??;
     Ok(ai::status(&dir))
+}
+
+/// Downloads the model file itself (the one network use in the app, and only when the instructor asks), then checks it and puts it
+/// in place. Progress goes out as "ai-progress" messages.
+#[tauri::command]
+async fn ai_download(app: AppHandle) -> Result<ai::ModelStatus> {
+    let dir = models_dir(&app)?;
+    let a = app.clone();
+    let d = dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut last = u64::MAX;
+        ai::download(&d, |checking, done| {
+            let pct = done * 100 / ai::MODEL_SIZE;
+            if pct != last {
+                last = pct;
+                let gb = |b: u64| format!("{:.1}", b as f64 / 1e9);
+                let text = if checking {
+                    format!("Checking the downloaded file ({pct}%)")
+                } else {
+                    format!("Downloading the model: {} of {} GB ({pct}%)", gb(done), gb(ai::MODEL_SIZE))
+                };
+                let _ = a.emit("ai-progress", text);
+            }
+        })
+    })
+    .await
+    .map_err(project::err)??;
+    Ok(ai::status(&dir))
+}
+
+#[tauri::command]
+fn ai_download_cancel() {
+    ai::cancel_download();
 }
 
 #[tauri::command]

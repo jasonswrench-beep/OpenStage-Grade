@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Local AI assist: off by default, and only once the instructor has added the model file. The model is Qwen3.5 4B by Alibaba
-//! Cloud (Apache 2.0) in Unsloth's 4-bit GGUF file, the same file OpenStage Studio uses, so one download serves both. The app has no network code: the instructor saves the file from the model's page in their
-//! own browser (or copies it from a drive) and adds it here; the file is accepted only if its SHA-256 fingerprint matches the one built
-//! in. llama.cpp (MIT) runs it on this computer's processor. Nothing is sent anywhere.
+//! Cloud (Apache 2.0) in Unsloth's 4-bit GGUF file, the same file OpenStage Studio uses, so one download serves both. The one
+//! network use in the app is downloading that file once, when the instructor chooses Download in Settings: the operating system's own
+//! curl program fetches the pinned file address, and nothing else is sent. The file can also be copied in from a drive. Either way it
+//! is accepted only if its SHA-256 fingerprint matches the one built in. llama.cpp (MIT) runs it on this computer's processor. No
+//! student or course data is ever sent anywhere.
 //!
 //! What it does, always as a suggestion the instructor accepts with a click: a level for each rubric row with a one-line reason and a
 //! note of anything the work seems to lack, and a draft feedback paragraph from the chosen levels. Output is held to a grammar, so a
@@ -26,7 +28,7 @@ pub const MODEL_SHA256: &str = "00fe7986ff5f6b463e62455821146049db6f9313603938a7
 pub const MODEL_LICENCE: &str = "Apache 2.0";
 /// The model file's page at a fixed commit, for the instructor to open in their own browser. The app never fetches it.
 pub const MODEL_PAGE: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf";
-/// The same file's direct download address at the same commit: opened in the browser, it saves the file without the busy page.
+/// The same file's direct download address at the same commit, which Download the model in Settings fetches.
 pub const MODEL_DOWNLOAD: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf";
 
 /// Room for the prompt and the answer, in tokens. About 1.2 GB of memory for this model.
@@ -47,6 +49,9 @@ pub struct ModelStatus {
     pub licence: &'static str,
     pub page: &'static str,
     pub download: &'static str,
+    pub downloading: bool,
+    /// Bytes of a stopped or running download already on disk.
+    pub downloaded: u64,
     pub sha256: &'static str,
 }
 
@@ -56,7 +61,7 @@ pub fn model_path(dir: &Path) -> PathBuf {
 
 pub fn status(dir: &Path) -> ModelStatus {
     let present = std::fs::metadata(model_path(dir)).map(|m| m.len() == MODEL_SIZE).unwrap_or(false);
-    ModelStatus { present, name: MODEL_NAME, file: MODEL_FILE, size: MODEL_SIZE, licence: MODEL_LICENCE, page: MODEL_PAGE, download: MODEL_DOWNLOAD, sha256: MODEL_SHA256 }
+    ModelStatus { present, name: MODEL_NAME, file: MODEL_FILE, size: MODEL_SIZE, licence: MODEL_LICENCE, page: MODEL_PAGE, download: MODEL_DOWNLOAD, downloading: downloading(), downloaded: std::fs::metadata(download_path(dir)).map(|m| m.len()).unwrap_or(0), sha256: MODEL_SHA256 }
 }
 
 /// Copies the model file into `dir`, checking its size first and its SHA-256 fingerprint as it is copied. A file that does not match
@@ -106,8 +111,148 @@ pub fn import(src: &Path, dir: &Path, expect_size: u64, expect_sha: &str, mut pr
     }
 }
 
+/// The curl process of a download under way, so Cancel can stop it.
+static DOWNLOAD: Mutex<Option<std::process::Child>> = Mutex::new(None);
+static DOWNLOAD_CANCELLED: AtomicBool = AtomicBool::new(false);
+/// True from the start of a download until it is checked and in place (or has failed).
+static DOWNLOADING: AtomicBool = AtomicBool::new(false);
+
+pub fn downloading() -> bool {
+    DOWNLOADING.load(Ordering::SeqCst)
+}
+
+/// The operating system's own curl program: built into Windows 10 and later and into macOS.
+fn curl() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    {
+        let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+        root.join("System32").join("curl.exe")
+    }
+    #[cfg(target_os = "macos")]
+    {
+        PathBuf::from("/usr/bin/curl")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        PathBuf::from("curl")
+    }
+}
+
+/// Where a download in progress is kept. A stopped download resumes from it next time.
+pub fn download_path(dir: &Path) -> PathBuf {
+    dir.join(format!("{MODEL_FILE}.download"))
+}
+
+/// Downloads the model file from its pinned address into `dir`, then checks its size and fingerprint before putting it in place.
+/// `progress` is told the bytes on disk so far, then "checking" with the bytes checked. A stopped or cancelled download is kept and
+/// resumed next time; a file that fails the check is deleted.
+pub fn download(dir: &Path, progress: impl FnMut(bool, u64)) -> Result<()> {
+    if DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return Err("The model is already downloading.".to_string());
+    }
+    let r = download_inner(dir, progress);
+    DOWNLOADING.store(false, Ordering::SeqCst);
+    r
+}
+
+fn download_inner(dir: &Path, mut progress: impl FnMut(bool, u64)) -> Result<()> {
+    std::fs::create_dir_all(dir).map_err(err)?;
+    let part = download_path(dir);
+    let have = |p: &Path| std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    if have(&part) > MODEL_SIZE {
+        std::fs::remove_file(&part).map_err(err)?;
+    }
+    if have(&part) < MODEL_SIZE {
+        DOWNLOAD_CANCELLED.store(false, Ordering::SeqCst);
+        let mut cmd = std::process::Command::new(curl());
+        cmd.args(["--fail", "--location", "--silent", "--show-error", "--retry", "3", "--connect-timeout", "30", "--continue-at", "-", "--output"])
+            .arg(&part)
+            .arg(MODEL_DOWNLOAD)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW: no console window flashes up
+        }
+        let child = cmd.spawn().map_err(|e| {
+            format!("The download could not start, because this computer's curl program could not be run ({e}). Save the file from the model page in your browser instead, then choose Add model file.")
+        })?;
+        *DOWNLOAD.lock().map_err(err)? = Some(child);
+        let outcome = loop {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let mut slot = DOWNLOAD.lock().map_err(err)?;
+            let Some(child) = slot.as_mut() else { break None };
+            if let Some(done) = child.try_wait().map_err(err)? {
+                let mut msg = String::new();
+                if let Some(mut e) = child.stderr.take() {
+                    let _ = e.read_to_string(&mut msg);
+                }
+                *slot = None;
+                break Some((done.success(), msg));
+            }
+            drop(slot);
+            progress(false, have(&part));
+        };
+        if DOWNLOAD_CANCELLED.load(Ordering::SeqCst) {
+            return Err("The download was stopped. Choose Download again to carry on from where it stopped.".to_string());
+        }
+        match outcome {
+            Some((true, _)) => {}
+            Some((false, msg)) => {
+                return Err(format!(
+                    "The download stopped before it finished ({}). Check the internet connection, then choose Download again; it carries on from where it stopped.",
+                    msg.trim().trim_start_matches("curl: ").trim_end_matches('.')
+                ))
+            }
+            None => return Err("The download was stopped.".to_string()),
+        }
+    }
+    let len = have(&part);
+    if len != MODEL_SIZE {
+        let _ = std::fs::remove_file(&part);
+        return Err(format!("The downloaded file is {len} bytes, not the {MODEL_SIZE} bytes expected, so it was not added. Choose Download to try again."));
+    }
+    let mut hash = Sha256::new();
+    let mut input = std::fs::File::open(&part).map_err(err)?;
+    let mut buf = vec![0u8; 4 << 20];
+    let mut done = 0u64;
+    loop {
+        let n = input.read(&mut buf).map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        hash.update(&buf[..n]);
+        done += n as u64;
+        progress(true, done);
+    }
+    drop(input);
+    let got: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if got != MODEL_SHA256 {
+        let _ = std::fs::remove_file(&part);
+        return Err("The downloaded file's fingerprint does not match the official model file, so it was not added and was deleted. Choose Download to try again.".to_string());
+    }
+    *LOADED.lock().map_err(err)? = None;
+    std::fs::rename(&part, dir.join(MODEL_FILE)).map_err(err)
+}
+
+/// Stops a download under way. What was downloaded so far is kept, so the next download carries on from there.
+pub fn cancel_download() {
+    DOWNLOAD_CANCELLED.store(true, Ordering::SeqCst);
+    if let Ok(mut slot) = DOWNLOAD.lock() {
+        if let Some(mut child) = slot.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
 pub fn remove(dir: &Path) -> Result<()> {
     *LOADED.lock().map_err(err)? = None;
+    if !downloading() {
+        let _ = std::fs::remove_file(download_path(dir));
+    }
     match std::fs::remove_file(model_path(dir)) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),

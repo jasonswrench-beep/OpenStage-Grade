@@ -9,7 +9,8 @@ and uploads by hand.
 
 ## Privacy
 
-- The grading features make no network calls. The app contains no HTTP code, and the window may connect only to the app itself.
+- The grading features make no network calls, and the window may connect only to the app itself. The one network use is the
+  optional AI model download, started only from Settings; it fetches one pinned file and sends no student or course data.
 - No telemetry, crash upload or background sync.
 - A "Local only" badge is always in the status bar.
 - The app warns when a course folder is inside a folder a cloud service syncs.
@@ -63,9 +64,9 @@ From Phase 3, already in:
   each rubric row with a one-line reason and what the work seems to lack, and draft a feedback paragraph from the levels and
   comments you chose. Nothing is applied until you click it, and the draft goes into Additional comments only when you add it.
   The model is Qwen3.5 4B (Apache 2.0), the same file OpenStage Studio uses, run on the computer's processor by llama.cpp. The
-  app has no network code: Settings' Download the model file button has your browser download the 2.7 GB file (or open the
-  model page to see its source and licence first), then you add it, and the app checks its size and SHA-256 fingerprint before
-  copying it into its own folder. Suggestions read Word, text and Markdown
+  Download the model in Settings fetches the 2.7 GB file once, using the operating system's own curl program, carries on from
+  where it stopped if interrupted, and adds it only if its size and SHA-256 fingerprint match. A copy on a drive can be added
+  instead with Add model file. Suggestions read Word, text and Markdown
   work.
 
 ## Building

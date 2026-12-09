@@ -227,12 +227,14 @@ function emit(event: string, payload: Any) {
   for (const l of listeners) if (l.event === event) callbacks[l.handler]?.({ event, payload, id: 0 });
 }
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const aiStatus = () => ({ present: db.aiPresent, name: "Qwen3.5 4B", file: "Qwen3.5-4B-Q4_K_M.gguf", size: 2740937888, licence: "Apache 2.0", page: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", download: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", sha256: "00fe7986" });
+const aiStatus = () => ({ present: db.aiPresent, name: "Qwen3.5 4B", file: "Qwen3.5-4B-Q4_K_M.gguf", size: 2740937888, licence: "Apache 2.0", page: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", downloading: false, downloaded: 0, download: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", sha256: "00fe7986" });
 Object.assign(handlers, {
   "plugin:event|listen": ({ event, handler }: Any) => { listeners.push({ event, handler }); return listeners.length; },
   "plugin:event|unlisten": () => undefined,
   ai_status: aiStatus,
   ai_open_page: () => undefined,
+  ai_download: async () => { db.aiPresent = true; return aiStatus(); },
+  ai_download_cancel: () => undefined,
   ai_import: async () => { for (const p of [10, 50, 90]) { emit("ai-progress", `Checking and copying the model (${p}%)`); await wait(150); } db.aiPresent = true; return aiStatus(); },
   ai_remove: () => { db.aiPresent = false; return aiStatus(); },
   ai_cancel: () => undefined,
