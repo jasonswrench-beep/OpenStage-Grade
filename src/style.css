@@ -91,6 +91,9 @@ h3 { font-size: 1.05rem; margin: 0.75rem 0 0.4rem; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
+/* Hidden always wins, even over a class that sets display (such as a button with an icon). */
+[hidden] { display: none !important; }
+
 button, select, input, textarea {
   font: inherit;
   color: var(--text);
