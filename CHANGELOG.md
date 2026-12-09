@@ -1,0 +1,44 @@
+# Changes
+
+## 0.1.0 (first release)
+
+The first public version. Everything in the OpenStage Grade Specification, Phases 1 to 3.
+
+### Grading
+
+- Courses as folders, saved on every change; student originals are copied in and never edited.
+- Rubric builder with criteria, lettered sub-rows, levels, scores and optional weights. Scores are kept exactly, to a
+  thousandth of a point.
+- Roster import from CSV or gradebook exports; student work (.docx, .pdf, .txt, .md, images, audio and video) matched to
+  students by file name.
+- Keyboard-first grading screen: the work fills the window, and the rubric, comments, APA 7 review and AI assist open on the
+  right. Number keys pick levels; Ctrl+K searches comments; Alt+Up and Alt+Down move between rubric rows; Alt+Left and
+  Alt+Right move between students.
+- Comment library: inserted exactly as stored, shortcut codes, tags, usage counts, near-duplicate flags, version history, and
+  import and export as CSV, Excel or Word.
+- Blind grading, dual (strict and liberal) scoring, feedback paragraphs, and grading workbook import.
+- APA 7 review of style and citations, offered as suggestions.
+- Audio and video work with timed comments (Alt+T).
+- Answer-sheet scores from OpenAssess into one rubric row.
+
+### Exports
+
+- Tagged (accessible) PDF grading forms, one per student or combined for the class.
+- Grade files for Canvas, D2L Brightspace, Blackboard and Moodle.
+- Class summary as CSV or tagged PDF.
+- Annotated Word copies with rubric feedback as comments and APA 7 fixes as tracked changes.
+
+### Privacy and safety
+
+- No network use in grading, no telemetry. The only network use is the optional AI model download, started from Settings.
+- Course lock: encryption at rest (AES-256-GCM, Argon2id) for every piece of student data and every student file.
+- Purge removes all student data from a course.
+- Optional local AI assist (Qwen3.5 4B, run on the computer by llama.cpp): level suggestions and feedback drafts, applied
+  only when you click them.
+
+### Known limits
+
+- The Windows installer and the Mac app are not code-signed. Windows SmartScreen shows "Windows protected your PC" on first
+  run (choose More info, then Run anyway); on a Mac, right-click the app and choose Open the first time.
+- Course files (`course.osgrade`) do not yet open by double-click; open them from the app.
+- The Mac build is compiled and tested on GitHub's Mac machines but has not been tried by hand.

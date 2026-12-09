@@ -19,7 +19,11 @@ and uploads by hand.
 FERPA compliance also depends on institutional policy and on how exported files are handled afterward. The app commits to a local-only
 design, not to legal certification.
 
-## What is here (Phase 1)
+## What is here
+
+Release history is in `CHANGELOG.md`.
+
+Phase 1:
 
 - Courses as folders: one SQLite project file (`course.osgrade`) plus an `originals` folder of student files, which are never edited.
   Every change is saved at once.
@@ -63,11 +67,10 @@ From Phase 3, already in:
 - Local AI assist (optional, off until you turn it on). After you add the model file, the grading screen can suggest a level for
   each rubric row with a one-line reason and what the work seems to lack, and draft a feedback paragraph from the levels and
   comments you chose. Nothing is applied until you click it, and the draft goes into Additional comments only when you add it.
-  The model is Qwen3.5 4B (Apache 2.0), the same file OpenStage Studio uses, run on the computer's processor by llama.cpp. The
-  Download the model in Settings fetches the 2.7 GB file once, using the operating system's own curl program, carries on from
+  The model is Qwen3.5 4B (Apache 2.0), the same file OpenStage Studio uses, run on the computer's processor by llama.cpp.
+  "Download the model" in Settings fetches the 2.7 GB file once, using the operating system's own curl program, carries on from
   where it stopped if interrupted, and adds it only if its size and SHA-256 fingerprint match. A copy on a drive can be added
-  instead with Add model file. Suggestions read Word, text and Markdown
-  work.
+  instead with Add model file. Suggestions read Word, text and Markdown work.
 
 ## Building
 
