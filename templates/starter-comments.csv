@@ -1,0 +1,63 @@
+Code,Title,Text,Tags
+th-strong,Strong thesis,"Your thesis is clear, specific and arguable. It tells the reader exactly what the paper will show, and the rest of the paper delivers on it.","thesis,praise"
+th-vague,Thesis is vague,"Your thesis names a topic but not a claim. Try finishing the sentence ""In this paper I argue that..."" and make the ending something a reasonable reader could disagree with.",thesis
+th-missing,No clear thesis,I could not find a thesis statement. Add one sentence near the end of your introduction that states the main point the whole paper supports.,thesis
+th-broad,Thesis is too broad,"Your thesis covers more than a paper this length can support. Narrow it to one group, setting, time period or cause so you can go into depth.",thesis
+th-drift,Paper drifts from thesis,"Parts of the paper move away from your thesis. Check each body paragraph against it, and either connect the paragraph back or cut it.","thesis,organization"
+in-hook,Engaging introduction,Your opening draws the reader in and leads smoothly into your thesis. Nicely done.,"introduction,praise"
+in-generic,Generic opening,"Your first sentence is very general (for example, ""Since the beginning of time...""). Start closer to your topic with a specific fact, example or question.",introduction
+in-preview,Add a preview,"Add a sentence that previews the main points you will cover, so the reader knows how the paper is organized.","introduction,organization"
+co-summary,Conclusion only repeats,"Your conclusion repeats the introduction almost word for word. Restate the thesis in new words, then tell the reader why it matters or what should happen next.",conclusion
+co-new,New point in conclusion,"Your conclusion introduces a new argument. Move it into the body with support, or save it for a future paper.",conclusion
+co-strong,Strong conclusion,Your conclusion ties the paper together and leaves the reader with a clear sense of why this matters.,"conclusion,praise"
+or-clear,Clear organization,"The paper is well organized. Each section builds on the one before it, and I always knew where the argument was going.","organization,praise"
+or-topic,Topic sentences,Start each body paragraph with a topic sentence that states the paragraph's main point and links it to your thesis.,"organization,paragraphs"
+or-trans,Transitions needed,"Add transitions between paragraphs so the reader can see how each idea connects to the one before it (for example, ""Building on this,"" or ""In contrast,"").","organization,flow"
+or-long,Paragraph too long,This paragraph covers several ideas. Split it so each paragraph develops one main point.,paragraphs
+or-short,Paragraph underdeveloped,"This paragraph is too short to develop its point. Add an example, evidence or explanation, or combine it with a related paragraph.",paragraphs
+or-order,Reorder for logic,Consider reordering these sections. The argument would build more naturally if the background came before the analysis.,organization
+ev-strong,Well-supported,"Your claims are well supported with specific, credible evidence. This is what makes the argument convincing.","evidence,praise"
+ev-need,Needs evidence,"This claim needs support. Add a source, statistic, example or quotation that shows it is true.",evidence
+ev-explain,Explain the evidence,"You present the evidence but do not explain it. After each quotation or statistic, add a sentence or two saying what it shows and how it supports your point.","evidence,analysis"
+ev-quote,Too much quotation,"Much of this section is quoted. Paraphrase where you can and keep direct quotations for wording that matters, so your own voice leads.","evidence,sources"
+ev-dropped,Dropped quotation,"This quotation appears without introduction. Lead into it with a signal phrase (for example, ""According to Smith (2021),"") and follow it with your explanation.","evidence,sources"
+ev-weak,Weak source,"This source is not strong enough for an academic paper. Look for peer-reviewed research, government data or a reputable organization instead.","sources,evidence"
+an-deep,Insightful analysis,Your analysis goes beyond summary and offers real insight. You make connections the reader would not have seen on their own.,"analysis,praise"
+an-summary,"Summary, not analysis","This section summarizes the source rather than analyzing it. Ask why this matters, how it connects to your thesis, or what it reveals.",analysis
+an-counter,Address counterarguments,Acknowledge an opposing view and respond to it. Showing you have considered other positions makes your argument stronger.,"analysis,argument"
+an-assume,Unstated assumption,This argument rests on an assumption you have not stated or supported. Say it directly and explain why the reader should accept it.,"analysis,argument"
+an-cause,Correlation and cause,"The evidence shows that these two things are related, not that one causes the other. Adjust the claim or add evidence for the cause.","analysis,argument"
+cl-clear,Clear writing,Your writing is clear and easy to follow. Your sentences say exactly what you mean.,"clarity,praise"
+cl-unclear,Unclear sentence,"I am not sure what this sentence means. Try saying it aloud, then write it the way you would explain it to a classmate.",clarity
+cl-wordy,Wordy,"This passage is wordier than it needs to be. Cut phrases such as ""in order to"", ""due to the fact that"" and ""it is important to note that"".","clarity,style"
+cl-passive,Passive voice,"Several sentences here use the passive voice, which hides who is doing the action. Put the actor first where you can (""The committee approved the plan"").","clarity,style"
+cl-jargon,Define terms,Define this term the first time you use it. Not every reader will know it.,clarity
+cl-informal,Too informal,"The tone here is more conversational than academic writing calls for. Avoid slang, contractions and addressing the reader as ""you"".","style,tone"
+cl-vary,Vary sentences,Many sentences here begin the same way and run the same length. Vary their openings and length to keep the reader engaged.,style
+me-proof,Proofread,Several typos and small errors distract from your ideas. Read the paper aloud slowly before submitting; it catches most of them.,mechanics
+me-runon,Run-on sentence,"This is a run-on sentence. Split it into two sentences, or join the parts with a semicolon or a comma and a conjunction.","mechanics,grammar"
+me-frag,Sentence fragment,This is a fragment: it is missing a subject or a main verb. Join it to the sentence before it or complete it.,"mechanics,grammar"
+me-agree,Subject-verb agreement,"Check subject-verb agreement here. The verb should match its subject in number (""The results show"", ""The data are"").","mechanics,grammar"
+me-comma,Comma splice,"Two complete sentences are joined with only a comma. Use a period, a semicolon or a comma with a conjunction such as ""and"" or ""but"".","mechanics,grammar"
+me-apos,Apostrophes,"Check apostrophes: ""its"" means belonging to it, ""it's"" means it is. Plurals do not take an apostrophe.",mechanics
+me-tense,Tense shifts,The verb tense shifts in this passage. Keep to one tense unless the time you are describing changes.,"mechanics,grammar"
+ap-intext,In-text citations,"Add an in-text citation (author, year) for every idea, statistic or quotation that comes from a source, not only for direct quotations.","apa,sources"
+ap-refs,Reference list,"Your reference list does not match your in-text citations. Every source cited in the paper needs an entry, and every entry needs to be cited.","apa,sources"
+ap-format,Reference format,"Several references do not follow APA 7 format. Check author names, year, title capitalization, italics and the DOI or URL.","apa,formatting"
+ap-page,Page numbers for quotations,"Direct quotations need a page or paragraph number in the citation, for example (Smith, 2021, p. 14).","apa,sources"
+ap-title,Title page,"Check the title page against APA 7: title in bold, your name, the course, the instructor and the due date, each on its own line.","apa,formatting"
+ap-head,Headings,Use APA headings to organize the paper. Level 1 headings are centered and bold; Level 2 headings are left-aligned and bold.,"apa,formatting"
+ap-good,Careful APA,Your APA formatting and citations are careful and accurate. Thank you for the attention to detail.,"apa,praise"
+fo-length,Below length,"The paper falls short of the required length, which limits how fully you can develop your points. Expand your analysis rather than adding filler.",requirements
+fo-prompt,Address the full prompt,The paper does not address every part of the assignment. Reread the prompt and make sure each required element has its own section or paragraph.,requirements
+fo-late,Late submission,"This was submitted after the deadline, so the late policy in the syllabus has been applied.","requirements,policy"
+pr-improve,Clear improvement,This is a clear improvement over your last paper. The work you put into revision shows.,"praise,growth"
+pr-voice,Strong voice,"You write with a confident voice, and your own perspective comes through clearly.","praise,style"
+pr-effort,Thoughtful work,"This is thoughtful, careful work. You clearly engaged with the material.",praise
+nx-focus,Focus for next time,"For your next paper, focus on one thing: explaining how each piece of evidence supports your thesis. That will raise the whole paper.",next steps
+nx-center,Writing center,The campus writing center can help with organization and revision. I recommend booking a session before the next assignment.,"next steps,resources"
+nx-office,Come talk with me,I would be glad to go over this paper with you. Please come to office hours or email me to set up a time.,next steps
+nx-revise,Revision opportunity,"If you choose to revise, start with the thesis and topic sentences; most of the other changes will follow from them.","next steps,revision"
+sp-delivery,Delivery,Your delivery was confident and conversational. Good eye contact and vocal variety kept the audience with you.,"speech,delivery,praise"
+sp-notes,Reliance on notes,"You relied heavily on your notes, which limited eye contact. Practice until you can speak from brief keyword notes.","speech,delivery"
+sp-time,Time limit,The speech ran outside the time limit. Practice with a timer and adjust your content to fit.,"speech,requirements"

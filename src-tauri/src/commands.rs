@@ -4,11 +4,13 @@
 use crate::ai;
 use crate::answers;
 use crate::export::{self, Profile};
+use crate::incoming::{self, Incoming};
 use crate::pdf::{self, Form, FormRow, Template};
 use crate::privacy::{self, SyncWarning};
 use crate::project::{self, Assignment, Comment, CommentVersion, GradeSheet, OverviewRow, Project, Result, Rubric, RubricSummary, Student, WorkFile};
 use crate::roster::{self, Mapping, Preview};
 use crate::score::{format_fixed, format_milli, Milli};
+use crate::rubric_import;
 use crate::work::{self, View};
 use crate::workbook;
 use crate::AppState;
@@ -28,6 +30,13 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         rubric_save,
         rubric_duplicate,
         rubric_delete,
+        rubric_other_course,
+        comment_add_starters,
+        sample_file,
+        rubric_copy_from,
+        rubric_export_xlsx,
+        rubric_file_tables,
+        rubric_file_read,
         assignment_list,
         assignment_create,
         assignment_update,
@@ -40,6 +49,10 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         work_list,
         work_add,
         work_match,
+        work_add_incoming,
+        work_move,
+        quick_grade,
+        work_add_as_students,
         work_remove,
         work_view,
         grade_get,
@@ -117,6 +130,7 @@ fn allow_originals(app: &AppHandle, dir: &Path) {
 #[tauri::command]
 fn course_create(app: AppHandle, state: State<AppState>, dir: String, name: String) -> Result<CourseInfo> {
     let p = Project::create(Path::new(&dir), name.trim())?;
+    add_starter_comments(&p)?;
     allow_originals(&app, &p.dir);
     let i = info(&p)?;
     *state.media.lock().map_err(project::err)? = None;
@@ -180,6 +194,57 @@ fn rubric_duplicate(state: State<AppState>, id: i64, name: String) -> Result<Rub
 #[tauri::command]
 fn rubric_delete(state: State<AppState>, id: i64) -> Result<()> {
     with(&state, |p| p.rubric_delete(id))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherCourse {
+    course: String,
+    dir: String,
+    rubrics: Vec<RubricSummary>,
+}
+
+/// The rubrics of another course, read without opening it (and without its passphrase, as rubrics are not sealed).
+#[tauri::command]
+fn rubric_other_course(state: State<AppState>, path: String) -> Result<OtherCourse> {
+    let other = Project::open_for_rubrics(Path::new(&path))?;
+    with(&state, |p| {
+        if other.dir == p.dir {
+            return Err("That is the course already open. Its rubrics are on the Rubrics page; use Duplicate to make a copy.".into());
+        }
+        Ok(())
+    })?;
+    let course = other.course_name().unwrap_or_default();
+    Ok(OtherCourse { course, dir: other.dir.display().to_string(), rubrics: other.rubric_list()? })
+}
+
+/// Copies rubrics from another course into this one, as new rubrics. Returns the copies.
+#[tauri::command]
+fn rubric_copy_from(state: State<AppState>, path: String, ids: Vec<i64>) -> Result<Vec<Rubric>> {
+    let other = Project::open_for_rubrics(Path::new(&path))?;
+    let rubrics = ids.iter().map(|id| other.rubric_get(*id).map(Rubric::as_new)).collect::<Result<Vec<_>>>()?;
+    with(&state, |p| rubrics.iter().map(|r| p.rubric_save(r)).collect())
+}
+
+/// Saves a rubric as an Excel file in the layout the import reads, to reuse it elsewhere or share it.
+#[tauri::command]
+fn rubric_export_xlsx(state: State<AppState>, id: i64, path: String) -> Result<()> {
+    let rubric = with(&state, |p| p.rubric_get(id))?;
+    crate::office::write_xlsx(Path::new(&path), "Rubric", &workbook::rubric_to_table(&rubric))
+}
+
+/// The tables in a rubric file (Excel sheets, Word tables, a PDF's text in columns).
+#[tauri::command]
+fn rubric_file_tables(path: String) -> Result<Vec<rubric_import::Source>> {
+    Ok(rubric_import::tables_in(Path::new(&path))?.into_iter().map(|(s, _)| s).collect())
+}
+
+/// Reads one table of a rubric file as a rubric, for the instructor to check before it is created. Nothing is saved.
+#[tauri::command]
+fn rubric_file_read(path: String, index: usize, transpose: bool, name: String) -> Result<rubric_import::Reading> {
+    let tables = rubric_import::tables_in(Path::new(&path))?;
+    let (_, table) = tables.get(index).ok_or("That table is no longer in the file.")?;
+    rubric_import::interpret(table, &name, transpose)
 }
 
 #[tauri::command]
@@ -247,25 +312,130 @@ fn work_add(state: State<AppState>, assignment_id: i64, student_id: i64, paths: 
 #[serde(rename_all = "camelCase")]
 pub struct MatchResult {
     matched: Vec<WorkFile>,
-    unmatched: Vec<String>,
+    /// Papers whose names point to no student or to several; the window asks who each one belongs to.
+    unmatched: Vec<Incoming>,
+    /// What was left out and why (files the app cannot show, for instance).
+    skipped: Vec<String>,
 }
 
-/// Adds many files at once, matching each file name to a student by ID, username, email name or name.
+/// Adds many papers at once (files, folders, or a learning management system's .zip download), matching each to a student by ID,
+/// username, email name or name, in the file's name or the folder it sits in.
 #[tauri::command]
 fn work_match(state: State<AppState>, assignment_id: i64, paths: Vec<String>) -> Result<MatchResult> {
+    let mut skipped = Vec::new();
+    let found = incoming::expand(&paths, &mut skipped)?;
     with(&state, |p| {
         let students = p.student_list()?;
         let mut matched = Vec::new();
         let mut unmatched = Vec::new();
-        for f in &paths {
-            let name = Path::new(f).file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-            match match_student(&name, &students) {
-                Some(id) => matched.push(p.work_add(assignment_id, id, Path::new(f))?),
-                None => unmatched.push(f.clone()),
+        for inc in found {
+            match match_student(&inc.match_text(), &students) {
+                Some(id) => matched.push(add_incoming(p, assignment_id, id, &inc)?),
+                None => unmatched.push(inc),
             }
         }
-        Ok(MatchResult { matched, unmatched })
+        Ok(MatchResult { matched, unmatched, skipped })
     })
+}
+
+fn add_incoming(p: &Project, assignment_id: i64, student_id: i64, inc: &Incoming) -> Result<WorkFile> {
+    match inc.entry {
+        None => p.work_add(assignment_id, student_id, Path::new(&inc.path)),
+        Some(_) => p.work_add_bytes(assignment_id, student_id, &inc.file_name(), &inc.read()?),
+    }
+}
+
+/// Adds papers the window was given back from `work_match` to the student the instructor chose for them.
+#[tauri::command]
+fn work_add_incoming(state: State<AppState>, assignment_id: i64, student_id: i64, items: Vec<Incoming>) -> Result<Vec<WorkFile>> {
+    with(&state, |p| items.iter().map(|i| add_incoming(p, assignment_id, student_id, i)).collect())
+}
+
+#[tauri::command]
+fn work_move(state: State<AppState>, id: i64, student_id: i64) -> Result<WorkFile> {
+    with(&state, |p| p.work_move(id, student_id))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuickResult {
+    course: CourseInfo,
+    assignment_id: i64,
+    papers: usize,
+    students: usize,
+    skipped: Vec<String>,
+}
+
+/// Quick grade: a course with no name to think of and no roster. It is made in Documents/OpenStage Grade, with one assignment, and
+/// every paper becomes a student labelled from its file name (or the folder or name a learning management system gave it). Papers
+/// that carry the same label (one student's several files) go to the same student.
+#[tauri::command]
+fn quick_grade(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Result<QuickResult> {
+    let mut skipped = Vec::new();
+    let found = incoming::expand(&paths, &mut skipped)?;
+    if found.is_empty() {
+        return Err("No papers were found in what you picked. The app takes Word, PDF, text, image, audio and video files, folders of them, or a .zip.".into());
+    }
+    let stamp: String = rusqlite::Connection::open_in_memory()
+        .and_then(|c| c.query_row("SELECT strftime('%Y-%m-%d %H%M', 'now', 'localtime')", [], |r| r.get(0)))
+        .map_err(project::err)?;
+    let base = app.path().document_dir().map_err(|e| format!("Your Documents folder could not be found: {e}"))?.join("OpenStage Grade");
+    let mut dir = base.join(format!("Quick grade {stamp}"));
+    let mut n = 2;
+    while dir.exists() {
+        dir = base.join(format!("Quick grade {stamp} ({n})"));
+        n += 1;
+    }
+    let p = Project::create(&dir, &format!("Quick grade {stamp}"))?;
+    add_starter_comments(&p)?;
+    let a = p.assignment_create("Papers", None)?;
+    let (papers, students) = papers_as_students(&p, a.id, &found, &mut skipped)?;
+    allow_originals(&app, &p.dir);
+    let course = info(&p)?;
+    *state.media.lock().map_err(project::err)? = None;
+    *state.course.lock().map_err(project::err)? = Some(p);
+    Ok(QuickResult { course, assignment_id: a.id, papers, students, skipped })
+}
+
+/// Makes a student for each paper, labelled from its name, and adds the paper. A label that is already a student's name (another
+/// file of the same student, or a student added before) goes to that student. Returns the papers added and the students made.
+fn papers_as_students(p: &Project, assignment_id: i64, found: &[Incoming], skipped: &mut Vec<String>) -> Result<(usize, usize)> {
+    let mut ids: Vec<(String, i64)> = p.student_list()?.into_iter().filter_map(|s| s.id.map(|id| (s.name, id))).collect();
+    let before = ids.len();
+    let mut papers = 0;
+    for inc in found {
+        let label = incoming::student_label(inc);
+        let sid = match ids.iter().find(|(l, _)| l.eq_ignore_ascii_case(&label)) {
+            Some((_, id)) => *id,
+            None => {
+                let id = p.student_save(&Student::named(&label))?;
+                ids.push((label, id));
+                id
+            }
+        };
+        match add_incoming(p, assignment_id, sid, inc) {
+            Ok(_) => papers += 1,
+            Err(e) => skipped.push(format!("{} ({e})", inc.label)),
+        }
+    }
+    Ok((papers, ids.len() - before))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AsStudentsResult {
+    papers: usize,
+    students: usize,
+    skipped: Vec<String>,
+}
+
+/// For a course with no roster: each paper picked becomes a student, labelled from its name.
+#[tauri::command]
+fn work_add_as_students(state: State<AppState>, assignment_id: i64, paths: Vec<String>) -> Result<AsStudentsResult> {
+    let mut skipped = Vec::new();
+    let found = incoming::expand(&paths, &mut skipped)?;
+    let (papers, students) = with(&state, |p| papers_as_students(p, assignment_id, &found, &mut skipped))?;
+    Ok(AsStudentsResult { papers, students, skipped })
 }
 
 fn tokens(s: &str) -> Vec<String> {
@@ -637,6 +807,76 @@ fn read_csv_raw(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>)> {
     let headers = rdr.headers().map_err(project::err)?.iter().map(str::to_string).collect();
     let rows = rdr.records().filter_map(|r| r.ok()).map(|r| r.iter().map(str::to_string).collect()).collect();
     Ok((headers, rows))
+}
+
+/// The starter comment library shipped with the app, as a table with its headings. Jason's file, `templates/starter-comments.csv`.
+const STARTER_COMMENTS: &str = include_str!("../../templates/starter-comments.csv");
+
+fn starter_table() -> Result<crate::office::Table> {
+    let mut rdr = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(STARTER_COMMENTS.as_bytes());
+    rdr.records().map(|r| r.map(|r| r.iter().map(str::to_string).collect()).map_err(project::err)).collect()
+}
+
+/// Adds the starter comments to a course's library, leaving out any it already has. Returns how many were added.
+fn add_starter_comments(p: &Project) -> Result<usize> {
+    import_comments(p, &starter_table()?, None)
+}
+
+#[tauri::command]
+fn comment_add_starters(state: State<AppState>) -> Result<usize> {
+    with(&state, |p| add_starter_comments(p))
+}
+
+/// A sample of the file layout an import reads: "comments" (a comment library) or "rubric" (a rubric grid), as CSV, Excel or Word by
+/// the file's extension. The instructor fills it in and imports it.
+#[tauri::command]
+fn sample_file(kind: String, path: String) -> Result<()> {
+    let t = |rows: &[&[&str]]| -> crate::office::Table { rows.iter().map(|r| r.iter().map(|c| c.to_string()).collect()).collect() };
+    let (sheet, note, table) = match kind.as_str() {
+        "comments" => (
+            "Comment library",
+            "One comment per row. Text is needed; Code (a short word to find it by), Title and Tags are optional. Text is kept exactly as typed. Delete these sample rows and add your own, then import the file.",
+            t(&[
+                &["Code", "Title", "Text", "Tags"],
+                &["thesis", "Thesis is vague", "Your thesis names a topic but not a claim. Finish the sentence \"In this paper I argue that...\"", "thesis"],
+                &["cite", "Cite sources", "Add an in-text citation (author, year) for every idea that comes from a source.", "apa,sources"],
+                &["good", "Strong work", "This is thoughtful, careful work. You clearly engaged with the material.", "praise"],
+            ]),
+        ),
+        "rubric" => (
+            "Rubric",
+            "Criteria down the left, levels across the top with their points in brackets, a description in each cell. Put a criterion's description on a second line of its cell. Points can also go in the cells (for example, 18-20 pts). Replace the samples with your own rubric, then import the file.",
+            t(&[
+                &["Criteria", "Exemplary (4)", "Proficient (3)", "Developing (2)", "Beginning (1)"],
+                &["Thesis
+States the paper's main claim", "Clear, specific and arguable.", "Clear but broad.", "A topic, not a claim.", "Missing."],
+                &["Evidence
+Supports each claim with sources", "Strong, varied and explained.", "Adequate and mostly explained.", "Thin or not explained.", "None."],
+                &["Organization", "Logical, with clear transitions.", "Mostly logical.", "Hard to follow in places.", "No clear order."],
+            ]),
+        ),
+        _ => return Err("Unknown sample.".into()),
+    };
+    write_table(Path::new(&path), sheet, note, &table)
+}
+
+/// Writes a table as CSV (with a byte-order mark, so Excel reads it as UTF-8), Excel or Word, by the file's extension.
+fn write_table(p: &Path, sheet: &str, note: &str, table: &crate::office::Table) -> Result<()> {
+    match work::kind_of(p).as_str() {
+        "xlsx" => crate::office::write_xlsx(p, sheet, table),
+        "docx" => crate::office::write_docx(p, sheet, note, table),
+        _ => {
+            let mut buf = vec![0xEF, 0xBB, 0xBF];
+            {
+                let mut w = csv::WriterBuilder::new().terminator(csv::Terminator::CRLF).from_writer(&mut buf);
+                for row in table {
+                    w.write_record(row).map_err(project::err)?;
+                }
+                w.flush().map_err(project::err)?;
+            }
+            std::fs::write(p, buf).map_err(project::err)
+        }
+    }
 }
 
 /// Exports the library as CSV, Excel or Word, by the file's extension.
@@ -1275,6 +1515,52 @@ pub fn ai_chosen(rubric: &Rubric, sheet: &GradeSheet) -> Vec<ai::Chosen> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn starter_comments_are_added_once_and_exactly_as_written() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::create(&d.path().join("c"), "C").unwrap();
+        let table = starter_table().unwrap();
+        assert!(table.len() > 60);
+        let n = add_starter_comments(&p).unwrap();
+        assert_eq!(n, table.len() - 1);
+        assert_eq!(add_starter_comments(&p).unwrap(), 0, "a second run adds nothing");
+        let lib = p.comment_list().unwrap();
+        for row in &table[1..] {
+            let c = lib.iter().find(|c| c.text == row[2]).expect("every starter is in the library, byte for byte");
+            assert_eq!(c.code, row[0], "codes are kept");
+        }
+        assert!(table.iter().all(|r| !r[2].contains('\u{2014}')), "no em dashes");
+    }
+
+    #[test]
+    fn sample_files_import_back() {
+        let d = tempfile::tempdir().unwrap();
+        for ext in ["csv", "xlsx", "docx"] {
+            let path = d.path().join(format!("rubric.{ext}"));
+            sample_file("rubric".into(), path.display().to_string()).unwrap();
+            let tables = rubric_import::tables_in(&path).unwrap();
+            let r = rubric_import::interpret(&tables[0].1, "Sample", false).unwrap();
+            assert_eq!(r.rubric.criteria.len(), 3, "{ext}");
+            assert_eq!(r.rubric.criteria[0].description, "States the paper's main claim", "{ext}");
+            assert_eq!(r.rubric.criteria[0].max, 4_000, "{ext}");
+            assert!(r.notes.is_empty(), "{ext}: {:?}", r.notes);
+
+            let cpath = d.path().join(format!("comments.{ext}"));
+            sample_file("comments".into(), cpath.display().to_string()).unwrap();
+            let p = Project::create(&d.path().join(format!("c-{ext}")), "C").unwrap();
+            let table = match ext {
+                "xlsx" => crate::office::read_xlsx(&cpath).unwrap(),
+                "docx" => crate::office::comments_from_docx(&cpath).unwrap(),
+                _ => {
+                    let (h, mut rows) = read_csv_raw(&cpath).unwrap();
+                    rows.insert(0, h);
+                    rows
+                }
+            };
+            assert_eq!(import_comments(&p, &table, None).unwrap(), 3, "{ext}");
+        }
+    }
 
     #[test]
     fn annotated_copy_from_a_locked_course() {

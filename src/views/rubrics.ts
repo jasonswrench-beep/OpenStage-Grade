@@ -5,7 +5,8 @@
 import { api, type Criterion, type Level, type Rubric, type Subrow } from "../api.ts";
 import { evenLevels, formatMilli, letterFor, parseMilli } from "../logic.ts";
 import { go } from "../state.ts";
-import { confirmAction, fail, field, h, queued, status, empty } from "../ui.ts";
+import { confirmAction, fail, field, h, pickSave, queued, status, empty } from "../ui.ts";
+import { copyRubricFromCourse, importRubricFile, saveSampleFile } from "./rubricimport.ts";
 import { importWorkbook } from "./workbook.ts";
 
 export async function rubricsView(main: HTMLElement): Promise<void> {
@@ -14,8 +15,12 @@ export async function rubricsView(main: HTMLElement): Promise<void> {
     h("h1", { tabindex: "-1" }, "Rubrics"),
     h("div", { class: "button-row" },
       h("button", { type: "button", class: "primary", onclick: () => go({ view: "rubric", id: null }) }, "New rubric"),
+      h("button", { type: "button", onclick: () => importRubricFile().catch(fail) }, "Import a rubric from a file…"),
+      h("button", { type: "button", onclick: () => copyRubricFromCourse().catch(fail) }, "Copy from another course…"),
       h("button", { type: "button", onclick: () => importWorkbook().catch(fail) }, "Import from a grading workbook…"),
+      h("button", { type: "button", onclick: () => saveSampleFile("rubric") }, "Get a sample rubric file…"),
     ),
+    h("p", { class: "hint" }, "A rubric file can be Excel, CSV, Word or PDF, laid out as most rubrics are printed: criteria down the left, levels across the top. To use a rubric in another course or share it, open it and choose Save as Excel."),
     list.length
       ? h("div", { class: "table-wrap" },
           h("table", { class: "data" },
@@ -76,9 +81,17 @@ function adoptIds(model: Rubric, saved: Rubric): void {
   });
 }
 
-export async function rubricView(main: HTMLElement, id: number | null): Promise<void> {
+export async function rubricView(main: HTMLElement, id: number | null, assignmentId?: number, attach = false): Promise<void> {
   const model: Rubric = id ? await api.rubricGet(id) : { id: null, name: "New rubric", weighted: false, criteria: [] };
+  const assignment = assignmentId ? (await api.assignmentList()).find((a) => a.id === assignmentId) ?? null : null;
   let timer: number | undefined;
+  let saveFailed = false;
+  // Said on the page, beside the heading, and to screen readers: whether every change so far is safely saved.
+  const saveNote = h("p", { class: "save-note", role: "status" }, id ? "All changes saved." : "");
+  const setNote = (text: string, problem = false) => {
+    saveNote.textContent = text;
+    saveNote.classList.toggle("problem", problem);
+  };
   const totalEl = h("p", { class: "rubric-total", "aria-live": "polite" });
   const updateTotal = () => {
     if (model.weighted) {
@@ -91,14 +104,17 @@ export async function rubricView(main: HTMLElement, id: number | null): Promise<
   const save = (now = false) => {
     updateTotal();
     window.clearTimeout(timer);
+    setNote("Saving…");
     const run = () =>
       queued("rubric", async () => {
         try {
           const saved = await api.rubricSave(structuredClone(model));
           adoptIds(model, saved);
-          const st = document.getElementById("save-state");
-          if (st) st.textContent = "Saved";
+          saveFailed = false;
+          setNote("All changes saved.");
         } catch (e) {
+          saveFailed = true;
+          setNote("Not saved. The last change could not be saved; see the message below.", true);
           fail(e);
         }
       });
@@ -259,13 +275,52 @@ export async function rubricView(main: HTMLElement, id: number | null): Promise<
     save();
     redraw();
   });
+  /** Saves anything waiting, then goes back where the rubric was opened from, saying so. A rubric built for an assignment is given to it. */
+  const finish = async () => {
+    await save(true);
+    if (saveFailed) return;
+    if (assignment && attach && model.id && assignment.rubricId !== model.id) {
+      try {
+        await api.assignmentUpdate({ ...assignment, rubricId: model.id });
+      } catch (e) {
+        fail(e);
+        return;
+      }
+    }
+    status(assignment ? `Rubric "${model.name}" saved${attach ? ` and chosen for ${assignment.name}` : ""}.` : `Rubric "${model.name}" saved.`);
+    go(assignment ? { view: "assignment", id: assignment.id } : { view: "rubrics" });
+  };
+  const doneLabel = assignment ? `Save and return to ${assignment.name}` : "Save and return to Rubrics";
+  const doneBtn = () => h("button", { type: "button", class: "primary", onclick: finish }, doneLabel);
   main.append(
-    h("p", { class: "crumbs" }, h("button", { type: "button", class: "link", onclick: async () => { await save(true); go({ view: "rubrics" }); } }, "Rubrics"), " / "),
-    h("h1", { tabindex: "-1" }, "Rubric builder"),
+    h("p", { class: "crumbs" },
+      assignment
+        ? [h("button", { type: "button", class: "link", onclick: finish }, assignment.name), " / "]
+        : [h("button", { type: "button", class: "link", onclick: finish }, "Rubrics"), " / "],
+    ),
+    h("div", { class: "title-row" }, h("h1", { tabindex: "-1" }, "Rubric builder"), doneBtn()),
+    saveNote,
+    h("p", { class: "hint" }, "Every change is saved as you type. Use the button when you are done to go back."),
     h("div", { class: "grid-form" }, field("Rubric name", nameEl)),
     h("label", { class: "check" }, weighted, " Score with percentage weights (each criterion counts for a share of 100%) instead of points"),
     totalEl,
     body,
+    h("div", { class: "button-row finish-row" },
+      doneBtn(),
+      h("button", {
+        type: "button",
+        onclick: async () => {
+          try {
+            await save(true);
+            if (saveFailed || !model.id) return;
+            const path = await pickSave("Save the rubric as an Excel file", `${model.name.replace(/[\\/:*?"<>|]/g, "")}.xlsx`, ["xlsx"]);
+            if (!path) return;
+            await api.rubricExportXlsx(model.id, path);
+            status(`Saved ${path}. Import it into another course with Rubrics, Import a rubric from a file.`);
+          } catch (e) { fail(e); }
+        },
+      }, "Save as Excel…"),
+    ),
   );
   redraw();
   if (!id) await save(true);

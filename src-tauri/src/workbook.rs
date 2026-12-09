@@ -22,6 +22,12 @@ pub struct RubricMapping {
     pub level: Option<usize>,
     pub score: Option<usize>,
     pub description: Option<usize>,
+    /// The criterion's own description (shown on the form), on any of its lines.
+    #[serde(default)]
+    pub criterion_description: Option<usize>,
+    /// The criterion's weight in percent, for a weighted rubric.
+    #[serde(default)]
+    pub weight: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -55,7 +61,9 @@ pub fn guess_mapping(headers: &[String]) -> RubricMapping {
     m.level = find(headers, &["level", "rating", "performance level", "level name", "mark"], &[m.criterion, m.subrow]);
     m.max = find(headers, &["max", "max pts", "max points", "maximum", "points possible", "possible", "out of", "max score"], &[m.criterion, m.subrow, m.level]);
     m.score = find(headers, &["score", "level score", "points", "pts", "level points", "value"], &[m.criterion, m.subrow, m.level, m.max]);
-    m.description = find(headers, &["description", "descriptor", "level description", "criteria description", "details"], &[m.criterion, m.subrow, m.level, m.max, m.score]);
+    m.criterion_description = find(headers, &["criterion description", "criteria description"], &[m.criterion, m.subrow, m.level, m.max, m.score]);
+    m.description = find(headers, &["description", "descriptor", "level description", "details"], &[m.criterion, m.subrow, m.level, m.max, m.score, m.criterion_description]);
+    m.weight = find(headers, &["weight", "weight (%)", "weight %", "percent", "percentage"], &[m.criterion, m.subrow, m.level, m.max, m.score, m.description, m.criterion_description]);
     m
 }
 
@@ -90,7 +98,7 @@ pub fn sheets(path: &Path) -> Result<Vec<SheetInfo>> {
 }
 
 /// Drops rows with nothing in them and anything above the first row that has text in two or more cells (a title line over the table).
-fn trimmed(table: Table) -> Table {
+pub fn trimmed(table: Table) -> Table {
     let rows: Table = table.into_iter().filter(|r| r.iter().any(|c| !c.trim().is_empty())).collect();
     let start = rows.iter().position(|r| r.iter().filter(|c| !c.trim().is_empty()).count() >= 2).unwrap_or(0);
     rows.into_iter().skip(start).collect()
@@ -180,6 +188,13 @@ pub fn rubric_from(table: &Table, m: &RubricMapping, name: &str) -> Result<Rubri
         if let Some(mx) = cell_milli(&cell(r, m.max)) {
             maxes.push((ci_now, si_now, mx));
         }
+        let cd = cell(r, m.criterion_description);
+        if !cd.is_empty() && criteria[ci_now].description.is_empty() {
+            criteria[ci_now].description = cd;
+        }
+        if let Some(w) = cell_milli(&cell(r, m.weight)) {
+            criteria[ci_now].weight.get_or_insert(w);
+        }
     }
     if criteria.is_empty() {
         return Err("No rubric rows were found. Check that the columns are mapped to the right headings.".into());
@@ -202,7 +217,47 @@ pub fn rubric_from(table: &Table, m: &RubricMapping, name: &str) -> Result<Rubri
             s.levels.sort_by(|a, b| b.score.cmp(&a.score));
         }
     }
-    Ok(Rubric { id: None, name: name.trim().to_string(), weighted: false, criteria })
+    let weighted = criteria.iter().any(|c| c.weight.is_some());
+    if weighted {
+        criteria.iter_mut().for_each(|c| { c.weight.get_or_insert(0); });
+    }
+    Ok(Rubric { id: None, name: name.trim().to_string(), weighted, criteria })
+}
+
+/// A rubric as a table the import reads back: one row per level, with the criterion's description, maximum and weight on its first
+/// row. Saved as an Excel file, it is how a rubric travels to another course or another instructor.
+pub fn rubric_to_table(r: &Rubric) -> Table {
+    let fmt = crate::score::format_milli;
+    let mut t: Table = vec![["Criterion", "Criterion description", "Weight (%)", "Sub-row", "Max", "Level", "Score", "Description"].iter().map(|s| s.to_string()).collect()];
+    for c in &r.criteria {
+        let weight = if r.weighted { c.weight.map(fmt).unwrap_or_default() } else { String::new() };
+        let mut first = true;
+        let mut push = |sub: String, max: String, l: &Level, first: &mut bool| {
+            t.push(vec![
+                c.title.clone(),
+                if *first { c.description.clone() } else { String::new() },
+                if *first { weight.clone() } else { String::new() },
+                sub,
+                max,
+                l.label.clone(),
+                fmt(l.score),
+                l.description.clone(),
+            ]);
+            *first = false;
+        };
+        if c.subrows.is_empty() {
+            for (i, l) in c.levels.iter().enumerate() {
+                push(String::new(), if i == 0 { fmt(c.max) } else { String::new() }, l, &mut first);
+            }
+        } else {
+            for s in &c.subrows {
+                for (i, l) in s.levels.iter().enumerate() {
+                    push(format!("{}. {}", s.letter, s.title), if i == 0 { fmt(s.max) } else { String::new() }, l, &mut first);
+                }
+            }
+        }
+    }
+    t
 }
 
 /// The rubric sheet as the import reads it (blank rows and any title lines above the headings dropped), so column numbers match
@@ -229,7 +284,32 @@ mod tests {
     fn guesses_headings() {
         let h: Vec<String> = ["Criterion", "Part", "Max Pts", "Rating", "Points", "Descriptor"].iter().map(|s| s.to_string()).collect();
         let m = guess_mapping(&h);
-        assert_eq!(m, RubricMapping { criterion: Some(0), subrow: Some(1), max: Some(2), level: Some(3), score: Some(4), description: Some(5) });
+        assert_eq!(m, RubricMapping { criterion: Some(0), subrow: Some(1), max: Some(2), level: Some(3), score: Some(4), description: Some(5), ..Default::default() });
+    }
+
+    #[test]
+    fn a_rubric_saved_as_a_table_reads_back_the_same() {
+        let table = t(&[
+            &["Criterion", "Sub-row", "Max", "Level", "Score", "Description"],
+            &["Introduction", "A. Attention getter", "5", "Strong", "5", "Vivid."],
+            &["", "", "", "Weak", "2.5", "Generic."],
+            &["", "B. Thesis", "5", "Strong", "5", ""],
+            &["Delivery", "", "15", "Excellent", "15", "Polished."],
+            &["", "", "", "Good", "12", "Steady."],
+        ]);
+        let mut r = rubric_from(&table, &guess_mapping(&table[0]), "Speech").unwrap();
+        r.criteria[1].description = "Voice, pace and eye contact.".into();
+        let back_table = rubric_to_table(&r);
+        let back = rubric_from(&back_table, &guess_mapping(&back_table[0]), "Speech").unwrap();
+        assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&r).unwrap());
+        // Weighted rubrics keep their weights.
+        r.weighted = true;
+        r.criteria[0].weight = Some(40_000);
+        r.criteria[1].weight = Some(60_000);
+        let wt = rubric_to_table(&r);
+        let back = rubric_from(&wt, &guess_mapping(&wt[0]), "Speech").unwrap();
+        assert!(back.weighted);
+        assert_eq!(back.criteria.iter().map(|c| c.weight).collect::<Vec<_>>(), vec![Some(40_000), Some(60_000)]);
     }
 
     #[test]

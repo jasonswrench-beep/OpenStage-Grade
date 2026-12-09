@@ -19,6 +19,9 @@ Third-party components built into the program (all permissive licences):
   Unicode-3.0 data licence), aho-corasick, memchr (MIT or Unlicense), tinyvec (MIT, Zlib or Apache 2.0)
 - For local AI assist: llama.cpp and ggml (MIT, copyright the ggml authors), through llama-cpp-2 and llama-cpp-sys-2
   (MIT or Apache 2.0); sha2 (MIT or Apache 2.0); enumflags2, thiserror (MIT or Apache 2.0); tracing (MIT)
+- For reading rubrics from PDF files: pdf-extract, lopdf, adobe-cmap-parser, type1-encoding-parser, pom, ecb (MIT);
+  cff-parser, postscript, euclid, rangemap, weezl, md-5, cbc, aes, block-padding, unicode-bidi, stringprep (MIT or Apache 2.0);
+  encoding_rs (MIT or Apache 2.0, with WHATWG data under BSD 3-Clause); regex in the app as well as the APA review
 - @tauri-apps/api and @tauri-apps/plugin-dialog (MIT or Apache 2.0)
 
 The optional AI model, Qwen3.5 4B by the Qwen team at Alibaba Cloud (Apache License 2.0), in the 4-bit GGUF file made by

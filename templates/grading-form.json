@@ -25,6 +25,6 @@
   "showLevelInScore": true,
   "showCriterionDescription": true,
   "totalLabel": "TOTAL",
-  "additionalTitle": "Additional Comments",
+  "additionalTitle": "Note to the Student",
   "additionalOnNewPage": true
 }

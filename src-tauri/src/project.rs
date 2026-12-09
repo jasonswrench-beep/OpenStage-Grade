@@ -181,6 +181,25 @@ impl Project {
         Ok(Project { dir: dir.to_path_buf(), conn, cipher })
     }
 
+    /// Another course, opened read-only to borrow its rubrics. Rubrics are not student data and are stored unsealed, so a locked course's
+    /// rubrics can be read without its passphrase; nothing that is sealed is read through this.
+    pub fn open_for_rubrics(dir: &Path) -> Result<Project> {
+        let dir = if dir.file_name().is_some_and(|n| n == DB_NAME) { dir.parent().unwrap_or(dir) } else { dir };
+        let db = dir.join(DB_NAME);
+        if !db.is_file() {
+            return Err(format!("No course was found in {}. Pick the course folder (the one that holds {DB_NAME}).", dir.display()));
+        }
+        let conn = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(err)?;
+        if version > FORMAT_VERSION {
+            return Err(format!("That course was saved by a newer OpenStage Grade (format {version}). Update the app to read it."));
+        }
+        if version < FORMAT_VERSION {
+            return Err("That course was saved by an older OpenStage Grade. Open it once in this version (it is updated as it opens), then copy its rubrics.".into());
+        }
+        Ok(Project { dir: dir.to_path_buf(), conn, cipher: None })
+    }
+
     /// True when the course folder holds a locked course (read without opening it).
     pub fn is_locked_at(dir: &Path) -> Result<bool> {
         let conn = Connection::open_with_flags(dir.join(DB_NAME), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
@@ -459,6 +478,22 @@ pub struct Criterion {
     pub weight: Option<Milli>,
     pub levels: Vec<Level>,
     pub subrows: Vec<Subrow>,
+}
+
+impl Rubric {
+    /// The same rubric with no database ids, to be saved as a new one (in this course or another).
+    pub fn as_new(mut self) -> Rubric {
+        self.id = None;
+        for c in &mut self.criteria {
+            c.id = None;
+            c.levels.iter_mut().for_each(|l| l.id = None);
+            for s in &mut c.subrows {
+                s.id = None;
+                s.levels.iter_mut().for_each(|l| l.id = None);
+            }
+        }
+        self
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -770,6 +805,13 @@ pub struct Student {
     pub section: String,
 }
 
+impl Student {
+    /// A student known only by a label (quick grade, where papers come in without a roster).
+    pub fn named(label: &str) -> Student {
+        Student { name: label.to_string(), sort_name: label.to_string(), ..Student::default() }
+    }
+}
+
 impl Project {
     pub fn student_list(&self) -> Result<Vec<Student>> {
         let mut st = self
@@ -874,20 +916,45 @@ impl Project {
     /// sealed and given a random name, since file names often hold the student's name.
     pub fn work_add(&self, assignment_id: i64, student_id: i64, source: &Path) -> Result<WorkFile> {
         let name = source.file_name().ok_or("That is not a file.")?.to_string_lossy().into_owned();
-        let folder = self.dir.join(ORIGINALS).join(assignment_id.to_string()).join(student_id.to_string());
-        std::fs::create_dir_all(&folder).map_err(err)?;
+        if self.cipher.is_some() {
+            let bytes = std::fs::read(source).map_err(|e| format!("{name} could not be read: {e}"))?;
+            return self.work_add_bytes(assignment_id, student_id, &name, &bytes);
+        }
+        // Unlocked: copy the file as it is, without holding a large video in memory.
+        let target = free_name(&self.work_folder(assignment_id, student_id)?, &name);
+        std::fs::copy(source, &target).map_err(|e| format!("{name} could not be copied: {e}"))?;
+        self.work_record(assignment_id, student_id, name, target)
+    }
+
+    /// Adds a paper from its contents (one read from inside a .zip, for instance) under the file name `name`.
+    pub fn work_add_bytes(&self, assignment_id: i64, student_id: i64, name: &str, bytes: &[u8]) -> Result<WorkFile> {
+        let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
+        if name.is_empty() {
+            return Err("That is not a file.".into());
+        }
+        let folder = self.work_folder(assignment_id, student_id)?;
         let target = match &self.cipher {
             Some(c) => {
                 let t = free_name(&folder, &sealed_name());
-                std::fs::write(&t, c.seal_file(&std::fs::read(source).map_err(err)?)?).map_err(err)?;
+                std::fs::write(&t, c.seal_file(bytes)?).map_err(err)?;
                 t
             }
             None => {
                 let t = free_name(&folder, &name);
-                std::fs::copy(source, &t).map_err(err)?;
+                std::fs::write(&t, bytes).map_err(err)?;
                 t
             }
         };
+        self.work_record(assignment_id, student_id, name, target)
+    }
+
+    fn work_folder(&self, assignment_id: i64, student_id: i64) -> Result<PathBuf> {
+        let folder = self.dir.join(ORIGINALS).join(assignment_id.to_string()).join(student_id.to_string());
+        std::fs::create_dir_all(&folder).map_err(err)?;
+        Ok(folder)
+    }
+
+    fn work_record(&self, assignment_id: i64, student_id: i64, name: String, target: PathBuf) -> Result<WorkFile> {
         let rel = target.strip_prefix(&self.dir).map_err(err)?.to_string_lossy().replace('\\', "/");
         self.conn
             .execute(
@@ -943,6 +1010,31 @@ impl Project {
         self.conn.execute("DELETE FROM work_files WHERE id = ?1", params![id]).map_err(err)?;
         let _ = std::fs::remove_file(&w.path);
         Ok(())
+    }
+
+    /// Gives a paper to another student of the same assignment (it was matched to the wrong one). The copy moves to that student's
+    /// folder; scores and comments already entered stay with the student they were given to.
+    pub fn work_move(&self, id: i64, student_id: i64) -> Result<WorkFile> {
+        let w = self.work_get(id)?;
+        if w.student_id == student_id {
+            return Ok(w);
+        }
+        self.conn.query_row("SELECT id FROM students WHERE id = ?1", params![student_id], |r| r.get::<_, i64>(0)).map_err(|_| "That student is no longer in the course.".to_string())?;
+        let from = PathBuf::from(&w.path);
+        let folder = self.dir.join(ORIGINALS).join(w.assignment_id.to_string()).join(student_id.to_string());
+        std::fs::create_dir_all(&folder).map_err(err)?;
+        let file = from.file_name().ok_or("That file is no longer in the course.")?.to_string_lossy().into_owned();
+        let target = free_name(&folder, &file);
+        std::fs::rename(&from, &target).map_err(|e| format!("The copy of {} could not be moved: {e}", w.original_name))?;
+        let rel = target.strip_prefix(&self.dir).map_err(err)?.to_string_lossy().replace('\\', "/");
+        if let Err(e) = self.conn.execute(
+            "UPDATE work_files SET student_id = ?1, rel_path = ?2 WHERE id = ?3",
+            params![student_id, self.put("work_files.rel_path", &rel)?, id],
+        ) {
+            let _ = std::fs::rename(&target, &from);
+            return Err(err(e));
+        }
+        self.work_get(id)
     }
 
     fn work_paths_for_student(&self, student_id: i64) -> Result<Vec<PathBuf>> {
@@ -1738,6 +1830,47 @@ mod tests {
         p.work_remove(w1.id).unwrap();
         assert!(!Path::new(&w1.path).exists());
         assert!(src.exists());
+    }
+
+    #[test]
+    fn a_paper_moves_to_another_student() {
+        let (d, p) = temp();
+        let src = d.path().join("essay.txt");
+        std::fs::write(&src, "mine").unwrap();
+        let wrong = p.student_save(&Student::named("Wrong")).unwrap();
+        let right = p.student_save(&Student::named("Right")).unwrap();
+        let a = p.assignment_create("A", None).unwrap();
+        let w = p.work_add(a.id, wrong, &src).unwrap();
+        let moved = p.work_move(w.id, right).unwrap();
+        assert_eq!(moved.student_id, right);
+        assert!(!Path::new(&w.path).exists());
+        assert_eq!(std::fs::read_to_string(&moved.path).unwrap(), "mine");
+        assert!(moved.path.replace('\\', "/").contains(&format!("/{}/{right}/", a.id)));
+        assert!(p.work_move(w.id, 9999).is_err());
+        let from_bytes = p.work_add_bytes(a.id, right, "zipped/folder/draft.docx", b"bytes").unwrap();
+        assert_eq!(from_bytes.original_name, "draft.docx");
+    }
+
+    #[test]
+    fn rubrics_are_borrowed_from_a_locked_course_without_its_passphrase() {
+        let d = tempfile::tempdir().unwrap();
+        let other_dir = d.path().join("other");
+        let mut other = Project::create(&other_dir, "Last term").unwrap();
+        let saved = other.rubric_save(&sample_rubric()).unwrap();
+        other.student_save(&Student::named("Secret Name")).unwrap();
+        other.lock("a long passphrase").unwrap();
+        drop(other);
+        let borrowed = Project::open_for_rubrics(&other_dir.join(DB_NAME)).unwrap();
+        let list = borrowed.rubric_list().unwrap();
+        assert_eq!(list.len(), 1);
+        let copy = borrowed.rubric_get(saved.id.unwrap()).unwrap().as_new();
+        assert!(copy.id.is_none() && copy.criteria.iter().all(|c| c.id.is_none() && c.levels.iter().all(|l| l.id.is_none())));
+        // Student data stays sealed: reading it this way fails instead of showing it.
+        assert!(borrowed.student_list().is_err() || borrowed.student_list().unwrap().iter().all(|s| s.name != "Secret Name"));
+        let (_d2, mut mine) = temp();
+        let made = mine.rubric_save(&copy).unwrap();
+        assert_eq!(made.criteria.len(), saved.criteria.len());
+        assert!(Project::open_for_rubrics(d.path()).is_err());
     }
 
     #[test]

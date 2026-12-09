@@ -9,7 +9,8 @@ export type Route =
   | { view: "assignment"; id: number }
   | { view: "roster" }
   | { view: "rubrics" }
-  | { view: "rubric"; id: number | null }
+  /** `assignmentId`: the assignment the rubric was opened from, to return to (and, with `attach`, to give a new rubric to). */
+  | { view: "rubric"; id: number | null; assignmentId?: number; attach?: boolean }
   | { view: "comments" }
   | { view: "grade"; assignmentId: number; studentId: number }
   | { view: "settings" };

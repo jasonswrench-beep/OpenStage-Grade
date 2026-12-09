@@ -21,6 +21,9 @@ export interface Student {
   sisId: string; email: string; username: string; lmsId: string; section: string;
 }
 export interface WorkFile { id: number; assignmentId: number; studentId: number; originalName: string; path: string }
+/** A paper found in picked files, folders or .zip files, not yet added. `label` is what the instructor sees. */
+export interface Incoming { path: string; entry: string | null; label: string }
+export interface QuickResult { course: CourseInfo; assignmentId: number; papers: number; students: number; skipped: string[] }
 export interface Para {
   text: string; style: string | null; headingLevel: number | null; alignment: string | null;
   firstLineIndentTwips: number | null; hangingIndentTwips: number | null; lineSpacing: number | null;
@@ -38,6 +41,11 @@ export interface Total { criteria: CriterionResult[]; value: Milli; possible: Mi
 /** Column numbers (0-based) on a workbook's rubric sheet. */
 export interface RubricMapping { criterion: number | null; subrow: number | null; max: number | null; level: number | null; score: number | null; description: number | null }
 export interface SheetInfo { name: string; rows: number; headers: string[]; preview: string[][]; kind: string; mapping: RubricMapping }
+/** One table found in a rubric file. */
+export interface RubricSource { name: string; rows: number }
+/** What a table in a rubric file reads as: the rubric, the layout found, and notes on anything guessed. */
+export interface RubricReading { rubric: Rubric; layout: "grid" | "rows"; notes: string[] }
+export interface OtherCourse { course: string; dir: string; rubrics: RubricSummary[] }
 export interface WorkbookReport { rubricId: number | null; criteria: number; levels: number; comments: number }
 /** Dual scoring: both reads and which one goes to the gradebook ("strict", "liberal" or "final"). */
 export interface DualTotals { strict: Total; liberal: Total; useRead: string; useDefault: boolean; finalScore: Milli | null }
@@ -76,6 +84,11 @@ export const api = {
   rubricSave: (rubric: Rubric) => invoke<Rubric>("rubric_save", { rubric }),
   rubricDuplicate: (id: number, name: string) => invoke<Rubric>("rubric_duplicate", { id, name }),
   rubricDelete: (id: number) => invoke<void>("rubric_delete", { id }),
+  rubricOtherCourse: (path: string) => invoke<OtherCourse>("rubric_other_course", { path }),
+  rubricCopyFrom: (path: string, ids: number[]) => invoke<Rubric[]>("rubric_copy_from", { path, ids }),
+  rubricExportXlsx: (id: number, path: string) => invoke<void>("rubric_export_xlsx", { id, path }),
+  rubricFileTables: (path: string) => invoke<RubricSource[]>("rubric_file_tables", { path }),
+  rubricFileRead: (path: string, index: number, transpose: boolean, name: string) => invoke<RubricReading>("rubric_file_read", { path, index, transpose, name }),
 
   assignmentList: () => invoke<Assignment[]>("assignment_list"),
   assignmentCreate: (name: string, rubricId: number | null) => invoke<Assignment>("assignment_create", { name, rubricId }),
@@ -90,8 +103,15 @@ export const api = {
 
   workList: (assignmentId: number) => invoke<WorkFile[]>("work_list", { assignmentId }),
   workAdd: (assignmentId: number, studentId: number, paths: string[]) => invoke<WorkFile[]>("work_add", { assignmentId, studentId, paths }),
-  workMatch: (assignmentId: number, paths: string[]) => invoke<{ matched: WorkFile[]; unmatched: string[] }>("work_match", { assignmentId, paths }),
+  /** Files, folders or .zip downloads; papers are matched to students by the names in them. */
+  workMatch: (assignmentId: number, paths: string[]) => invoke<{ matched: WorkFile[]; unmatched: Incoming[]; skipped: string[] }>("work_match", { assignmentId, paths }),
+  workAddIncoming: (assignmentId: number, studentId: number, items: Incoming[]) => invoke<WorkFile[]>("work_add_incoming", { assignmentId, studentId, items }),
+  workMove: (id: number, studentId: number) => invoke<WorkFile>("work_move", { id, studentId }),
   workRemove: (id: number) => invoke<void>("work_remove", { id }),
+  /** No roster: each paper becomes a student, labelled from its file name (or the name a learning management system gave it). */
+  workAddAsStudents: (assignmentId: number, paths: string[]) => invoke<{ papers: number; students: number; skipped: string[] }>("work_add_as_students", { assignmentId, paths }),
+  /** Quick grade: a course in Documents/OpenStage Grade with one assignment and a student for each paper (no roster needed). */
+  quickGrade: (paths: string[]) => invoke<QuickResult>("quick_grade", { paths }),
   workView: (id: number) => invoke<View>("work_view", { id }),
 
   gradeGet: (assignmentId: number, studentId: number) => invoke<GradeSheet>("grade_get", { assignmentId, studentId }),
@@ -136,6 +156,8 @@ export const api = {
   commentRestore: (id: number, versionId: number) => invoke<Comment>("comment_restore", { id, versionId }),
   commentDuplicates: () => invoke<{ a: number; b: number; similarity: number }[]>("comment_duplicates"),
   commentImport: (path: string) => invoke<number>("comment_import", { path }),
+  commentAddStarters: () => invoke<number>("comment_add_starters"),
+  sampleFile: (kind: "comments" | "rubric", path: string) => invoke<void>("sample_file", { kind, path }),
   commentExport: (path: string) => invoke<number>("comment_export", { path }),
 
   profileList: () => invoke<Profile[]>("profile_list"),

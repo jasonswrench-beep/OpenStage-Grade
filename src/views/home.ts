@@ -4,6 +4,7 @@
 import { api, NEEDS_PASSPHRASE, type CourseInfo } from "../api.ts";
 import { app, go, prefs } from "../state.ts";
 import { dialog, errorText, fail, field, h, pickFolder, status, empty } from "../ui.ts";
+import { pickPapers, skippedList } from "./papers.ts";
 
 export async function opened(info: CourseInfo): Promise<void> {
   app.course = info;
@@ -100,16 +101,57 @@ async function createCourse(): Promise<void> {
   ]);
 }
 
+/** Quick grade: pick papers, and grade them with no course name and no roster. */
+async function quickGrade(): Promise<void> {
+  let paths: string[] = [];
+  const pick = (from: "files" | "folder") => async () => {
+    paths = await pickPapers(from, from === "folder" ? "A folder of student papers" : "Student papers, or a .zip download from your learning management system");
+    if (paths.length) document.querySelector<HTMLButtonElement>("dialog .dlg-actions button.primary")?.click();
+  };
+  await dialog("Quick grade", h("div", {},
+    h("p", {}, "Grade a stack of papers without naming a course or typing a roster. Each paper becomes a student, named from its file name (or the student name a learning management system put in it). You can rename them later, or never."),
+    h("p", {}, "The papers are copied into a new folder under Documents, in OpenStage Grade. Your own files are not changed."),
+    h("div", { class: "button-row" },
+      h("button", { type: "button", onclick: pick("files") }, "Choose papers or a .zip…"),
+      h("button", { type: "button", onclick: pick("folder") }, "Choose a folder…"),
+    ),
+  ), [
+    { label: "Start grading", primary: true, run: () => { if (!paths.length) { status("Choose the papers first.", "error"); return true; } } },
+    { label: "Cancel", run: () => { paths = []; } },
+  ]);
+  if (!paths.length) return;
+  status("Copying the papers…");
+  try {
+    const r = await api.quickGrade(paths);
+    app.course = r.course;
+    prefs.addRecent(r.course.dir);
+    status(`Ready: ${r.papers} paper(s) for ${r.students} student(s). Next, choose or build a rubric.`);
+    if (r.skipped.length) await dialog("Some files were left out", h("div", {}, skippedList(r.skipped)), [{ label: "OK", primary: true, run: () => undefined }]);
+    await go({ view: "assignment", id: r.assignmentId });
+  } catch (e) {
+    fail(e);
+  }
+}
+
 export async function homeView(main: HTMLElement): Promise<void> {
   const recent = prefs.recent;
   main.append(
     h("h1", { tabindex: "-1" }, "Welcome to OpenStage Grade"),
     h("p", { class: "lede" }, "Grade student work against a rubric. Every file, score and comment stays on this computer."),
-    h(
-      "div",
-      { class: "button-row" },
-      h("button", { type: "button", class: "primary", onclick: createCourse }, "New course…"),
-      h("button", { type: "button", onclick: () => openCourse() }, "Open course…"),
+    h("div", { class: "start-choices" },
+      h("section", { class: "panel" },
+        h("h2", {}, "Grade a stack of papers now"),
+        h("p", {}, "No course name, no roster. Pick the papers, choose a rubric, and start."),
+        h("button", { type: "button", class: "primary", onclick: quickGrade }, "Quick grade…"),
+      ),
+      h("section", { class: "panel" },
+        h("h2", {}, "Set up a course"),
+        h("p", {}, "For a whole term: a roster, several assignments, grade files for your learning management system."),
+        h("div", { class: "button-row" },
+          h("button", { type: "button", onclick: createCourse }, "New course…"),
+          h("button", { type: "button", onclick: () => openCourse() }, "Open course…"),
+        ),
+      ),
     ),
     recent.length === 0
       ? empty("empty-courses", "No courses yet. Start with New course, or open a course folder you already have.")

@@ -61,7 +61,7 @@ async function render(route: Route): Promise<void> {
       case "assignment": await assignmentView(main, route.id); break;
       case "roster": await rosterView(main); break;
       case "rubrics": await rubricsView(main); break;
-      case "rubric": await rubricView(main, route.id); break;
+      case "rubric": await rubricView(main, route.id, route.assignmentId, route.attach ?? false); break;
       case "comments": await commentsView(main); break;
       case "grade": await gradeView(main, route.assignmentId, route.studentId); break;
       case "settings": await settingsView(main); break;

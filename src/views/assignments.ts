@@ -6,8 +6,9 @@ import { formatFixed, formatMilli, gradingStatus } from "../logic.ts";
 import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, icon, pickFiles, pickFolder, pickSave, status, empty } from "../ui.ts";
-
-const WORK_EXTS = ["docx", "pdf", "txt", "md", "png", "jpg", "jpeg", "gif", "webp", "mp3", "m4a", "aac", "wav", "ogg", "oga", "opus", "flac", "mp4", "m4v", "webm", "mov"];
+import { addMatchedPapers, movePaper, pickPapers, skippedList, WORK_EXTS } from "./papers.ts";
+import { assignmentSteps, courseIntro } from "./guide.ts";
+import { copyRubricFromCourse, importRubricFile } from "./rubricimport.ts";
 
 export async function assignmentsView(main: HTMLElement): Promise<void> {
   const [list, rubrics] = await Promise.all([api.assignmentList(), api.rubricList()]);
@@ -50,7 +51,7 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
             ),
           ),
         )
-      : empty("empty-students", "No assignments yet. Add one below. If you have no rubric yet, build one under Rubrics first, or add it later."),
+      : h("div", {}, courseIntro(), empty("empty-students", "No assignments yet. Add one below; you can choose its rubric now or later.")),
     form,
   );
 }
@@ -82,6 +83,7 @@ export async function assignmentView(main: HTMLElement, id: number): Promise<voi
   main.append(
     h("p", { class: "crumbs" }, h("button", { type: "button", class: "link", onclick: () => go({ view: "assignments" }) }, "Assignments"), " / "),
     h("h1", { tabindex: "-1" }, a.name),
+    assignmentSteps(a, rubrics, rows, files, () => importRubricFile(a.id).catch(fail), () => copyRubricFromCourse(a.id).catch(fail)),
     settingsSection(a, rubrics),
     studentsSection(a, rows, files),
     exportSection(a, profiles, rows),
@@ -150,11 +152,39 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
       {},
       rows.map((r) => {
         const mine = files.filter((f) => f.studentId === r.studentId);
+        const fileLine = (f: WorkFile, i: number) => {
+          const label = a.blind ? `Work file ${i + 1}` : f.originalName;
+          return h("li", {},
+            h("span", { class: "file-name" }, label), " ",
+            h("button", {
+              type: "button", class: "small", "aria-label": `Move ${label} to another student`,
+              onclick: async () => {
+                try {
+                  if (await movePaper(f, label, rows)) {
+                    status(`Moved ${label}.`);
+                    go({ view: "assignment", id: a.id });
+                  }
+                } catch (e) { fail(e); }
+              },
+            }, "Move…"),
+            h("button", {
+              type: "button", class: "small danger", "aria-label": `Remove ${label} from ${r.name}`,
+              onclick: async () => {
+                if (!(await confirmAction(`Remove ${label} from ${r.name}? The course's copy is deleted; the file you added it from is not touched.`, "Remove"))) return;
+                try {
+                  await api.workRemove(f.id);
+                  status(`Removed ${label}.`);
+                  go({ view: "assignment", id: a.id });
+                } catch (e) { fail(e); }
+              },
+            }, "Remove"),
+          );
+        };
         return h(
           "tr",
           {},
           h("th", { scope: "row" }, r.name),
-          h("td", {}, mine.length ? (a.blind ? `${mine.length} file${mine.length > 1 ? "s" : ""}` : mine.map((f) => f.originalName).join(", ")) : h("span", { class: "state state-missing" }, icon("status-missing"), "Missing")),
+          h("td", {}, mine.length ? h("ul", { class: "file-list" }, mine.map(fileLine)) : h("span", { class: "state state-missing" }, icon("status-missing"), "Missing")),
           h("td", {}, statusCell(r)),
           h("td", { class: "num" }, r.total && r.scoredRows ? `${formatFixed(r.total.value, a.decimals)}${r.total.weighted ? "%" : ""} / ${formatMilli(r.total.possible)}${r.total.weighted ? "%" : ""}` : "—"),
           h(
@@ -182,26 +212,28 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
       }),
     ),
   );
-  const matchBtn = h("button", {
+  const addBtn = (from: "files" | "folder", label: string) => h("button", {
     type: "button",
     onclick: async () => {
-      const paths = await pickFiles("Student work files (names should include the student's name, ID or username)", WORK_EXTS);
+      const paths = await pickPapers(from, from === "folder" ? "A folder of student papers" : "Student papers, or a .zip download from your learning management system");
       if (!paths.length) return;
       try {
-        const r = await api.workMatch(a.id, paths);
-        if (r.unmatched.length) {
-          await dialog(
-            "Some files did not match a student",
-            h("div", {}, h("p", {}, `${r.matched.length} file(s) were matched. These were not, because their names point to no student or to more than one. Add them from a student's row with Add file.`), h("ul", {}, r.unmatched.map((u) => h("li", {}, u)))),
-            [{ label: "OK", primary: true, run: () => undefined }],
-          );
-        } else status(`Matched all ${r.matched.length} file(s).`);
+        if (rows.length) await addMatchedPapers(a, rows, paths);
+        else {
+          const r = await api.workAddAsStudents(a.id, paths);
+          status(`Added ${r.papers} paper(s) as ${r.students} student(s), named from the file names. Rename them under Roster whenever you like.`);
+          if (r.skipped.length) await dialog("Papers added, with some left out", h("div", {}, skippedList(r.skipped)), [{ label: "OK", primary: true, run: () => undefined }]);
+        }
         go({ view: "assignment", id: a.id });
       } catch (e) {
         fail(e);
       }
     },
-  }, "Add work files and match to students…");
+  }, label);
+  const matchBtn = h("div", { class: "button-row" },
+    addBtn("files", rows.length ? "Add papers (files or a .zip)…" : "Add papers, one student per paper…"),
+    addBtn("folder", "Add a folder of papers…"),
+  );
   const sheetBtn = a.rubricId
     ? h("button", {
         type: "button",
@@ -219,7 +251,13 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
     { "aria-labelledby": "students-h" },
     h("h2", { id: "students-h" }, "Students"),
     !a.rubricId ? h("p", { class: "notice" }, "Choose a rubric in Assignment settings before grading.") : null,
-    rows.length ? h("div", { class: "button-row" }, matchBtn, sheetBtn) : empty("empty-students", "No students yet. Import a roster under Roster."),
+    rows.length
+      ? h("div", {},
+          h("p", { class: "hint" }, "Papers are matched to students by the name, ID or username in the file or folder name, as learning management system downloads have them. Any that cannot be matched are listed so you can choose the student."),
+          matchBtn, sheetBtn)
+      : h("div", {},
+          empty("empty-students", "No students yet. Import a roster under Roster to match papers to names, or add the papers now and each one becomes a student named from its file name. That works for anonymised downloads too."),
+          matchBtn),
     rows.length ? h("div", { class: "table-wrap" }, table) : null,
   );
 }

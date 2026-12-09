@@ -324,8 +324,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }
   }
 
-  /** Where a chosen comment goes: the comment box last worked in, or Additional comments. */
-  const boxName = (box: HTMLTextAreaElement) => box.getAttribute("aria-label") ?? "Additional comments";
+  /** Where a chosen comment goes: the comment box last worked in, or the note to the student. */
+  const boxName = (box: HTMLTextAreaElement) => box.getAttribute("aria-label") ?? "Note to the student";
   function insertComment(lib: Comment | null, apa: PaletteComment | null): void {
     const box = target ?? additional;
     const at = box.selectionStart ?? box.value.length;
@@ -419,7 +419,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     if (!stamps.length) stampList.append(h("li", { class: "hint" }, "No timed comments yet. Press Alt+T while playing to add one."));
   }
   additional.addEventListener("input", drawStamps);
-  /** Pauses the player and starts a new line in Additional comments with the current time, ready to type or to insert a /code. */
+  /** Pauses the player and starts a new line in the note to the student with the current time, ready to type or to insert a /code. */
   function stampComment(): void {
     if (!player) return status("Open an audio or video file first.");
     player.pause();
@@ -429,7 +429,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     additional.setSelectionRange(additional.value.length, additional.value.length);
     additional.dispatchEvent(new Event("input"));
     reveal(additional);
-    status(`Added ${stamp.trim()} to Additional comments. Type the comment, or a slash and a code.`);
+    status(`Added ${stamp.trim()} to the note to the student. Type the comment, or a slash and a code.`);
   }
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
@@ -658,9 +658,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
               additional.dispatchEvent(new Event("input"));
               draftBox.hidden = true;
               reveal(additional);
-              status("Added the draft to Additional comments.");
+              status("Added the draft to the note to the student.");
             },
-          }, "Add to Additional comments"),
+          }, "Add to the note to the student"),
           h("button", { type: "button", onclick: () => { draftBox.hidden = true; draftBtn.focus(); } }, "Discard"),
         ),
       );
@@ -742,7 +742,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     citeOut,
   );
   const feedbackBody = h("div", {},
-    field("Additional comments", additional, "Shown on the last page of the PDF form and in feedback exports. Timed comments from audio and video go here too."),
+    field("Note to the student", additional, "Your overall message to the student. It is printed as the last page of the PDF form and added to the annotated Word copy. Timed comments from audio and video go here too."),
     h("button", {
       type: "button", class: "small",
       onclick: async () => {
@@ -753,7 +753,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           additional.value = additional.value.trim() === "" ? para : `${additional.value.replace(/\s+$/, "")}\n\n${para}`;
           additional.dispatchEvent(new Event("input"));
           additional.focus();
-          status("Added a feedback paragraph to Additional comments. Edit it as you like.");
+          status("Added a feedback paragraph to the note to the student. Edit it as you like.");
         } catch (e) {
           fail(e);
         }
@@ -765,7 +765,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     { id: "comments", label: "Comments", icon: "nav-comments", body: commentsBody },
     { id: "apa", label: "APA 7", icon: "apa-review", body: apaBody },
     { id: "citations", label: "Citations", icon: "file-text", body: citationsBody },
-    { id: "feedback", label: "Feedback", icon: "edit", body: feedbackBody },
+    { id: "feedback", label: "Note to student", icon: "edit", body: feedbackBody },
   ];
   if (aiPanel) tools.push({ id: "ai", label: "AI assist", icon: "ai-suggest", body: aiPanel });
   if (openTool && !tools.some((t) => t.id === openTool)) openTool = null;

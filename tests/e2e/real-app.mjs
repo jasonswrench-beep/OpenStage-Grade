@@ -200,6 +200,12 @@ async function run() {
 
   // Course setup, through the backend commands the file pickers lead to.
   await invoke("course_create", { dir: fwd(course), name: "E2E Course" });
+  const starters = await invoke("comment_list");
+  check("A new course starts with the starter comments", starters.length >= 60 && starters.every((c) => c.uses === 0), String(starters.length));
+  await invoke("sample_file", { kind: "rubric", path: fwd(path.join(inbox, "sample rubric.docx")) });
+  const tables = await invoke("rubric_file_tables", { path: fwd(path.join(inbox, "sample rubric.docx")) });
+  const reading = await invoke("rubric_file_read", { path: fwd(path.join(inbox, "sample rubric.docx")), index: 0, transpose: false, name: "Sample" });
+  check("A rubric grid in a Word file is read with its criteria, levels and points", tables.length === 1 && reading.layout === "grid" && reading.rubric.criteria.length === 3 && reading.rubric.criteria[0].levels[0].score === 4000, JSON.stringify(reading).slice(0, 300));
   const pv = await invoke("roster_preview", { path: fwd(path.join(inbox, "roster.csv")) });
   await invoke("roster_import", { path: fwd(path.join(inbox, "roster.csv")), mapping: pv.mapping });
   const lv = (m) => [["Exemplary", m], ["Proficient", m * 0.8], ["Developing", m * 0.6], ["Beginning", m * 0.3]].map(([label, s]) => ({ id: null, label, score: Math.round(s), description: `${label} work.` }));
@@ -226,6 +232,7 @@ async function run() {
   await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Paper 1'))");
   await click("main button", "Paper 1");
   await settle("document.querySelector('main caption') !== null");
+  check("The assignment page shows the steps, each with its state in words", await js("document.querySelectorAll('main .steps li').length === 5 && /graded/.test(document.querySelector('main .steps').innerText)"), await js("document.querySelector('main .steps')?.innerText"));
   check("The assignment page shows who is missing work", await js("document.querySelector('main caption')?.textContent.includes('4 students: 0 graded, 1 with no work file')"));
 
   // Grading by keyboard.
@@ -250,7 +257,7 @@ async function run() {
   await wait(800);
   const add1 = (await invoke("grade_get", { assignmentId: a.id, studentId: id.Ada })).additional;
   check("Comments chosen from the library are inserted byte for byte", add1.includes(thesis) && add1.includes(evid), JSON.stringify(add1));
-  const uses = (await invoke("comment_list")).map((c) => c.uses);
+  const uses = (await invoke("comment_list")).filter((c) => c.code === "thesis" || c.code === "evid").map((c) => c.uses);
   check("Inserting a comment counts its use", uses.every((u) => u === 1), JSON.stringify(uses));
 
   // APA 7 and Citations.

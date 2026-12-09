@@ -6,6 +6,7 @@ import { api, type Comment, type Rubric } from "../api.ts";
 import { matches } from "../logic.ts";
 import { go } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickSave, status, empty } from "../ui.ts";
+import { saveSampleFile } from "./rubricimport.ts";
 
 /** Every level of every rubric, for tying a comment to one. */
 async function levelChoices(): Promise<{ value: string; label: string; criterionId: number; levelId: number }[]> {
@@ -114,7 +115,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
   onlyDups.addEventListener("change", draw);
   main.append(
     h("h1", { tabindex: "-1" }, "Comment library"),
-    comments.length === 0 ? empty("empty-comments", "No comments yet. Add one with New comment, import a list, or save one from the grading screen.") : "",
+    comments.length === 0 ? empty("empty-comments", "No comments yet. Add the starter comments, add one with New comment, import a list, or save one from the grading screen.") : "",
     h("p", {}, `${comments.length} comments. Comments are inserted into feedback exactly as stored.${dups.length ? ` ${dups.length} pair(s) look nearly the same.` : ""}`),
     h("div", { class: "button-row" },
       h("button", { type: "button", class: "primary", onclick: () => editComment(null, refresh) }, "New comment…"),
@@ -140,7 +141,19 @@ export async function commentsView(main: HTMLElement): Promise<void> {
           } catch (e) { fail(e); }
         },
       }, "Export comments…"),
+      h("button", { type: "button", onclick: () => saveSampleFile("comments") }, "Get a sample comments file…"),
+      h("button", {
+        type: "button",
+        onclick: async () => {
+          try {
+            const n = await api.commentAddStarters();
+            status(n ? `Added ${n} starter comments. Edit or delete any of them; they are yours now.` : "The starter comments are all in the library already.");
+            refresh();
+          } catch (e) { fail(e); }
+        },
+      }, "Add the starter comments"),
     ),
+    h("p", { class: "hint" }, "New courses start with about 60 starter comments on thesis, organization, evidence, analysis, clarity, mechanics, APA and next steps. Change them to suit you. To import your own, a file needs a Text column; Code, Title and Tags are optional. Get a sample file to see the layout."),
     h("div", { class: "grid-form" }, field("Search", search), h("label", { class: "check" }, onlyDups, " Show only near-duplicates")),
     h("div", { class: "table-wrap" },
       h("table", { class: "data" },
