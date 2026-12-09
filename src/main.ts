@@ -4,7 +4,7 @@
 import "./style.css";
 import { api } from "./api.ts";
 import { app, applyPrefs, go, setRenderer, type Route } from "./state.ts";
-import { clear, fail, h, icon, status } from "./ui.ts";
+import { fail, h, icon, status } from "./ui.ts";
 import { homeView } from "./views/home.ts";
 import { assignmentsView, assignmentView } from "./views/assignments.ts";
 import { rosterView } from "./views/roster.ts";
@@ -46,9 +46,13 @@ function header(): HTMLElement {
 
 async function render(route: Route): Promise<void> {
   const root = document.getElementById("app")!;
-  const main = document.getElementById("main")!;
+  // Each render gets a fresh main element. A slower render that an earlier key press or click started then fills the old,
+  // detached element, never the page, and a view's document listeners see their element is gone and remove themselves.
+  const old = document.getElementById("main")!;
+  old.querySelectorAll("audio, video").forEach((m) => (m as HTMLMediaElement).pause());
+  const main = old.cloneNode(false) as HTMLElement;
+  old.replaceWith(main);
   root.querySelector("header")?.replaceWith(header());
-  clear(main);
   main.dataset.view = route.view;
   try {
     switch (route.view) {
@@ -66,7 +70,7 @@ async function render(route: Route): Promise<void> {
     fail(e);
   }
   // Move focus to the new view's heading so screen readers announce it, unless the view placed focus itself.
-  if (!main.contains(document.activeElement)) main.querySelector<HTMLElement>("h1")?.focus();
+  if (main.isConnected && !main.contains(document.activeElement)) main.querySelector<HTMLElement>("h1")?.focus();
 }
 
 function statusBar(): HTMLElement {

@@ -79,39 +79,40 @@ pub fn read_text(bytes: &[u8], markdown: bool) -> Vec<Para> {
         if block.trim().is_empty() {
             continue;
         }
-        if markdown {
-            // Each Markdown heading line is its own paragraph.
-            let mut buf = String::new();
-            for line in block.lines() {
-                let hashes = line.chars().take_while(|&c| c == '#').count();
-                if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
-                    if !buf.trim().is_empty() {
-                        out.push(Para { text: buf.trim().to_string(), ..Default::default() });
-                        buf.clear();
-                    }
-                    out.push(Para { text: line[hashes..].trim().to_string(), heading_level: Some(hashes as u8), ..Default::default() });
-                } else {
-                    if !buf.is_empty() {
-                        buf.push(' ');
-                    }
-                    buf.push_str(line.trim());
-                }
-            }
-            if !buf.trim().is_empty() {
-                out.push(Para { text: buf.trim().to_string(), ..Default::default() });
-            }
-        } else {
-            // Plain text: a blank line separates paragraphs; single line breaks inside one are kept as spaces unless the lines are short
-            // (a title page or a reference list typed one entry per line).
-            let lines: Vec<&str> = block.lines().collect();
-            if lines.len() > 1 && lines.iter().all(|l| l.trim().len() < 60) {
-                out.extend(lines.iter().filter(|l| !l.trim().is_empty()).map(|l| Para { text: l.trim().to_string(), ..Default::default() }));
+        // Lines between Markdown headings; in plain text, the whole block.
+        let mut run: Vec<&str> = Vec::new();
+        for line in block.lines() {
+            let hashes = if markdown { line.chars().take_while(|&c| c == '#').count() } else { 0 };
+            if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+                push_lines(&mut out, &run);
+                run.clear();
+                out.push(Para { text: line[hashes..].trim().to_string(), heading_level: Some(hashes as u8), ..Default::default() });
             } else {
-                out.push(Para { text: lines.iter().map(|l| l.trim()).collect::<Vec<_>>().join(" "), ..Default::default() });
+                run.push(line);
             }
         }
+        push_lines(&mut out, &run);
     }
     out
+}
+
+/// Adds a run of lines that has no blank line in it. Usually that is one paragraph wrapped across lines, joined with spaces. But
+/// when every line is short (a title page) or ends like a finished paragraph (a paper typed one paragraph per line, or a reference
+/// list typed one entry per line), each line is its own paragraph.
+fn push_lines(out: &mut Vec<Para>, run: &[&str]) {
+    let lines: Vec<&str> = run.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+    if lines.is_empty() {
+        return;
+    }
+    let ends_paragraph = |l: &str| {
+        let last_word = l.rsplit(' ').next().unwrap_or("");
+        l.ends_with(['.', '!', '?', ':', '"', '\u{201d}']) || last_word.starts_with("http") || last_word.starts_with("doi:")
+    };
+    if lines.len() > 1 && lines.iter().all(|l| l.chars().count() < 60 || ends_paragraph(l)) {
+        out.extend(lines.iter().map(|l| Para { text: l.to_string(), ..Default::default() }));
+    } else {
+        out.push(Para { text: lines.join(" "), ..Default::default() });
+    }
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
@@ -443,10 +444,29 @@ pub mod tests {
         let t = read_text(b"Title\nName\n\nA long paragraph that wraps across two lines in the file and should be joined into one paragraph\nhere.", false);
         assert_eq!(t.len(), 3);
         assert!(t[2].text.ends_with("paragraph here."));
-        let m = read_text(b"# Intro\nSome text\nmore\n\n## Part\nx", true);
+        let m = read_text(b"# Intro\nA Markdown paragraph wrapped by an editor at a fixed width, so it\nruns on here.\n\n## Part\nx", true);
         assert_eq!(m[0].heading_level, Some(1));
-        assert_eq!(m[1].text, "Some text more");
+        assert_eq!(m[1].text, "A Markdown paragraph wrapped by an editor at a fixed width, so it runs on here.");
         assert_eq!(m[2].heading_level, Some(2));
+    }
+
+    #[test]
+    fn a_paper_typed_one_paragraph_per_line_keeps_its_paragraphs() {
+        // No blank lines at all: a title line, two body paragraphs, a heading and two reference entries ending in a DOI or URL.
+        let text = "Sleep and Adjustment\n\
+            First-year students who sleep poorly report more stress than their peers, and the gap widens by spring term (Ames, 2020).\n\
+            A second study found the same pattern among commuting students, though the effect was smaller (Bell & Cho, 2019).\n\
+            # References\n\
+            Ames, R. (2020). Sleep in the first year. Journal of College Life, 4(1), 1-9. https://doi.org/10.5555/jcl.2020.041\n\
+            Bell, T., & Cho, M. (2019). Commuting and rest. Student Health Notes, 2(3), 5-8. https://www.example.org/bell-2019";
+        for md in [false, true] {
+            let p = read_text(text.as_bytes(), md);
+            let texts: Vec<&str> = p.iter().map(|x| x.text.as_str()).collect();
+            assert_eq!(texts.len(), 6, "markdown={md}: {texts:?}");
+            assert!(texts[4].starts_with("Ames, R. (2020)"));
+            assert!(texts[5].starts_with("Bell, T."));
+            assert_eq!(p[3].heading_level, if md { Some(1) } else { None });
+        }
     }
 }
 

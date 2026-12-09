@@ -515,6 +515,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       el.replaceChildren(before, h("mark", {}, mid), after);
     }
     el.scrollIntoView({ block: "center" });
+    // Focus stays on the finding, so say what was marked for anyone not looking at the page.
+    const shown = f.start !== null && f.end !== null ? Array.from(text).slice(f.start, f.end).join("") : "";
+    status(`Shown in paragraph ${f.paragraph + 1}${shown ? `: "${shown.length > 80 ? shown.slice(0, 80) + "…" : shown}"` : ""}.`);
   }
 
   function findingList(items: Finding[]): HTMLElement {
@@ -547,14 +550,16 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       const cites = findings.filter((f) => CITATION_RULES.has(f.rule));
       apaOut.replaceChildren(
         h("h3", {}, `${style.length} item${style.length === 1 ? "" : "s"} to review`),
-        style.length ? findingList(style) : h("p", {}, "No APA 7 style problems were found by the automatic checks. Page layout, margins and page numbers are not checked."),
+        // Said before the list, so it is not missed below a long one.
         cites.length ? h("p", { class: "hint" }, `Citation and reference matching has ${cites.length} more in Citations.`) : "",
+        style.length ? findingList(style) : h("p", {}, "No APA 7 style problems were found by the automatic checks. Page layout, margins and page numbers are not checked."),
       );
       citeOut.replaceChildren(
         h("h3", {}, `${cites.length} item${cites.length === 1 ? "" : "s"} to review`),
         cites.length ? findingList(cites) : h("p", {}, "Every in-text citation found has a reference entry, and every reference entry is cited."),
       );
-      status(`APA 7 review found ${findings.length} item(s). These are suggestions; you decide.`);
+      const n = (k: number) => `${k} item${k === 1 ? "" : "s"}`;
+      status(`APA 7 review: ${n(style.length)} in APA 7 and ${n(cites.length)} in Citations. These are suggestions; you decide.`);
     } catch (e) {
       apaOut.replaceChildren();
       citeOut.replaceChildren();
@@ -841,8 +846,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       moveTo(-1);
     } else if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
       e.preventDefault();
-      if (openTool !== "rubric") setTool("rubric", false);
-      focusRow(e.key === "ArrowDown" ? 1 : -1);
+      // Opening the panel lands on the current row; once it is open the keys move between rows.
+      const opening = openTool !== "rubric";
+      if (opening) setTool("rubric", false);
+      focusRow(opening ? 0 : e.key === "ArrowDown" ? 1 : -1);
     } else if (e.altKey && !e.ctrlKey && /^[tkjl]$/i.test(e.key) && player) {
       e.preventDefault();
       const k = e.key.toLowerCase();
