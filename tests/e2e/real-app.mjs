@@ -1,0 +1,380 @@
+// SPDX-License-Identifier: Apache-2.0
+// Runs the real desktop app (the debug build) through a grading session with synthetic students and checks what an instructor
+// would see. Windows only, because it drives the app's WebView2 window through its debugging port.
+//
+//   cd src-tauri && cargo build        (once, and after Rust changes; run it from PowerShell, not Git Bash)
+//   node tests/e2e/real-app.mjs
+//
+// It starts the page server if it is not running, opens the app on a second screen when there is one, makes a throwaway course in
+// the temp folder, and deletes it afterwards. Native file pickers cannot be scripted, so the steps behind them (creating the course,
+// importing the roster, adding files, choosing export folders) call the same backend commands the pickers lead to.
+// Everything else goes through the interface: keys, clicks, typing. Exits 1 if any check fails.
+
+import { spawn, execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const exe = path.join(repo, "src-tauri", "target", "debug", "openstage-grade.exe");
+const port = 9333 + Math.floor(Math.random() * 500);
+const work = fs.mkdtempSync(path.join(os.tmpdir(), "osg-e2e-"));
+const fwd = (p) => p.replaceAll("\\", "/");
+const inbox = path.join(work, "inbox");
+const course = path.join(work, "course");
+const exports = path.join(work, "exports");
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// ------------------------------------------------------------------------------------------------------------------- results
+const results = [];
+function check(name, ok, detail = "") {
+  results.push({ name, ok: !!ok });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${ok || !detail ? "" : `\n      ${String(detail).slice(0, 400)}`}`);
+}
+
+// ------------------------------------------------------------------------------------------------------------- synthetic data
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc32 = (buf) => {
+  let c = 0xffffffff;
+  for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+};
+/** A zip with stored (uncompressed) entries: enough for a .docx. */
+function zip(entries) {
+  const locals = [];
+  const centrals = [];
+  let offset = 0;
+  for (const [name, text] of entries) {
+    const data = Buffer.from(text, "utf8");
+    const n = Buffer.from(name, "utf8");
+    const crc = crc32(data);
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0); local.writeUInt16LE(20, 4); local.writeUInt32LE(crc, 14);
+    local.writeUInt32LE(data.length, 18); local.writeUInt32LE(data.length, 22); local.writeUInt16LE(n.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0); central.writeUInt16LE(20, 4); central.writeUInt16LE(20, 6); central.writeUInt32LE(crc, 16);
+    central.writeUInt32LE(data.length, 20); central.writeUInt32LE(data.length, 24); central.writeUInt16LE(n.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, n, data);
+    centrals.push(central, n);
+    offset += 30 + n.length + data.length;
+  }
+  const cd = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, cd, end]);
+}
+function makeInbox() {
+  fs.mkdirSync(inbox, { recursive: true });
+  fs.writeFileSync(path.join(inbox, "roster.csv"), "Name,Student ID,Email\nAda Lovelace,1001,alovelace@example.edu\nBo Chen,1002,bchen@example.edu\nCy Diaz,1003,cdiaz@example.edu\nDee Evans,1004,devans@example.edu\n");
+  const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
+  const lines = fs.readFileSync(path.join(repo, "crates/apa7/tests/fixtures/planted_errors.md"), "utf8").split(/\r?\n/).filter((l) => l.trim());
+  const body = lines.map((l) => l.startsWith("# ")
+    ? `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t xml:space="preserve">${esc(l.slice(2))}</w:t></w:r></w:p>`
+    : `<w:p><w:r><w:t xml:space="preserve">${esc(l)}</w:t></w:r></w:p>`).join("");
+  const x = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  fs.writeFileSync(path.join(inbox, "Lovelace_Ada_paper.docx"), zip([
+    ["[Content_Types].xml", `${x}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`],
+    ["_rels/.rels", `${x}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`],
+    ["word/document.xml", `${x}<w:document ${W}><w:body>${body}<w:sectPr/></w:body></w:document>`],
+    ["word/_rels/document.xml.rels", `${x}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
+    ["word/styles.xml", `${x}<w:styles ${W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style></w:styles>`],
+  ]));
+  // 20 seconds of a 440 Hz tone.
+  const rate = 16000, n = rate * 20, wav = Buffer.alloc(44 + n * 2);
+  wav.write("RIFF", 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22); wav.writeUInt32LE(rate, 24); wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34);
+  wav.write("data", 36); wav.writeUInt32LE(n * 2, 40);
+  for (let i = 0; i < n; i++) wav.writeInt16LE(Math.round(3000 * Math.sin((2 * Math.PI * 440 * i) / rate)), 44 + i * 2);
+  fs.writeFileSync(path.join(inbox, "Chen_Bo_speech.wav"), wav);
+  fs.copyFileSync(path.join(repo, "crates/apa7/tests/fixtures/clean_paper.md"), path.join(inbox, "Evans_Dee_outline.md"));
+}
+
+// ------------------------------------------------------------------------------------------------------------- processes
+let vite = null;
+let app = null;
+async function up(url) {
+  try { return (await fetch(url)).ok; } catch { return false; }
+}
+async function startVite() {
+  if (await up("http://localhost:1440/")) return;
+  vite = spawn(process.execPath, [path.join(repo, "node_modules/vite/bin/vite.js")], { cwd: repo, stdio: "ignore" });
+  for (let i = 0; i < 60 && !(await up("http://localhost:1440/")); i++) await wait(500);
+}
+async function startApp() {
+  app = spawn(exe, [], { cwd: path.dirname(exe), stdio: "ignore", env: { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}` } });
+  for (let i = 0; i < 60; i++) {
+    await wait(500);
+    try {
+      const page = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find((t) => t.type === "page");
+      if (page) { await connect(page.webSocketDebuggerUrl); break; }
+    } catch { /* not up yet */ }
+  }
+  for (let i = 0; i < 40 && !(await js("document.querySelector('.status-bar') !== null").catch(() => false)); i++) await wait(250);
+  placeWindow();
+}
+/** Puts the app window on a screen other than the main one, when there is one, so testing leaves the main screen free. */
+function placeWindow() {
+  const ps = `
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type 'using System; using System.Runtime.InteropServices; public class OsgW { [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h,int x,int y,int w,int ht,bool r); }'
+$s = [System.Windows.Forms.Screen]::AllScreens | Where-Object { -not $_.Primary } | Select-Object -First 1
+if ($s) { $a = $s.WorkingArea; [OsgW]::MoveWindow([IntPtr][long]${"$"}env:OSG_HWND, $a.X + 40, $a.Y + 40, [Math]::Min(1400, $a.Width - 80), [Math]::Min(900, $a.Height - 80), $true) | Out-Null }`;
+  try {
+    const hwnd = execFileSync("powershell.exe", ["-NoProfile", "-Command", `(Get-Process -Id ${app.pid}).MainWindowHandle`]).toString().trim();
+    if (hwnd && hwnd !== "0") execFileSync("powershell.exe", ["-NoProfile", "-Command", ps], { env: { ...process.env, OSG_HWND: hwnd } });
+  } catch { /* stays where it opened */ }
+}
+async function killApp() {
+  if (!app) return;
+  const done = new Promise((r) => app.once("exit", r));
+  app.kill(); // TerminateProcess: a force-quit
+  await done;
+  app = null;
+  ws?.close();
+}
+
+// ------------------------------------------------------------------------------------------------------------- page control
+let ws = null, seq = 0;
+const pending = new Map();
+function connect(url) {
+  return new Promise((resolve, reject) => {
+    ws = new WebSocket(url);
+    ws.onmessage = (m) => { const d = JSON.parse(m.data); pending.get(d.id)?.(d); pending.delete(d.id); };
+    ws.onopen = resolve;
+    ws.onerror = reject;
+  });
+}
+const send = (method, params = {}) => new Promise((r) => { const id = ++seq; pending.set(id, r); ws.send(JSON.stringify({ id, method, params })); });
+/** Runs `body` (an async function body) in the page and returns its value. */
+async function js(body) {
+  const expression = `(async () => { ${body.includes("return") ? body : `return (${body})`} })()`;
+  const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (r.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description ?? "page error");
+  return r.result?.result?.value;
+}
+const invoke = (cmd, args = {}) => js(`return await window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
+async function key(k, ...mods) {
+  const m = (mods.includes("alt") ? 1 : 0) | (mods.includes("ctrl") ? 2 : 0) | (mods.includes("shift") ? 8 : 0);
+  const named = { Escape: 27, Enter: 13, Tab: 9, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, " ": 32 };
+  const vk = named[k] ?? k.toUpperCase().charCodeAt(0);
+  const code = k === " " ? "Space" : named[k] ? k : /^\d$/.test(k) ? `Digit${k}` : `Key${k.toUpperCase()}`;
+  for (const type of ["rawKeyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: k, code, modifiers: m, windowsVirtualKeyCode: vk });
+  await wait(120);
+}
+async function type(text) {
+  for (const ch of text) await send("Input.insertText", { text: ch });
+}
+const click = (selector, text) => js(`const b=[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.textContent.includes(${JSON.stringify(text)})); if(!b) return false; b.click(); return true`);
+const statusText = () => js("document.querySelector('[role=status]').innerText");
+const heading = () => js("[...document.querySelectorAll('h1')].map(h=>h.textContent)");
+/** Elements marked hidden that a style still shows. Should always be none. */
+const shownHidden = () => js("[...document.querySelectorAll('[hidden]')].filter(e=>getComputedStyle(e).display!=='none').map(e=>e.tagName+'.'+e.className+': '+e.textContent.slice(0,40))");
+async function settle(test, ms = 6000) {
+  for (let t = 0; t < ms; t += 150) { if (await js(test).catch(() => false)) return true; await wait(150); }
+  return false;
+}
+async function openGrading(student = "Ada Lovelace") {
+  await click("header button", "Assignments");
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Paper 1'))");
+  await click("main button", "Paper 1");
+  await settle("document.querySelector('main table') !== null");
+  await js(`const row=[...document.querySelectorAll('main tr')].find(r=>r.textContent.includes(${JSON.stringify(student)})); [...row.querySelectorAll('button')].find(b=>b.textContent.trim()==='Grade').click(); return 1`);
+  await settle(`document.querySelector('h1')?.textContent === 'Grading: ${student}'`);
+}
+const railOpen = async (name) => { await click(".evaluation-rail button", name); await wait(400); };
+
+// ------------------------------------------------------------------------------------------------------------- the run
+async function run() {
+  makeInbox();
+  await startVite();
+  await startApp();
+  check("The app starts and shows the Local only badge", await js("document.querySelector('.badge-local')?.textContent.includes('Local only')"));
+
+  // Course setup, through the backend commands the file pickers lead to.
+  await invoke("course_create", { dir: fwd(course), name: "E2E Course" });
+  const pv = await invoke("roster_preview", { path: fwd(path.join(inbox, "roster.csv")) });
+  await invoke("roster_import", { path: fwd(path.join(inbox, "roster.csv")), mapping: pv.mapping });
+  const lv = (m) => [["Exemplary", m], ["Proficient", m * 0.8], ["Developing", m * 0.6], ["Beginning", m * 0.3]].map(([label, s]) => ({ id: null, label, score: Math.round(s), description: `${label} work.` }));
+  const rubric = await invoke("rubric_save", { rubric: { id: null, name: "Persuasive paper", weighted: false, criteria: [
+    { id: null, title: "Thesis", description: "Clear arguable claim", max: 5000, weight: null, levels: lv(5000), subrows: [] },
+    { id: null, title: "Evidence", description: "Sources support claims", max: 10000, weight: null, levels: [], subrows: [
+      { id: null, letter: "A", title: "Quality of sources", max: 5000, levels: lv(5000) },
+      { id: null, letter: "B", title: "Integration", max: 5000, levels: lv(5000) }] },
+    { id: null, title: "APA style", description: "Citations and references", max: 5000, weight: null, levels: lv(5000), subrows: [] }] } });
+  const a = await invoke("assignment_create", { name: "Paper 1", rubricId: rubric.id });
+  const m = await invoke("work_match", { assignmentId: a.id, paths: ["Lovelace_Ada_paper.docx", "Chen_Bo_speech.wav", "Evans_Dee_outline.md"].map((f) => fwd(path.join(inbox, f))) });
+  check("Work files match their students by file name", m.matched.length === 3 && m.unmatched.length === 0, JSON.stringify(m.unmatched));
+  // Odd spacing and a dash, to prove insertion is byte for byte.
+  const thesis = "Your thesis needs one clear, arguable claim.  State it in the first paragraph.";
+  const evid = "Support each claim with a source — and explain how it supports the claim.";
+  await invoke("comment_save", { comment: { id: null, uses: 0, code: "thesis", title: "Thesis unclear", text: thesis, criterionId: null, levelId: null, tags: "" } });
+  await invoke("comment_save", { comment: { id: null, uses: 0, code: "evid", title: "More evidence", text: evid, criterionId: null, levelId: null, tags: "" } });
+  const students = await invoke("student_list");
+  const id = Object.fromEntries(students.map((s) => [s.name.split(" ")[0], s.id]));
+  await js("location.reload(), 1");
+  await settle("document.querySelector('.course-name')?.textContent === 'E2E Course'");
+
+  // Assignment page.
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Paper 1'))");
+  await click("main button", "Paper 1");
+  await settle("document.querySelector('main caption') !== null");
+  check("The assignment page shows who is missing work", await js("document.querySelector('main caption')?.textContent.includes('4 students: 0 graded, 1 with no work file')"));
+
+  // Grading by keyboard.
+  await openGrading("Ada Lovelace");
+  check("Opening a student puts focus on the heading that names them", await js("document.activeElement.textContent === 'Grading: Ada Lovelace'"));
+  await key("ArrowDown", "alt");
+  check("Alt+Down with the rubric closed opens it on the first row", await js("document.activeElement.getAttribute('aria-label') === '1. Thesis, level'"), await js("document.activeElement.getAttribute('aria-label')"));
+  for (const [k, move] of [["2", false], ["1", true], ["3", true], ["4", true]]) {
+    if (move) await key("ArrowDown", "alt");
+    await key(k);
+  }
+  await wait(500);
+  const ada = await invoke("grade_get", { assignmentId: a.id, studentId: id.Ada });
+  check("Number keys pick levels and the total matches hand arithmetic (4 + 5 + 3 + 1.5 = 13.5)", ada.total?.value === 13500 && (await js("document.querySelector('.grade-score').innerText")).startsWith("13.50 of 20"), JSON.stringify(ada.total));
+
+  // Library comments, byte for byte.
+  await key("k", "ctrl");
+  check("Ctrl+K opens comment search", await js("document.activeElement.id === 'comment-search'"));
+  await click("#evaluation-panel button", "/thesis");
+  await wait(300);
+  await click("#evaluation-panel button", "/evid");
+  await wait(800);
+  const add1 = (await invoke("grade_get", { assignmentId: a.id, studentId: id.Ada })).additional;
+  check("Comments chosen from the library are inserted byte for byte", add1.includes(thesis) && add1.includes(evid), JSON.stringify(add1));
+  const uses = (await invoke("comment_list")).map((c) => c.uses);
+  check("Inserting a comment counts its use", uses.every((u) => u === 1), JSON.stringify(uses));
+
+  // APA 7 and Citations.
+  await railOpen("APA 7");
+  await settle("/APA 7 review:/.test(document.querySelector('[role=status]').innerText)", 10000);
+  const apaStatus = await statusText();
+  check("The APA 7 status gives the APA 7 and Citations counts separately", /\d+ items? in APA 7 and 3 items in Citations/.test(apaStatus), apaStatus);
+  check("The APA 7 panel names the Citations count above its list", await js("const p=document.querySelector('#evaluation-panel'); const hint=[...p.querySelectorAll('.hint')].find(h=>h.textContent.includes('more in Citations')); const list=p.querySelector('.findings'); return !!hint && !!list && !!(hint.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)"));
+  await js("document.querySelector('#evaluation-panel .findings button.link').click(), 1");
+  await wait(300);
+  check("Choosing a finding marks the passage and says where", (await statusText()).startsWith("Shown in paragraph") && (await js("document.querySelector('.doc mark, .flagged') !== null")), await statusText());
+  await railOpen("Citations");
+  check("Citations lists the 3 citation findings", await js("document.querySelector('#evaluation-panel').innerText.includes('3 items to review')"));
+  await key("Escape");
+  check("Escape closes the panel and returns focus to its toolbar button", await js("document.querySelector('#evaluation-panel').hidden && document.activeElement.closest('.evaluation-rail') !== null"));
+  check("Nothing marked hidden is showing (Ada's screen)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+
+  // Audio, timed comments and slash codes.
+  await key("ArrowRight", "alt");
+  await settle("document.querySelector('h1')?.textContent === 'Grading: Bo Chen' && document.querySelector('audio') !== null");
+  await settle("document.querySelector('audio').readyState >= 1");
+  const audio = await js("const p=document.querySelector('audio'); p.muted=true; await p.play().catch(()=>{}); await new Promise(r=>setTimeout(r,1500)); p.pause(); return [p.duration, p.currentTime, p.error?.code ?? null]");
+  check("Audio work plays in the grading screen", Math.round(audio[0]) === 20 && audio[1] > 0.5 && audio[2] === null, JSON.stringify(audio));
+  await js("document.querySelector('audio').currentTime = 12.4, 1");
+  await key("t", "alt");
+  check("Alt+T starts a timed line in Additional comments", await js("document.activeElement.id === 'additional' && document.activeElement.value.endsWith('[00:12] ')"), await js("document.activeElement.value"));
+  await type("/evid");
+  await key(" ");
+  await wait(800);
+  const boAdd = (await invoke("grade_get", { assignmentId: a.id, studentId: id.Bo })).additional;
+  check("A slash code typed after the time becomes the library comment, byte for byte", boAdd === `[00:12] ${evid}`, JSON.stringify(boAdd));
+  check("The timed comment list jumps the player", await js("const b=[...document.querySelectorAll('button')].find(x=>x.textContent.startsWith('00:12')); document.querySelector('audio').currentTime=0; b.click(); await new Promise(r=>setTimeout(r,300)); return Math.abs(document.querySelector('audio').currentTime-12.4)<0.6"));
+
+  // Moving between students quickly leaves exactly one grading screen.
+  await js("document.activeElement.blur(), 1");
+  for (const k of ["ArrowRight", "ArrowLeft", "ArrowRight", "ArrowRight", "ArrowLeft", "ArrowRight"]) await key(k, "alt");
+  await wait(2500);
+  const hs = await heading();
+  check("Quick Alt+Right and Alt+Left leave exactly one grading screen", hs.length === 1 && (await js("document.querySelectorAll('main').length")) === 1, JSON.stringify(hs));
+  check("The student list agrees with the heading", await js("const s=document.querySelector('.student-nav select'); return document.querySelector('h1').textContent === 'Grading: ' + s.selectedOptions[0].textContent"));
+  check("Media in a screen that was left is not still playing", await js("[...document.querySelectorAll('audio,video')].every(m=>m.paused)"));
+
+  // A Markdown paper typed one paragraph per line.
+  await openGrading("Dee Evans");
+  await railOpen("Citations");
+  await settle("/APA 7 review:/.test(document.querySelector('[role=status]').innerText)", 10000);
+  check("A clean paper typed one paragraph per line has no findings", /0 items in APA 7 and 0 items in Citations/.test(await statusText()), await statusText());
+  check("The clean paper keeps its paragraphs", (await js("document.querySelectorAll('.doc [data-para]').length")) > 15);
+  await key("Escape");
+  for (const k of ["1", "1", "2", "1"]) { await key("ArrowDown", "alt"); await key(k); }
+  await wait(600);
+  check("Dee's total matches hand arithmetic (5 + 5 + 4 + 5 = 19)", (await invoke("grade_get", { assignmentId: a.id, studentId: id.Dee })).total?.value === 19000);
+
+  // Cy has no work.
+  await openGrading("Cy Diaz");
+  check("A student with no work file says so", await js("document.querySelector('.work-viewer').innerText.includes('No work file for this student yet')"));
+
+  // Exports.
+  for (const d of ["forms", "combined", "word"]) fs.mkdirSync(path.join(exports, d), { recursive: true });
+  const forms = await invoke("export_forms", { assignmentId: a.id, folder: fwd(path.join(exports, "forms")), combined: false, studentIds: null });
+  const tagged = (f) => { const b = fs.readFileSync(f).toString("latin1"); return b.includes("/StructTreeRoot") && b.includes("/Marked true") && b.includes("/Lang"); };
+  check("A tagged PDF form is written for each scored student", forms.files.length === 2 && forms.files.every(tagged), JSON.stringify(forms.files));
+  const combined = await invoke("export_forms", { assignmentId: a.id, folder: fwd(path.join(exports, "combined")), combined: true, studentIds: null });
+  check("One combined, tagged PDF for the class", combined.files.length === 1 && tagged(combined.files[0]));
+  const word = await invoke("export_annotated", { assignmentId: a.id, folder: fwd(path.join(exports, "word")), author: "E2E Grader", includeApa: true, studentIds: null });
+  const docx = word.files[0] ? fs.readFileSync(word.files[0]).toString("latin1") : "";
+  check("The annotated Word copy has comments and tracked changes", word.files.length === 1 && docx.includes("word/comments.xml") && word.changes > 0 && word.comments > 0, JSON.stringify(word));
+  const profiles = await invoke("profile_list");
+  for (const p of profiles) await invoke("export_grades", { assignmentId: a.id, profileId: p.id, column: "Paper 1", path: fwd(path.join(exports, `grades-${p.id}.csv`)) });
+  const canvas = fs.readFileSync(path.join(exports, "grades-canvas.csv"), "utf8");
+  check("Grade files are written for every LMS profile, with the right totals", profiles.length >= 4 && profiles.every((p) => fs.existsSync(path.join(exports, `grades-${p.id}.csv`))) && /Ada Lovelace,.*,13\.5\r?\n/.test(canvas) && /Dee Evans,.*,19\r?\n/.test(canvas), canvas);
+  await invoke("export_summary", { assignmentId: a.id, path: fwd(path.join(exports, "summary.pdf")) });
+  await invoke("export_summary", { assignmentId: a.id, path: fwd(path.join(exports, "summary.csv")) });
+  check("The class summary is written as tagged PDF and CSV", tagged(path.join(exports, "summary.pdf")) && fs.readFileSync(path.join(exports, "summary.csv"), "utf8").includes("Total (20)"));
+
+  // Force-quit half a second after typing.
+  await openGrading("Bo Chen");
+  await key("ArrowDown", "alt");
+  await key("3");
+  await js("document.querySelector('#evaluation-panel textarea').focus(), 1");
+  await type("Typed just before a crash.");
+  await wait(500);
+  const rowBefore = await js("document.activeElement.getAttribute('aria-label')");
+  await killApp();
+  await startApp();
+  await invoke("course_open", { dir: fwd(course), passphrase: null });
+  const bo = await invoke("grade_get", { assignmentId: a.id, studentId: id.Bo });
+  const typedRow = bo.rows.find((r) => r.comment === "Typed just before a crash.");
+  check("Force-quitting half a second after typing loses no score or comment", !!typedRow && bo.rows.some((r) => r.score === 3000), `${rowBefore}: ${JSON.stringify(bo.rows)}`);
+
+  // Locked course: sealed on disk, media still plays.
+  await invoke("course_lock", { passphrase: "synthetic test phrase 42" });
+  await js("location.reload(), 1");
+  await settle("document.querySelector('.course-name')?.textContent === 'E2E Course'");
+  await openGrading("Bo Chen");
+  await settle("document.querySelector('audio')?.readyState >= 1");
+  // Unsealing into memory takes a moment on a cold start, so allow a few seconds of play.
+  const sealedAudio = await js("const p=document.querySelector('audio'); p.muted=true; await p.play().catch(()=>{}); for (let i=0;i<20&&p.currentTime<0.5;i++) await new Promise(r=>setTimeout(r,250)); p.pause(); return [p.currentSrc.startsWith('http://osgmedia.localhost/'), p.currentTime, p.error?.code ?? null]");
+  check("In a locked course, audio plays from memory through the app's own address", sealedAudio[0] && sealedAudio[1] >= 0.5 && sealedAudio[2] === null, JSON.stringify(sealedAudio));
+  const originals = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else originals.push(p); } };
+  walk(path.join(course, "originals"));
+  check("In a locked course, every student file on disk is sealed", originals.length === 3 && originals.every((f) => fs.readFileSync(f).subarray(0, 7).toString() === "OSGENC1"));
+  const needles = ["Lovelace", "Bo Chen", "Diaz", "Evans", "alovelace", "Typed just before"];
+  const leftovers = () => { const out = []; const w = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) w(p); else { const t = fs.readFileSync(p).toString("latin1"); for (const n of needles) if (t.includes(n) || e.name.includes(n)) out.push(`${e.name}: ${n}`); } } }; w(course); return out; };
+  check("In a locked course, no student name or comment is on disk in plain text", leftovers().length === 0, leftovers().join(", "));
+
+  // Purge.
+  await invoke("course_purge", { confirmName: "E2E Course" });
+  await wait(500);
+  check("A purged course leaves no student names or files on disk", leftovers().length === 0 && (!fs.existsSync(path.join(course, "originals")) || fs.readdirSync(path.join(course, "originals"), { recursive: true }).every((f) => fs.statSync(path.join(course, "originals", f)).isDirectory())), leftovers().join(", "));
+}
+
+try {
+  if (process.platform !== "win32") throw new Error("This run drives the Windows app; run it on Windows.");
+  if (!fs.existsSync(exe)) throw new Error(`No debug build at ${exe}. Run "cargo build" in src-tauri first (from PowerShell).`);
+  await run();
+} catch (e) {
+  check("The run finished", false, e.stack ?? e);
+} finally {
+  await killApp().catch(() => {});
+  vite?.kill();
+  fs.rmSync(work, { recursive: true, force: true });
+}
+const failed = results.filter((r) => !r.ok).length;
+console.log(`\n${results.length - failed} of ${results.length} checks passed.`);
+process.exit(failed ? 1 : 0);

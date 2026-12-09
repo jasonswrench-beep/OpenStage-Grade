@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Small DOM helpers: element building, the status line, dialogs that trap and return focus, and file pickers.
 
+export { queued, flushSaves } from "./logic.ts";
 import { open, save, ask } from "@tauri-apps/plugin-dialog";
 
 type Attrs = Record<string, string | number | boolean | null | undefined | EventListener>;
@@ -191,19 +192,6 @@ export async function pickSave(title: string, defaultPath: string, extensions: s
   return r ?? null;
 }
 
-/** Runs saves for one key in order, so a fast typist's last keystroke is always the one that lands. */
-const queues = new Map<string, Promise<unknown>>();
-export function queued(key: string, task: () => Promise<unknown>): Promise<unknown> {
-  const prev = queues.get(key) ?? Promise.resolve();
-  const next = prev.then(task, task);
-  queues.set(key, next.catch(() => undefined));
-  return next;
-}
-
-/** Everything queued so far has been written. */
-export async function flushSaves(): Promise<void> {
-  await Promise.all([...queues.values()]);
-}
 
 export function clear(el: Element): void {
   while (el.firstChild) el.firstChild.remove();

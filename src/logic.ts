@@ -113,3 +113,39 @@ export function timestampsIn(text: string): { seconds: number; label: string; te
   }
   return out;
 }
+
+/**
+ * Runs saves for one key one at a time, and lets a newer save replace one still waiting. Each save carries the whole value (the
+ * full text of a comment box, the chosen level), so only the newest matters: however fast someone types, at most one save runs and
+ * one waits, and the last keystroke is written within moments. A crash then loses at most what was typed in that moment. The
+ * promise settles when the save that finally ran for this key is written.
+ */
+interface SaveQueue { tail: Promise<unknown>; waiting: (() => Promise<unknown>) | null; done: Promise<unknown> | null }
+const queues = new Map<string, SaveQueue>();
+export function queued(key: string, task: () => Promise<unknown>): Promise<unknown> {
+  let q = queues.get(key);
+  if (!q) {
+    q = { tail: Promise.resolve(), waiting: null, done: null };
+    queues.set(key, q);
+  }
+  if (q.waiting && q.done) {
+    q.waiting = task;
+    return q.done;
+  }
+  const slot = q;
+  slot.waiting = task;
+  const done = slot.tail.then(() => {
+    const run = slot.waiting!;
+    slot.waiting = null;
+    slot.done = null;
+    return run();
+  });
+  slot.done = done;
+  slot.tail = done.catch(() => undefined);
+  return done;
+}
+
+/** Everything queued so far has been written. */
+export async function flushSaves(): Promise<void> {
+  await Promise.all([...queues.values()].map((q) => q.tail));
+}

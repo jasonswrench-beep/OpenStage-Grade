@@ -78,7 +78,13 @@ npm install
 npm run tauri dev
 ```
 
-Tests: `npm test` (interface logic) and `cargo test` in `src-tauri` and in `crates/apa7`.
+Tests: `npm test` (interface logic) and `cargo test` in `src-tauri` and in `crates/apa7`. `src-tauri/tests/acceptance.rs`
+holds the specification's acceptance tests, or says which test covers each one: among them a real process killed mid-grading,
+and a check that the app has no network code.
+
+`npm run e2e` runs the real Windows app through a grading session with synthetic students (36 checks: keyboard grading, comments
+byte for byte, APA 7 and Citations, audio, exports, force-quit, a locked course and purge). Build the debug app first with
+`cargo build` in `src-tauri` from PowerShell. It opens the app on a second screen when there is one and deletes its course after.
 
 The local AI engine (llama.cpp) is compiled from source, which also needs CMake, LLVM (for libclang) and the Visual Studio C++
 build tools. Set `LIBCLANG_PATH` to LLVM's `bin` folder (for example `C:\Program Files\LLVM\bin`) and build from PowerShell or

@@ -2,7 +2,7 @@
 // Run with `npm test` (Node 22.6 or later runs TypeScript directly).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn } from "../src/logic.ts";
+import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, queued, flushSaves } from "../src/logic.ts";
 
 test("parseMilli matches the Rust parser", () => {
   assert.equal(parseMilli("12.5"), 12500);
@@ -78,4 +78,20 @@ test("clock times and timestamped comment lines", () => {
     { seconds: 3725, label: "1:02:05", text: "Strong close" },
     { seconds: 7, label: "00:07", text: "" },
   ]);
+});
+
+test("queued saves: a fast typist's backlog collapses to the newest text", async () => {
+  const written: string[] = [];
+  const save = (text: string) => () => new Promise<void>((r) => setTimeout(() => { written.push(text); r(); }, 20));
+  const typed = "Typed just before a crash.";
+  const promises = [];
+  for (let i = 1; i <= typed.length; i++) promises.push(queued("box", save(typed.slice(0, i))));
+  await flushSaves();
+  assert.equal(written[written.length - 1], typed);
+  assert.ok(written.length <= 2, `ran ${written.length} saves`);
+  await Promise.all(promises);
+  // Other keys keep their own order and do not replace each other.
+  written.length = 0;
+  await Promise.all([queued("a", save("a1")), queued("b", save("b1"))]);
+  assert.deepEqual(written.sort(), ["a1", "b1"]);
 });
