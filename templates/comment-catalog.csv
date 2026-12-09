@@ -457,3 +457,65 @@ MLA-037,MLA Style,Works Cited,Edition or translator missing,"Identify the versio
 MLA-038,MLA Style,Works Cited,Journal volume and issue unclear,"Record the volume and issue that identify the article and add the inclusive page range when present. Use the article’s full span in Works Cited and the specific page in your text. See MLA Handbook, sections 5.51–5.53 and 5.89–5.90 (9th ed.)."
 MLA-039,MLA Style,Works Cited,Web link leads only to the homepage,"Use a DOI when available, otherwise a stable permalink or a URL for the particular item. A homepage is insufficient when readers cannot use it to locate the work you cite. See MLA Handbook, sections 5.87 and 5.93–5.95 (9th ed.)."
 MLA-040,MLA Style,Works Cited,AI output is credited as a person,"For permitted generated material, describe the output, identify the tool, model, developer, and date, and use a stable conversation link when available. The MLA Style Center’s AI examples apply the handbook’s title and container elements to this case. See MLA Handbook, sections 5.28–5.29 and 5.31 (9th ed.)."
+GEN-001,General,Thesis,Strong thesis,"Your thesis is clear, specific and arguable. It tells the reader exactly what the paper will show, and the rest of the paper delivers on it."
+GEN-002,General,Thesis,Thesis is vague,"Your thesis names a topic but not a claim. Try finishing the sentence ""In this paper I argue that..."" and make the ending something a reasonable reader could disagree with."
+GEN-003,General,Thesis,No clear thesis,I could not find a thesis statement. Add one sentence near the end of your introduction that states the main point the whole paper supports.
+GEN-004,General,Thesis,Thesis is too broad,"Your thesis covers more than a paper this length can support. Narrow it to one group, setting, time period or cause so you can go into depth."
+GEN-005,General,Thesis,Paper drifts from thesis,"Parts of the paper move away from your thesis. Check each body paragraph against it, and either connect the paragraph back or cut it."
+GEN-006,General,Introduction,Engaging introduction,Your opening draws the reader in and leads smoothly into your thesis. Nicely done.
+GEN-007,General,Introduction,Generic opening,"Your first sentence is very general (for example, ""Since the beginning of time...""). Start closer to your topic with a specific fact, example or question."
+GEN-008,General,Introduction,Add a preview,"Add a sentence that previews the main points you will cover, so the reader knows how the paper is organized."
+GEN-009,General,Conclusion,Conclusion only repeats,"Your conclusion repeats the introduction almost word for word. Restate the thesis in new words, then tell the reader why it matters or what should happen next."
+GEN-010,General,Conclusion,New point in conclusion,"Your conclusion introduces a new argument. Move it into the body with support, or save it for a future paper."
+GEN-011,General,Conclusion,Strong conclusion,Your conclusion ties the paper together and leaves the reader with a clear sense of why this matters.
+GEN-012,General,Organization and paragraphs,Clear organization,"The paper is well organized. Each section builds on the one before it, and I always knew where the argument was going."
+GEN-013,General,Organization and paragraphs,Topic sentences,Start each body paragraph with a topic sentence that states the paragraph's main point and links it to your thesis.
+GEN-014,General,Organization and paragraphs,Transitions needed,"Add transitions between paragraphs so the reader can see how each idea connects to the one before it (for example, ""Building on this,"" or ""In contrast,"")."
+GEN-015,General,Organization and paragraphs,Paragraph too long,This paragraph covers several ideas. Split it so each paragraph develops one main point.
+GEN-016,General,Organization and paragraphs,Paragraph underdeveloped,"This paragraph is too short to develop its point. Add an example, evidence or explanation, or combine it with a related paragraph."
+GEN-017,General,Organization and paragraphs,Reorder for logic,Consider reordering these sections. The argument would build more naturally if the background came before the analysis.
+GEN-018,General,Evidence and sources,Well-supported,"Your claims are well supported with specific, credible evidence. This is what makes the argument convincing."
+GEN-019,General,Evidence and sources,Needs evidence,"This claim needs support. Add a source, statistic, example or quotation that shows it is true."
+GEN-020,General,Evidence and sources,Explain the evidence,"You present the evidence but do not explain it. After each quotation or statistic, add a sentence or two saying what it shows and how it supports your point."
+GEN-021,General,Evidence and sources,Too much quotation,"Much of this section is quoted. Paraphrase where you can and keep direct quotations for wording that matters, so your own voice leads."
+GEN-022,General,Evidence and sources,Dropped quotation,"This quotation appears without introduction. Lead into it with a signal phrase (for example, ""According to Smith (2021),"") and follow it with your explanation."
+GEN-023,General,Evidence and sources,Weak source,"This source is not strong enough for an academic paper. Look for peer-reviewed research, government data or a reputable organization instead."
+GEN-024,General,Analysis and argument,Insightful analysis,Your analysis goes beyond summary and offers real insight. You make connections the reader would not have seen on their own.
+GEN-025,General,Analysis and argument,"Summary, not analysis","This section summarizes the source rather than analyzing it. Ask why this matters, how it connects to your thesis, or what it reveals."
+GEN-026,General,Analysis and argument,Address counterarguments,Acknowledge an opposing view and respond to it. Showing you have considered other positions makes your argument stronger.
+GEN-027,General,Analysis and argument,Unstated assumption,This argument rests on an assumption you have not stated or supported. Say it directly and explain why the reader should accept it.
+GEN-028,General,Analysis and argument,Correlation and cause,"The evidence shows that these two things are related, not that one causes the other. Adjust the claim or add evidence for the cause."
+GEN-029,General,Clarity and style,Clear writing,Your writing is clear and easy to follow. Your sentences say exactly what you mean.
+GEN-030,General,Clarity and style,Unclear sentence,"I am not sure what this sentence means. Try saying it aloud, then write it the way you would explain it to a classmate."
+GEN-031,General,Clarity and style,Wordy,"This passage is wordier than it needs to be. Cut phrases such as ""in order to"", ""due to the fact that"" and ""it is important to note that""."
+GEN-032,General,Clarity and style,Passive voice,"Several sentences here use the passive voice, which hides who is doing the action. Put the actor first where you can (""The committee approved the plan"")."
+GEN-033,General,Clarity and style,Define terms,Define this term the first time you use it. Not every reader will know it.
+GEN-034,General,Clarity and style,Too informal,"The tone here is more conversational than academic writing calls for. Avoid slang, contractions and addressing the reader as ""you""."
+GEN-035,General,Clarity and style,Vary sentences,Many sentences here begin the same way and run the same length. Vary their openings and length to keep the reader engaged.
+GEN-036,General,Mechanics,Proofread,Several typos and small errors distract from your ideas. Read the paper aloud slowly before submitting; it catches most of them.
+GEN-037,General,Mechanics,Run-on sentence,"This is a run-on sentence. Split it into two sentences, or join the parts with a semicolon or a comma and a conjunction."
+GEN-038,General,Mechanics,Sentence fragment,This is a fragment: it is missing a subject or a main verb. Join it to the sentence before it or complete it.
+GEN-039,General,Mechanics,Subject-verb agreement,"Check subject-verb agreement here. The verb should match its subject in number (""The results show"", ""The data are"")."
+GEN-040,General,Mechanics,Comma splice,"Two complete sentences are joined with only a comma. Use a period, a semicolon or a comma with a conjunction such as ""and"" or ""but""."
+GEN-041,General,Mechanics,Apostrophes,"Check apostrophes: ""its"" means belonging to it, ""it's"" means it is. Plurals do not take an apostrophe."
+GEN-042,General,Mechanics,Tense shifts,The verb tense shifts in this passage. Keep to one tense unless the time you are describing changes.
+GEN-043,General,APA basics,In-text citations,"Add an in-text citation (author, year) for every idea, statistic or quotation that comes from a source, not only for direct quotations."
+GEN-044,General,APA basics,Reference list,"Your reference list does not match your in-text citations. Every source cited in the paper needs an entry, and every entry needs to be cited."
+GEN-045,General,APA basics,Reference format,"Several references do not follow APA 7 format. Check author names, year, title capitalization, italics and the DOI or URL."
+GEN-046,General,APA basics,Page numbers for quotations,"Direct quotations need a page or paragraph number in the citation, for example (Smith, 2021, p. 14)."
+GEN-047,General,APA basics,Title page,"Check the title page against APA 7: title in bold, your name, the course, the instructor and the due date, each on its own line."
+GEN-048,General,APA basics,Headings,Use APA headings to organize the paper. Level 1 headings are centered and bold; Level 2 headings are left-aligned and bold.
+GEN-049,General,APA basics,Careful APA,Your APA formatting and citations are careful and accurate. Thank you for the attention to detail.
+GEN-050,General,Assignment requirements,Below length,"The paper falls short of the required length, which limits how fully you can develop your points. Expand your analysis rather than adding filler."
+GEN-051,General,Assignment requirements,Address the full prompt,The paper does not address every part of the assignment. Reread the prompt and make sure each required element has its own section or paragraph.
+GEN-052,General,Assignment requirements,Late submission,"This was submitted after the deadline, so the late policy in the syllabus has been applied."
+GEN-053,General,Praise,Clear improvement,This is a clear improvement over your last paper. The work you put into revision shows.
+GEN-054,General,Praise,Strong voice,"You write with a confident voice, and your own perspective comes through clearly."
+GEN-055,General,Praise,Thoughtful work,"This is thoughtful, careful work. You clearly engaged with the material."
+GEN-056,General,Next steps,Focus for next time,"For your next paper, focus on one thing: explaining how each piece of evidence supports your thesis. That will raise the whole paper."
+GEN-057,General,Next steps,Writing center,The campus writing center can help with organization and revision. I recommend booking a session before the next assignment.
+GEN-058,General,Next steps,Come talk with me,I would be glad to go over this paper with you. Please come to office hours or email me to set up a time.
+GEN-059,General,Next steps,Revision opportunity,"If you choose to revise, start with the thesis and topic sentences; most of the other changes will follow from them."
+GEN-060,General,Speeches,Delivery,Your delivery was confident and conversational. Good eye contact and vocal variety kept the audience with you.
+GEN-061,General,Speeches,Reliance on notes,"You relied heavily on your notes, which limited eye contact. Practice until you can speak from brief keyword notes."
+GEN-062,General,Speeches,Time limit,The speech ran outside the time limit. Practice with a timer and adjust your content to fit.

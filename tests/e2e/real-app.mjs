@@ -202,7 +202,7 @@ async function run() {
   await invoke("course_create", { dir: fwd(course), name: "E2E Course" });
   const builtIn = await invoke("comment_list");
   const apa104 = builtIn.find((c) => c.catalogId === "APA-104");
-  check("A new course holds the 458 built-in comments, unused, and nothing else", builtIn.length === 458 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
+  check("A new course holds the 520 built-in comments, unused, and nothing else", builtIn.length === 520 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
   check("APA-104 is reachable with its shortcut, subject and section", apa104?.code === "apa-104" && apa104.subject === "APA Style" && apa104.section === "Quotations and paraphrases" && apa104.text.endsWith("See APA Style Manual, sections 8.25–8.26 (7th ed.)."), JSON.stringify(apa104));
   await invoke("sample_file", { kind: "rubric", path: fwd(path.join(inbox, "sample rubric.docx")) });
   const tables = await invoke("rubric_file_tables", { path: fwd(path.join(inbox, "sample rubric.docx")) });
@@ -267,10 +267,16 @@ async function run() {
   await pick('select[aria-label="Section"]', "Quotations and paraphrases");
   const apaList = await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].map(b=>b.textContent)");
   check("Comments, APA Style, Quotations and paraphrases lists that section's issues", apaList.length === 11 && apaList.some((t) => t.includes("A direct quotation lacks a page")) && apaList.every((t) => t.startsWith("APA Style › Quotations and paraphrases")), JSON.stringify(apaList.slice(0, 2)));
+  await pick('select[aria-label="Comments from"]', "s:General");
+  await pick('select[aria-label="Section"]', "Praise");
+  const genList = await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].map(b=>b.textContent)");
+  check("Comments, General, Praise lists the built-in praise comments", genList.length === 3 && genList.every((t) => t.startsWith("General › Praise")), JSON.stringify(genList));
+  const gen = (await invoke("comment_list")).find((c) => c.catalogId === "GEN-001");
+  check("The former starter comments are built in, under General with their own sections", gen?.code === "gen-001" && gen.section === "Thesis" && gen.title === "Strong thesis", JSON.stringify(gen));
   await pick('select[aria-label="Comments from"]', "s:Turabian");
   check("Turabian reads Awaiting new edition and offers nothing to insert", await js("const p=document.querySelector('#evaluation-panel'); return p.innerText.includes('Awaiting new edition') && p.querySelectorAll('.comment-item').length === 0"));
   await pick('select[aria-label="Comments from"]', "all");
-  check("All comments lists every built-in and own comment, past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 460);
+  check("All comments lists every built-in and own comment, past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 522);
 
   // APA 7 and Citations.
   await railOpen("APA 7");
@@ -321,7 +327,8 @@ async function run() {
   await key("4", "alt");
   await settle("document.querySelector('h1')?.textContent === 'Comment library'");
   const libText = await js("return document.querySelector('main').innerText");
-  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /458 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
+  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /520 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
+  check("The library has no separate button to add starter comments", !libText.includes("Add the starter comments"));
   const own = (await invoke("comment_list")).find((c) => c.catalogId === "ARG-001");
   await invoke("comment_save", { comment: { ...own, text: own.text + " Rewritten for this course." } });
   await js("document.querySelector('h1').textContent = 'reloading', 1");

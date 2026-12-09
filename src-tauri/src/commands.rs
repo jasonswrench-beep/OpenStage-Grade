@@ -31,7 +31,6 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         rubric_duplicate,
         rubric_delete,
         rubric_other_course,
-        comment_add_starters,
         comment_catalog,
         comment_palette_map,
         comment_catalog_restore,
@@ -891,24 +890,6 @@ fn read_csv_raw(path: &Path) -> Result<(Vec<String>, Vec<Vec<String>>)> {
     Ok((headers, rows))
 }
 
-/// The starter comment library shipped with the app, as a table with its headings. Jason's file, `templates/starter-comments.csv`.
-const STARTER_COMMENTS: &str = include_str!("../../templates/starter-comments.csv");
-
-fn starter_table() -> Result<crate::office::Table> {
-    let mut rdr = csv::ReaderBuilder::new().has_headers(false).flexible(true).from_reader(STARTER_COMMENTS.as_bytes());
-    rdr.records().map(|r| r.map(|r| r.iter().map(str::to_string).collect()).map_err(project::err)).collect()
-}
-
-/// Adds the starter comments to a course's library, leaving out any it already has. Returns how many were added.
-fn add_starter_comments(p: &Project) -> Result<usize> {
-    import_comments(p, &starter_table()?, None)
-}
-
-#[tauri::command]
-fn comment_add_starters(state: State<AppState>) -> Result<usize> {
-    with(&state, |p| add_starter_comments(p))
-}
-
 /// A sample of the file layout an import reads: "comments" (a comment library) or "rubric" (a rubric grid), as CSV, Excel or Word by
 /// the file's extension. The instructor fills it in and imports it.
 #[tauri::command]
@@ -922,7 +903,7 @@ fn sample_file(kind: String, path: String) -> Result<()> {
                 &["Code", "Title", "Text", "Tags"],
                 &["thesis", "Thesis is vague", "Your thesis names a topic but not a claim. Finish the sentence \"In this paper I argue that...\"", "thesis"],
                 &["cite", "Cite sources", "Add an in-text citation (author, year) for every idea that comes from a source.", "apa,sources"],
-                &["good", "Strong work", "This is thoughtful, careful work. You clearly engaged with the material.", "praise"],
+                &["reading", "Uses the reading", "Your examples from this week's reading show close, careful engagement with the material.", "praise"],
             ]),
         ),
         "rubric" => (
@@ -1632,23 +1613,6 @@ pub fn ai_chosen(rubric: &Rubric, sheet: &GradeSheet) -> Vec<ai::Chosen> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn starter_comments_are_added_once_and_exactly_as_written() {
-        let d = tempfile::tempdir().unwrap();
-        let p = Project::create(&d.path().join("c"), "C").unwrap();
-        let table = starter_table().unwrap();
-        assert!(table.len() > 60);
-        let n = add_starter_comments(&p).unwrap();
-        assert_eq!(n, table.len() - 1);
-        assert_eq!(add_starter_comments(&p).unwrap(), 0, "a second run adds nothing");
-        let lib = p.comment_list().unwrap();
-        for row in &table[1..] {
-            let c = lib.iter().find(|c| c.text == row[2]).expect("every starter is in the library, byte for byte");
-            assert_eq!(c.code, row[0], "codes are kept");
-        }
-        assert!(table.iter().all(|r| !r[2].contains('\u{2014}')), "no em dashes");
-    }
-
     /// A workbook written with prefixed SpreadsheetML (x:row, x:c), notes above the headings, shared and inline strings, two sheets.
     fn prefixed_workbook(path: &Path, sheets: &[(&str, Vec<Vec<&str>>)]) {
         let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
@@ -1744,8 +1708,6 @@ mod tests {
         let mut t: crate::office::Table = vec![vec!["Code".into(), "Title".into(), "Text".into(), "Tags".into()]];
         t.extend(crate::catalog::entries().iter().map(|e| vec![e.id.to_lowercase(), e.issue.clone(), e.text.clone(), String::new()]));
         assert_eq!(import_comments(&p, &t, None).unwrap(), 0);
-        let starters = starter_table().unwrap();
-        assert_eq!(starters.len() - 1, 62, "the starter file is unchanged");
     }
 
     #[test]

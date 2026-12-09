@@ -1812,7 +1812,7 @@ mod tests {
     fn a_new_course_holds_the_catalog_and_keeps_edits_through_updates() {
         let (_d, p) = temp();
         let lib = p.comment_list().unwrap();
-        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 458);
+        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 520);
         let apa = p.catalog_comment("apa-104").unwrap().unwrap();
         assert_eq!((apa.code.as_str(), apa.subject.as_str(), apa.section.as_str()), ("apa-104", "APA Style", "Quotations and paraphrases"));
         assert_eq!(apa.text, crate::catalog::get("APA-104").unwrap().text);
@@ -1846,7 +1846,24 @@ mod tests {
         let m2 = p.catalog_comment("MLA-001").unwrap().unwrap();
         assert_eq!(m2.code, "", "the instructor's shortcut is kept");
         assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.code == "mla-001").count(), 1);
-        assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.catalog_id.is_some()).count(), 458, "nothing duplicated or lost");
+        assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.catalog_id.is_some()).count(), 520, "nothing duplicated or lost");
+    }
+
+    #[test]
+    fn starter_comments_added_before_they_were_built_in_become_the_built_in_copies() {
+        let (_d, p) = temp();
+        let gen = crate::catalog::get("GEN-001").unwrap();
+        // A course from before: no General copies, and the starter added as the instructor's own comment with its old shortcut.
+        p.conn.execute("DELETE FROM comments WHERE catalog_id LIKE 'GEN-%'", []).unwrap();
+        p.comment_save(&Comment { code: "th-strong".into(), title: "Strong thesis".into(), text: gen.text.clone(), ..Default::default() }).unwrap();
+        p.conn.execute("DELETE FROM meta WHERE key = 'catalog'", []).unwrap();
+        p.catalog_sync().unwrap();
+        let lib = p.comment_list().unwrap();
+        assert_eq!(lib.iter().filter(|c| c.text == gen.text).count(), 1, "no second copy");
+        let c = p.catalog_comment("GEN-001").unwrap().unwrap();
+        assert_eq!((c.code.as_str(), c.subject.as_str(), c.section.as_str()), ("th-strong", "General", "Thesis"));
+        assert!(!c.edited);
+        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 520);
     }
 
     fn temp() -> (tempfile::TempDir, Project) {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The built-in comment catalog: reviewed feedback comments shipped with the app, in subjects (Grammar, Argument, APA Style, MLA Style,
-//! Turabian) and sections. Jason's file, `templates/comment-catalog.csv` (columns ID, Subject, Section, Issue, Student comment).
+//! General, Turabian) and sections. Jason's file, `templates/comment-catalog.csv` (columns ID, Subject, Section, Issue, Student comment).
+//! General holds the shorter all-purpose comments (praise, next steps, course policy, speeches and common problems) that once shipped as
+//! a separate starter file.
 //!
 //! Each course holds its own copy of every catalog comment (see `Project::catalog_sync`), so uses, ties to rubric levels and the
 //! instructor's own edits live with the course. The text a student receives is always the course copy, byte for byte.
@@ -18,6 +20,7 @@ const SUBJECTS: &[(&str, Option<&str>)] = &[
     ("Argument", None),
     ("APA Style", None),
     ("MLA Style", None),
+    ("General", None),
     ("Turabian", Some("Awaiting new edition")),
 ];
 
@@ -123,21 +126,27 @@ mod tests {
     #[test]
     fn the_catalog_has_every_subject_and_unique_ids() {
         let e = entries();
-        assert_eq!(e.len(), 458);
+        assert_eq!(e.len(), 520);
         let count = |s: &str| e.iter().filter(|x| x.subject == s).count();
-        assert_eq!((count("Grammar"), count("Argument"), count("APA Style"), count("MLA Style"), count("Turabian")), (156, 89, 173, 40, 0));
+        assert_eq!(
+            (count("Grammar"), count("Argument"), count("APA Style"), count("MLA Style"), count("General"), count("Turabian")),
+            (156, 89, 173, 40, 62, 0)
+        );
         let ids: HashSet<String> = e.iter().map(|x| x.id.to_uppercase()).collect();
         assert_eq!(ids.len(), e.len(), "catalog IDs are unique");
         let subs = subjects();
-        assert_eq!(subs.iter().map(|s| s.sections.len()).collect::<Vec<_>>(), vec![8, 8, 11, 4, 0]);
-        assert_eq!(subs[4].pending.as_deref(), Some("Awaiting new edition"));
+        assert_eq!(subs.iter().map(|s| s.sections.len()).collect::<Vec<_>>(), vec![8, 8, 11, 4, 13, 0]);
+        assert_eq!(subs[5].pending.as_deref(), Some("Awaiting new edition"));
         for x in e {
             assert!(!x.id.is_empty() && !x.issue.is_empty() && !x.text.is_empty() && !x.section.is_empty(), "{} is complete", x.id);
             assert!(!x.text.contains(&x.id) && !x.text.to_lowercase().contains(&x.id.to_lowercase()), "{} keeps its ID out of the student text", x.id);
             assert!(SUBJECTS.iter().any(|s| s.0 == x.subject), "{} has a known subject", x.id);
+            assert!(!x.text.contains('\u{2014}'), "{} has no em dash", x.id);
         }
         assert!(get("apa-104").unwrap().text.ends_with("See APA Style Manual, sections 8.25\u{2013}8.26 (7th ed.)."));
         assert_eq!(get("ARG-001").unwrap().section, "Thesis and scope");
+        assert_eq!(get("gen-001").map(|e| (e.section.as_str(), e.issue.as_str())), Some(("Thesis", "Strong thesis")));
+        assert_eq!(get("GEN-062").unwrap().section, "Speeches");
     }
 
     #[test]

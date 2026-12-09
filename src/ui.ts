@@ -78,7 +78,6 @@ const BUTTON_ICONS: Record<string, string> = {
   "Import from a grading workbook…": "import",
   "Import a rubric from a file…": "import",
   "Save as Excel…": "export",
-  "Add the starter comments": "add",
   "Lock this course": "lock",
   "Remove the lock": "unlock",
   "Add model file…": "ai-model",

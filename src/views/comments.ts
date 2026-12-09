@@ -184,7 +184,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
   const own = comments.filter((c) => !c.catalogId).length;
   main.append(
     h("h1", { tabindex: "-1" }, "Comment library"),
-    own === 0 ? empty("empty-comments", "No comments of your own yet. The built-in comments are ready to use. Add your own with New comment, import a list, add the starter comments, or save one from the grading screen.") : "",
+    own === 0 ? empty("empty-comments", "No comments of your own yet. The built-in comments are ready to use. Add your own with New comment, import a list, or save one from the grading screen.") : "",
     h("p", {}, `${comments.length - own} built-in and ${own} of your own. Comments are inserted into feedback exactly as stored.${dups.length ? ` ${dups.length} pair(s) look nearly the same.` : ""}`),
     h("div", { class: "button-row" },
       h("button", { type: "button", class: "primary", onclick: () => editComment(null, refresh) }, "New comment…"),
@@ -211,18 +211,8 @@ export async function commentsView(main: HTMLElement): Promise<void> {
         },
       }, "Export comments…"),
       h("button", { type: "button", onclick: () => saveSampleFile("comments") }, "Get a sample comments file…"),
-      h("button", {
-        type: "button",
-        onclick: async () => {
-          try {
-            const n = await api.commentAddStarters();
-            status(n ? `Added ${n} starter comments. Edit or delete any of them; they are yours now.` : "The starter comments are all in the library already.");
-            refresh();
-          } catch (e) { fail(e); }
-        },
-      }, "Add the starter comments"),
     ),
-    h("p", { class: "hint" }, "Built-in comments cover Grammar, Argument, APA Style and MLA Style, each with a reading pointer to its manual. Turabian is awaiting the new edition. Type a slash and a comment's ID as its shortcut, for example /apa-104. Editing a built-in comment changes it for this course only. The starter comments (about 60 on thesis, organization, evidence, analysis, clarity, mechanics and next steps) are added only when you choose Add the starter comments. To import your own, a file needs a Text, Comment or Student comment column; Code or ID, Title or Issue, Section and Tags are optional, and every sheet of an Excel workbook is read."),
+    h("p", { class: "hint" }, "Built-in comments cover Grammar, Argument, APA Style and MLA Style, each with a reading pointer to its manual, and General: shorter comments for praise, next steps, course policy, speeches and common problems. Turabian is awaiting the new edition. Type a slash and a comment's ID as its shortcut, for example /apa-104. Editing a built-in comment changes it for this course only. To import your own, a file needs a Text, Comment or Student comment column; Code or ID, Title or Issue, Section and Tags are optional, and every sheet of an Excel workbook is read."),
     h("div", { class: "lib-filters" }, field("Show", show), field("Section", section), field("Search", search),
       h("label", { class: "check" }, onlyDups, " Only near-duplicates"), h("label", { class: "check" }, onlyEdited, " Only built-in comments edited for this course")),
     note,

@@ -161,7 +161,6 @@ export const api = {
   commentRestore: (id: number, versionId: number) => invoke<Comment>("comment_restore", { id, versionId }),
   commentDuplicates: () => invoke<{ a: number; b: number; similarity: number }[]>("comment_duplicates"),
   commentImport: (path: string) => invoke<number>("comment_import", { path }),
-  commentAddStarters: () => invoke<number>("comment_add_starters"),
   commentCatalog: () => invoke<CatalogSubject[]>("comment_catalog"),
   commentPaletteMap: () => invoke<Record<string, string>>("comment_palette_map"),
   commentCatalogRestore: (id: number) => invoke<Comment>("comment_catalog_restore", { id }),
