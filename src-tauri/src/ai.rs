@@ -26,6 +26,8 @@ pub const MODEL_SHA256: &str = "00fe7986ff5f6b463e62455821146049db6f9313603938a7
 pub const MODEL_LICENCE: &str = "Apache 2.0";
 /// The model file's page at a fixed commit, for the instructor to open in their own browser. The app never fetches it.
 pub const MODEL_PAGE: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf";
+/// The same file's direct download address at the same commit: opened in the browser, it saves the file without the busy page.
+pub const MODEL_DOWNLOAD: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf";
 
 /// Room for the prompt and the answer, in tokens. About 1.2 GB of memory for this model.
 const CONTEXT: u32 = 8192;
@@ -44,6 +46,7 @@ pub struct ModelStatus {
     pub size: u64,
     pub licence: &'static str,
     pub page: &'static str,
+    pub download: &'static str,
     pub sha256: &'static str,
 }
 
@@ -53,7 +56,7 @@ pub fn model_path(dir: &Path) -> PathBuf {
 
 pub fn status(dir: &Path) -> ModelStatus {
     let present = std::fs::metadata(model_path(dir)).map(|m| m.len() == MODEL_SIZE).unwrap_or(false);
-    ModelStatus { present, name: MODEL_NAME, file: MODEL_FILE, size: MODEL_SIZE, licence: MODEL_LICENCE, page: MODEL_PAGE, sha256: MODEL_SHA256 }
+    ModelStatus { present, name: MODEL_NAME, file: MODEL_FILE, size: MODEL_SIZE, licence: MODEL_LICENCE, page: MODEL_PAGE, download: MODEL_DOWNLOAD, sha256: MODEL_SHA256 }
 }
 
 /// Copies the model file into `dir`, checking its size first and its SHA-256 fingerprint as it is copied. A file that does not match

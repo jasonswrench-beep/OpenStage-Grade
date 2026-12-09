@@ -154,19 +154,28 @@ async function aiPanel(main: HTMLElement): Promise<HTMLElement> {
     status("The model file is removed.");
     await redraw();
   });
-  const link = h("input", { type: "text", readonly: true, value: st.page, "aria-label": "Model page address", class: "wide" });
+  const link = h("input", { type: "text", readonly: true, value: st.download, "aria-label": "Download address", class: "wide" });
   return h("section", { "aria-labelledby": "ai-h" },
     h("h2", { id: "ai-h" }, "Local AI assist (optional)"),
     h("p", {}, `While grading, a model running on this computer can suggest a level for each rubric row with a one-line reason, note what the work seems to lack, and draft a feedback paragraph from the levels you chose. Suggestions are never applied without your click, and nothing is sent anywhere. The model is ${st.name} (${st.licence} licence).`),
     st.present
       ? h("p", {}, h("strong", {}, "Model added: "), `${st.file}, ${gb(st.size)}, fingerprint checked.`)
       : h("div", {},
-          h("p", {}, `To add it: open the model page in your browser and save the file ${st.file} (${gb(st.size)}), or copy it from a drive. Then choose it with Add model file. The app checks the file's fingerprint before using it.`),
+          h("p", {}, `To add it: choose Download the model file. Your browser saves ${st.file} (${gb(st.size)}) to your Downloads folder, which can take a while. Then choose Add model file and pick it. The app checks the file's fingerprint before using it. You can also copy the file from a drive.`),
+          h("p", {}, "To see where the file comes from and its licence first, open the model page instead. On that page, the only thing you need is the small download link beside the file size."),
           h("div", { class: "button-row" },
-            h("button", { type: "button", onclick: () => api.aiOpenPage().catch((e) => status(errorText(e), "error")) }, "Open the model page in my browser"),
-            h("button", { type: "button", onclick: async () => { await navigator.clipboard.writeText(st.page).catch(() => undefined); status("Copied the model page address."); } }, "Copy the address"),
+            h("button", { type: "button", class: "primary", onclick: async () => {
+              try {
+                await api.aiOpenPage(true);
+                status(`Your browser is downloading ${st.file}. When it finishes, choose Add model file.`);
+              } catch (e) {
+                status(errorText(e), "error");
+              }
+            } }, "Download the model file"),
+            h("button", { type: "button", onclick: () => api.aiOpenPage().catch((e) => status(errorText(e), "error")) }, "Open the model page"),
+            h("button", { type: "button", onclick: async () => { await navigator.clipboard.writeText(st.download).catch(() => undefined); status("Copied the download address."); } }, "Copy the download address"),
           ),
-          field("Model page", link),
+          field("Download address", link),
         ),
     h("div", { class: "button-row" }, add, remove),
     progress,

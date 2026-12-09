@@ -1070,15 +1070,17 @@ fn ai_status(app: AppHandle) -> Result<ai::ModelStatus> {
     Ok(ai::status(&models_dir(&app)?))
 }
 
-/// Opens the model file's page in the instructor's own browser. The app itself fetches nothing.
+/// Opens the model file's page, or with `download` its direct download address, in the instructor's own browser. The app itself
+/// fetches nothing: the browser does the download.
 #[tauri::command]
-fn ai_open_page() -> Result<()> {
+fn ai_open_page(download: Option<bool>) -> Result<()> {
+    let url = if download.unwrap_or(false) { ai::MODEL_DOWNLOAD } else { ai::MODEL_PAGE };
     #[cfg(target_os = "windows")]
-    let r = std::process::Command::new("explorer").arg(ai::MODEL_PAGE).spawn();
+    let r = std::process::Command::new("explorer").arg(url).spawn();
     #[cfg(target_os = "macos")]
-    let r = std::process::Command::new("open").arg(ai::MODEL_PAGE).spawn();
+    let r = std::process::Command::new("open").arg(url).spawn();
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let r = std::process::Command::new("xdg-open").arg(ai::MODEL_PAGE).spawn();
+    let r = std::process::Command::new("xdg-open").arg(url).spawn();
     r.map(|_| ()).map_err(|e| format!("The browser could not be opened ({e}). Copy the link instead."))
 }
 
