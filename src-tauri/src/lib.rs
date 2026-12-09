@@ -4,6 +4,7 @@
 pub mod ai;
 pub mod annotate;
 pub mod answers;
+pub mod catalog;
 pub mod crypto;
 pub mod export;
 pub mod incoming;

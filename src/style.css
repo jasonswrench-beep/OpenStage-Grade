@@ -303,6 +303,9 @@ audio.media-player { background: transparent; }
 .comment-item code { font-weight: 700; }
 .comment-item .fit { display: inline-block; font-size: 0.78rem; font-weight: 700; border: 1px solid var(--ok); color: var(--ok); border-radius: 4px; padding: 0 0.3rem; margin-right: 0.3rem; }
 .comment-item .comment-text { display: block; margin-top: 0.15rem; }
+.comment-item .where, .lib-where { display: block; font-size: 0.8rem; color: var(--muted); }
+table.data td code { white-space: nowrap; }
+.lib-filters { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 #additional { width: 100%; min-height: 12rem; }
 .shortcuts { margin: 1rem 0 0; font-size: 0.85rem; }
 

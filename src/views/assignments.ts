@@ -293,10 +293,11 @@ function annotatedPanel(a: Assignment): HTMLElement {
           const parts = [`Wrote ${r.files.length} annotated file(s) to ${folder}`, `${r.comments} comment(s)`];
           if (apa.checked) parts.push(`${r.changes} suggested fix(es) as tracked changes`);
           status(parts.join(", ") + ".");
-          if (r.skipped.length || r.fixesSkipped) {
+          if (r.skipped.length || r.fixesSkipped || r.apaHeld) {
             const body = h("div", {});
             if (r.skipped.length) body.append(h("p", {}, "Left out:"), h("ul", {}, r.skipped.map((s) => h("li", {}, s))));
             if (r.fixesSkipped) body.append(h("p", {}, `${r.fixesSkipped} suggested fix(es) were added as comments only, because the text spans formatting or a link.`));
+            if (r.apaHeld) body.append(h("p", {}, `${r.apaHeld} APA 7 finding(s) were kept out of the students' copies because no checked comment for students matches them yet. They are still listed in the APA 7 panel for you.`));
             await dialog("Annotated copies written, with notes", body, [{ label: "OK", primary: true, run: () => undefined }]);
           }
         } catch (e) {

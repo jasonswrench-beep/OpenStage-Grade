@@ -154,7 +154,8 @@ pub fn xlsx_sheets(path: &Path) -> Result<Vec<(String, String)>> {
                 for a in e.attributes().flatten() {
                     match a.key.as_ref() {
                         b"name" => name = a.unescape_value().map(|v| v.into_owned()).unwrap_or_default(),
-                        b"r:id" => rid = String::from_utf8_lossy(&a.value).into_owned(),
+                        // The relationship ID, whatever prefix the file gives its namespace (r:id, or another).
+                        _ if a.key.local_name().as_ref() == b"id" && a.key.prefix().is_some() => rid = String::from_utf8_lossy(&a.value).into_owned(),
                         _ => {}
                     }
                 }
@@ -178,7 +179,7 @@ fn shared_strings(path: &Path) -> Result<Vec<String>> {
             let (mut in_si, mut in_t, mut in_rph) = (false, false, false);
             loop {
                 match r.read_event() {
-                    Ok(Event::Start(e)) => match e.name().as_ref() {
+                    Ok(Event::Start(e)) => match e.local_name().as_ref() {
                         b"si" => {
                             in_si = true;
                             cur.clear();
@@ -187,9 +188,9 @@ fn shared_strings(path: &Path) -> Result<Vec<String>> {
                         b"rPh" => in_rph = true,
                         _ => {}
                     },
-                    Ok(Event::Empty(e)) if e.name().as_ref() == b"si" => out.push(String::new()),
+                    Ok(Event::Empty(e)) if e.local_name().as_ref() == b"si" => out.push(String::new()),
                     Ok(Event::Text(t)) if in_t && !in_rph => cur.push_str(&text_of(&t)),
-                    Ok(Event::End(e)) => match e.name().as_ref() {
+                    Ok(Event::End(e)) => match e.local_name().as_ref() {
                         b"t" => in_t = false,
                         b"rPh" => in_rph = false,
                         b"si" => {
@@ -224,7 +225,7 @@ fn read_sheet_part(path: &Path, part_name: &str) -> Result<Table> {
     };
     loop {
         match r.read_event() {
-            Ok(Event::Start(e)) => match e.name().as_ref() {
+            Ok(Event::Start(e)) => match e.local_name().as_ref() {
                 b"row" => row = Vec::new(),
                 b"c" => {
                     kind = String::new();
@@ -242,7 +243,7 @@ fn read_sheet_part(path: &Path, part_name: &str) -> Result<Table> {
                 _ => {}
             },
             Ok(Event::Text(t)) if in_v || in_t => val.push_str(&text_of(&t)),
-            Ok(Event::End(e)) => match e.name().as_ref() {
+            Ok(Event::End(e)) => match e.local_name().as_ref() {
                 b"v" => in_v = false,
                 b"t" => in_t = false,
                 b"c" => {

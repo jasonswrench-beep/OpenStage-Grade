@@ -32,6 +32,10 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         rubric_delete,
         rubric_other_course,
         comment_add_starters,
+        comment_catalog,
+        comment_palette_map,
+        comment_catalog_restore,
+        comment_catalog_keep,
         sample_file,
         rubric_copy_from,
         rubric_export_xlsx,
@@ -130,7 +134,6 @@ fn allow_originals(app: &AppHandle, dir: &Path) {
 #[tauri::command]
 fn course_create(app: AppHandle, state: State<AppState>, dir: String, name: String) -> Result<CourseInfo> {
     let p = Project::create(Path::new(&dir), name.trim())?;
-    add_starter_comments(&p)?;
     allow_originals(&app, &p.dir);
     let i = info(&p)?;
     *state.media.lock().map_err(project::err)? = None;
@@ -387,7 +390,6 @@ fn quick_grade(app: AppHandle, state: State<AppState>, paths: Vec<String>) -> Re
         n += 1;
     }
     let p = Project::create(&dir, &format!("Quick grade {stamp}"))?;
-    add_starter_comments(&p)?;
     let a = p.assignment_create("Papers", None)?;
     let (papers, students) = papers_as_students(&p, a.id, &found, &mut skipped)?;
     allow_originals(&app, &p.dir);
@@ -683,37 +685,106 @@ pub struct DuplicatePair {
 
 #[tauri::command]
 fn comment_duplicates(state: State<AppState>) -> Result<Vec<DuplicatePair>> {
-    with(&state, |p| Ok(project::near_duplicates(&p.comment_list()?).into_iter().map(|(a, b, similarity)| DuplicatePair { a, b, similarity }).collect()))
+    with(&state, |p| {
+        let list = p.comment_list()?;
+        // Two built-in comments are distinct catalog entries by design; only pairs involving the instructor's own comments are flagged.
+        let built_in = |id: i64| list.iter().any(|c| c.id == Some(id) && c.catalog_id.is_some());
+        Ok(project::near_duplicates(&list).into_iter().filter(|(a, b, _)| !(built_in(*a) && built_in(*b))).map(|(a, b, similarity)| DuplicatePair { a, b, similarity }).collect())
+    })
 }
 
-/// Imports comments from a CSV, Excel (.xlsx) or Word (.docx) file with a Text column (and optionally Code, Title, Tags); a Word file
-/// without such a table gives one comment per paragraph. Text is kept exactly as it is in the file. Comments already in the library are
-/// skipped.
+/// Imports comments from a CSV, Excel (.xlsx) or Word (.docx) file with a Text column (and optionally Code, Title, Tags, Section); a Word
+/// file without such a table gives one comment per paragraph. Every sheet of a workbook is read, and the heading row may sit below notes.
+/// Text is kept exactly as it is in the file. Comments already in the library are skipped. A problem found in the file stops the import
+/// before anything is added.
 #[tauri::command]
 fn comment_import(state: State<AppState>, path: String) -> Result<usize> {
-    let p = Path::new(&path);
-    let table = match work::kind_of(p).as_str() {
-        "xlsx" => crate::office::read_xlsx(p)?,
-        "docx" => crate::office::comments_from_docx(p)?,
-        _ => {
-            let (h, mut rows) = read_csv_raw(p)?;
-            rows.insert(0, h);
-            rows
+    let tables = comment_tables(Path::new(&path))?;
+    with(&state, |p| {
+        let tx = p.conn.unchecked_transaction().map_err(project::err)?;
+        let mut n = 0;
+        let many = tables.len() > 1;
+        for (sheet, table) in &tables {
+            n += import_comments_from(p, table, None, if many { Some(sheet.as_str()) } else { None })?;
         }
-    };
-    with(&state, |p| import_comments(p, &table, None))
+        tx.commit().map_err(project::err)?;
+        Ok(n)
+    })
+}
+
+/// The tables of a comments file, each with a name (the sheet, or the file kind). Workbook sheets without a comment heading row are left
+/// out; a workbook with none at all is an error.
+fn comment_tables(path: &Path) -> Result<Vec<(String, crate::office::Table)>> {
+    Ok(match work::kind_of(path).as_str() {
+        "xlsx" => {
+            let mut out = Vec::new();
+            for (name, _) in crate::office::xlsx_sheets(path)? {
+                let t = crate::office::read_xlsx_sheet(path, &name)?;
+                if heading_row(&t).is_some() {
+                    out.push((name, t));
+                }
+            }
+            if out.is_empty() {
+                return Err("No sheet of this workbook has a column headed Text, Comment or Student comment.".into());
+            }
+            out
+        }
+        "docx" => vec![("Word".into(), crate::office::comments_from_docx(path)?)],
+        _ => {
+            let (h, mut rows) = read_csv_raw(path)?;
+            rows.insert(0, h);
+            vec![("CSV".into(), rows)]
+        }
+    })
+}
+
+const TEXT_HEADINGS: &[&str] = &["student comment", "student comments", "text", "comment", "comments", "feedback"];
+
+fn norm_heading(h: &str) -> String {
+    h.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The row holding the headings: the first of the first 30 rows with a comment-text heading.
+fn heading_row(table: &[Vec<String>]) -> Option<usize> {
+    table.iter().take(30).position(|r| r.iter().any(|h| TEXT_HEADINGS.contains(&norm_heading(h).as_str())))
 }
 
 /// Adds the comments in `table` (first row headings) to the library, skipping exact repeats. With `rubric`, Criterion and Level columns
 /// tie each comment to that rubric's criterion and level, matched by name. Comment text is stored exactly as it is in the table.
 fn import_comments(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>) -> Result<usize> {
-    let headers = table.first().cloned().unwrap_or_default();
-    let rows = &table[1.min(table.len())..];
-    let col = |names: &[&str]| headers.iter().position(|h| names.contains(&h.trim().to_lowercase().as_str()));
-    let text_col = col(&["text", "comment", "comments", "feedback"]).ok_or("The comments need a column headed Text or Comment.")?;
-    let (code_col, title_col, tags_col) = (col(&["code", "shortcut"]), col(&["title", "name"]), col(&["tags", "tag"]));
+    import_comments_from(p, table, rubric, None)
+}
+
+fn slug(s: &str) -> String {
+    s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-")
+}
+
+/// As `import_comments`, for a table whose heading row may sit below notes. `sheet` names the source in messages and, for a workbook of
+/// several sheets, becomes a subject tag. Duplicate codes in the file are reported (with sheet and rows) before anything is written.
+fn import_comments_from(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>, sheet: Option<&str>) -> Result<usize> {
+    let where_ = sheet.map(|s| format!(" on sheet {s}")).unwrap_or_default();
+    let head = heading_row(table).ok_or_else(|| format!("The comments need a column headed Text, Comment or Student comment{where_}."))?;
+    let headers: Vec<String> = table[head].iter().map(|h| norm_heading(h)).collect();
+    let rows = &table[head + 1..];
+    // Names in order of preference: "Student comment" wins over a plain "Comment" column.
+    let col = |names: &[&str]| names.iter().find_map(|n| headers.iter().position(|h| h == n));
+    let text_col = col(TEXT_HEADINGS).expect("the heading row has a text column");
+    let (code_col, title_col, tags_col) = (col(&["code", "shortcut", "id"]), col(&["title", "issue", "name"]), col(&["tags", "tag"]));
+    let (section_col, subject_col) = (col(&["section"]), col(&["subject"]));
     let (crit_col, level_col) = (col(&["criterion", "criteria"]), col(&["level", "rating"]));
     let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    // Check the whole file first.
+    let mut codes: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        let line = head + i + 2;
+        let code = code_col.and_then(|c| r.get(c)).map(|c| c.trim().trim_start_matches('/').to_lowercase()).unwrap_or_default();
+        if code.is_empty() || r.get(text_col).is_none_or(|t| t.trim().is_empty()) {
+            continue;
+        }
+        if let Some(first) = codes.insert(code.clone(), line) {
+            return Err(format!("Rows {first} and {line}{where_} both use the code {code}. Nothing was imported."));
+        }
+    }
     let mut existing: Vec<String> = p.comment_list()?.into_iter().map(|c| c.text).collect();
     let mut n = 0;
     for r in rows {
@@ -722,7 +793,18 @@ fn import_comments(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>) 
         if text.trim().is_empty() || existing.contains(&text) {
             continue;
         }
-        let mut c = Comment { text: text.clone(), code: get(code_col).trim().to_string(), title: get(title_col), tags: get(tags_col), ..Default::default() };
+        let mut tags: Vec<String> = get(tags_col).split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
+        let subject = match subject_col {
+            Some(_) => get(subject_col),
+            None => sheet.map(str::to_string).unwrap_or_default(),
+        };
+        for t in [slug(&subject), if get(section_col).trim().is_empty() { String::new() } else { format!("section-{}", slug(&get(section_col))) }] {
+            if !t.is_empty() && !tags.contains(&t) {
+                tags.push(t);
+            }
+        }
+        let tags = if tags_col.is_some() && tags.join(",") == get(tags_col) { get(tags_col) } else { tags.join(",") };
+        let mut c = Comment { text: text.clone(), code: get(code_col).trim().to_string(), title: get(title_col), tags, ..Default::default() };
         if let Some(rb) = rubric {
             let crit_name = get(crit_col);
             if let Some(cr) = rb.criteria.iter().find(|x| !crit_name.trim().is_empty() && same(&x.title, &crit_name)) {
@@ -1050,6 +1132,8 @@ pub struct AnnotatedReport {
     comments: usize,
     changes: usize,
     fixes_skipped: usize,
+    /// APA 7 findings kept out of the students' copies because no reviewed catalog comment matches them yet.
+    apa_held: usize,
 }
 
 /// Writes an annotated copy of each student's Word file into `folder`: the rubric feedback as comments at the start, and with `include_apa`
@@ -1058,6 +1142,33 @@ pub struct AnnotatedReport {
 #[tauri::command]
 fn export_annotated(state: State<AppState>, assignment_id: i64, folder: String, author: String, include_apa: bool, student_ids: Option<Vec<i64>>) -> Result<AnnotatedReport> {
     with(&state, |p| write_annotated(p, assignment_id, Path::new(&folder), &author, include_apa, student_ids.as_deref()))
+}
+
+/// The student-facing text for an APA 7 review finding: the course's copy of the reviewed catalog comment its palette code maps to.
+fn apa_student_text(p: &Project, palette_code: Option<&str>) -> Result<Option<String>> {
+    let Some(id) = palette_code.and_then(|c| crate::catalog::palette_map().get(c)) else { return Ok(None) };
+    Ok(p.catalog_comment(id)?.map(|c| c.text))
+}
+
+#[tauri::command]
+fn comment_catalog() -> Vec<crate::catalog::Subject> {
+    crate::catalog::subjects()
+}
+
+/// APA 7 review palette codes and the catalog IDs they resolve to.
+#[tauri::command]
+fn comment_palette_map() -> std::collections::HashMap<String, String> {
+    crate::catalog::palette_map().clone()
+}
+
+#[tauri::command]
+fn comment_catalog_restore(state: State<AppState>, id: i64) -> Result<Comment> {
+    with(&state, |p| p.catalog_restore(id))
+}
+
+#[tauri::command]
+fn comment_catalog_keep(state: State<AppState>, id: i64) -> Result<Comment> {
+    with(&state, |p| p.catalog_keep(id))
 }
 
 pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &str, include_apa: bool, student_ids: Option<&[i64]>) -> Result<AnnotatedReport> {
@@ -1096,9 +1207,14 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                 if include_apa {
                     let doc = work::to_apa(&work::read_docx_bytes(&bytes)?);
                     for f in apa7::review(&doc) {
+                        // Students receive only reviewed catalog text (the course's copy); a finding without one stays for the instructor.
+                        let Some(text) = apa_student_text(p, f.palette_code.as_deref())? else {
+                            rep.apa_held += 1;
+                            continue;
+                        };
                         match f.paragraph {
-                            Some(para) => plan.span_notes.push(crate::annotate::SpanNote { paragraph: para, start: f.start, end: f.end, text: f.message, fix: f.fix }),
-                            None => plan.start_notes.push(format!("APA 7: {}", f.message)),
+                            Some(para) => plan.span_notes.push(crate::annotate::SpanNote { paragraph: para, start: f.start, end: f.end, text, fix: f.fix }),
+                            None => plan.start_notes.push(text),
                         }
                     }
                 }
@@ -1531,6 +1647,105 @@ mod tests {
             assert_eq!(c.code, row[0], "codes are kept");
         }
         assert!(table.iter().all(|r| !r[2].contains('\u{2014}')), "no em dashes");
+    }
+
+    /// A workbook written with prefixed SpreadsheetML (x:row, x:c), notes above the headings, shared and inline strings, two sheets.
+    fn prefixed_workbook(path: &Path, sheets: &[(&str, Vec<Vec<&str>>)]) {
+        let ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
+        let mut shared: Vec<String> = Vec::new();
+        let mut parts: Vec<(String, String)> = Vec::new();
+        let mut tabs = String::new();
+        let mut rels = String::new();
+        for (i, (name, rows)) in sheets.iter().enumerate() {
+            let n = i + 1;
+            tabs.push_str(&format!(r#"<x:sheet name="{name}" sheetId="{n}" rel:id="rId{n}"/>"#));
+            rels.push_str(&format!(r#"<Relationship Id="rId{n}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet{n}.xml"/>"#));
+            let mut xml = String::new();
+            for (ri, r) in rows.iter().enumerate() {
+                xml.push_str(&format!(r#"<x:row r="{}">"#, ri + 1));
+                for (ci, v) in r.iter().enumerate() {
+                    let cell = format!("{}{}", (b'A' + ci as u8) as char, ri + 1);
+                    let esc = v.replace('&', "&amp;").replace('<', "&lt;");
+                    if ci % 2 == 0 {
+                        shared.push(esc);
+                        xml.push_str(&format!(r#"<x:c r="{cell}" t="s"><x:v>{}</x:v></x:c>"#, shared.len() - 1));
+                    } else {
+                        xml.push_str(&format!(r#"<x:c r="{cell}" t="inlineStr"><x:is><x:t xml:space="preserve">{esc}</x:t></x:is></x:c>"#));
+                    }
+                }
+                xml.push_str("</x:row>");
+            }
+            parts.push((format!("xl/worksheets/sheet{n}.xml"), format!(r#"<?xml version="1.0"?><x:worksheet xmlns:x="{ns}"><x:sheetData>{xml}</x:sheetData></x:worksheet>"#)));
+        }
+        parts.push(("xl/workbook.xml".into(), format!(r#"<?xml version="1.0"?><x:workbook xmlns:x="{ns}" xmlns:rel="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><x:sheets>{tabs}</x:sheets></x:workbook>"#)));
+        parts.push(("xl/_rels/workbook.xml.rels".into(), format!(r#"<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rels}</Relationships>"#)));
+        let si: String = shared.iter().map(|t| format!(r#"<x:si><x:t xml:space="preserve">{t}</x:t></x:si>"#)).collect();
+        parts.push(("xl/sharedStrings.xml".into(), format!(r#"<?xml version="1.0"?><x:sst xmlns:x="{ns}">{si}</x:sst>"#)));
+        let mut z = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, body) in parts {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            std::io::Write::write_all(&mut z, body.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+
+    #[test]
+    fn a_prefixed_workbook_with_notes_imports_every_sheet() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::create(&d.path().join("c"), "C").unwrap();
+        let before = p.comment_list().unwrap().len();
+        let path = d.path().join("bank.xlsx");
+        let head = vec!["Section", "ID", "Issue", "Student comment", "Manual section"];
+        prefixed_workbook(&path, &[
+            ("Grammar", vec![vec!["How to use this sheet"], vec![], head.clone(),
+                vec!["Sentence boundaries", "XG-1", "Run-on", "Split this sentence.\nSee rule 5 (ch. 2).", "2.5"],
+                vec!["Sentence boundaries", "XG-2", "Fragment", "  Keep this  spacing & these <marks>. ", "2.6"]]),
+            ("APA Style", vec![vec!["Notes", "more notes"], head.clone(),
+                vec!["Quotations and paraphrases", "XA-1", "Page", "Add the page. See APA Style Manual, section 8.25 (7th ed.).", "8.25"]]),
+            ("Read me", vec![vec!["Nothing to import here"]]),
+        ]);
+        let tables = comment_tables(&path).unwrap();
+        assert_eq!(tables.iter().map(|t| t.0.as_str()).collect::<Vec<_>>(), vec!["Grammar", "APA Style"]);
+        let tx = p.conn.unchecked_transaction().unwrap();
+        let n: usize = tables.iter().map(|(s, t)| import_comments_from(&p, t, None, Some(s)).unwrap()).sum();
+        tx.commit().unwrap();
+        assert_eq!(n, 3);
+        let lib = p.comment_list().unwrap();
+        assert_eq!(lib.len(), before + 3);
+        let c = lib.iter().find(|c| c.code == "XG-2").unwrap();
+        assert_eq!(c.text, "  Keep this  spacing & these <marks>. ", "text kept exactly");
+        assert_eq!((c.title.as_str(), c.tags.as_str()), ("Fragment", "grammar,section-sentence-boundaries"));
+        assert_eq!(lib.iter().find(|c| c.code == "XG-1").unwrap().text, "Split this sentence.\nSee rule 5 (ch. 2).");
+        assert_eq!(lib.iter().find(|c| c.code == "XA-1").unwrap().tags, "apa-style,section-quotations-and-paraphrases");
+        let again: usize = tables.iter().map(|(s, t)| import_comments_from(&p, t, None, Some(s)).unwrap()).sum();
+        assert_eq!(again, 0, "a second import adds nothing");
+    }
+
+    #[test]
+    fn duplicate_codes_stop_the_import_before_anything_is_added() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::create(&d.path().join("c"), "C").unwrap();
+        let before = p.comment_list().unwrap().len();
+        let t: crate::office::Table = vec![
+            vec!["Note".into()],
+            vec!["ID".into(), "Student comment".into()],
+            vec!["D-1".into(), "First.".into()],
+            vec!["d-1".into(), "Second.".into()],
+        ];
+        let e = import_comments_from(&p, &t, None, Some("Grammar")).unwrap_err();
+        assert!(e.contains("Rows 3 and 4 on sheet Grammar"), "{e}");
+        assert_eq!(p.comment_list().unwrap().len(), before);
+    }
+
+    #[test]
+    fn the_flat_catalog_file_adds_nothing_to_a_new_course() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::create(&d.path().join("c"), "C").unwrap();
+        let mut t: crate::office::Table = vec![vec!["Code".into(), "Title".into(), "Text".into(), "Tags".into()]];
+        t.extend(crate::catalog::entries().iter().map(|e| vec![e.id.to_lowercase(), e.issue.clone(), e.text.clone(), String::new()]));
+        assert_eq!(import_comments(&p, &t, None).unwrap(), 0);
+        let starters = starter_table().unwrap();
+        assert_eq!(starters.len() - 1, 62, "the starter file is unchanged");
     }
 
     #[test]

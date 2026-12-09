@@ -4,7 +4,7 @@
 // returns focus to its toolbar button. Every pick and keystroke is saved at once.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { api, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type PaletteComment, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
+import { api, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
 import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
@@ -48,19 +48,24 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     go({ view: "assignment", id: assignmentId });
     return;
   }
-  const [rubric, students0, files, sheet0, library, codes] = await Promise.all([
+  const [rubric, students0, files, sheet0, library, codes, catalog, paletteMap] = await Promise.all([
     api.rubricGet(a.rubricId),
     api.studentList(),
     api.workList(assignmentId),
     api.gradeGet(assignmentId, studentId),
     api.commentList(),
     api.blindCodes(assignmentId),
+    api.commentCatalog(),
+    api.commentPaletteMap(),
   ]);
   // Blind grading: each student appears as a code, in code order, and file names (which often hold names) are hidden.
   const code = new Map(codes.map((c) => [c.studentId, c.code]));
   const students = a.blind ? students0.map((s) => ({ ...s, name: code.get(s.id!) ?? "S-????" })).sort((x, y) => x.name.localeCompare(y.name)) : students0;
   const fileLabel = (w: WorkFile, i: number) => (a.blind ? `Work file ${i + 1}` : w.originalName);
-  let palette: PaletteComment[] = [];
+  /** The course's copy of a built-in comment, by catalog ID (any case). */
+  const byCatalogId = (id: string) => library.find((c) => c.catalogId?.toLowerCase() === id.toLowerCase()) ?? null;
+  /** The reviewed comment an APA 7 finding resolves to; null when there is none yet (the finding is for the instructor only). */
+  const forFinding = (paletteCode: string | null) => (paletteCode && paletteMap[paletteCode] ? byCatalogId(paletteMap[paletteCode]) : null);
   let sheet: GradeSheet = sheet0;
   const student = students.find((s) => s.id === studentId) as Student;
   const index = students.findIndex((s) => s.id === studentId);
@@ -302,23 +307,24 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       if (e.ctrlKey || e.altKey || e.shiftKey) return;
       const hit = codeBeforeCaret(box.value, box.selectionStart ?? 0);
       if (!hit) return;
-      const lib = library.find((c) => c.code.toLowerCase() === hit.code.toLowerCase());
-      const apa = palette.find((c) => c.code.toLowerCase() === hit.code.toLowerCase());
-      if (!lib && !apa) return;
+      const typed = hit.code.toLowerCase();
+      // The instructor's own shortcut first, then a catalog ID typed as a shortcut, then an older APA review code mapped to its comment.
+      const lib = library.find((c) => c.code.toLowerCase() === typed) ?? byCatalogId(typed) ?? forFinding(typed);
+      if (!lib) return;
       e.preventDefault();
-      insertInto(box, hit.start, hit.end, lib ?? null, apa ?? null);
+      insertInto(box, hit.start, hit.end, lib);
     });
   }
 
-  async function insertInto(box: HTMLTextAreaElement, start: number, end: number, lib: Comment | null, apa: PaletteComment | null): Promise<void> {
+  async function insertInto(box: HTMLTextAreaElement, start: number, end: number, lib: Comment): Promise<void> {
     try {
-      const text = lib ? await api.commentUse(lib.id!) : apa!.text;
+      const text = await api.commentUse(lib.id!);
       const r = splice(box.value, start, end, text);
       box.value = r.text;
       box.setSelectionRange(r.caret, r.caret);
       box.dispatchEvent(new Event("input"));
-      if (lib) lib.uses += 1;
-      status(`Inserted ${lib?.code ? "/" + lib.code : apa ? "/" + apa.code : "the comment"}.`);
+      lib.uses += 1;
+      status(`Inserted ${lib.code ? "/" + lib.code : lib.title ? `"${lib.title}"` : "the comment"}.`);
     } catch (e) {
       fail(e);
     }
@@ -326,7 +332,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
 
   /** Where a chosen comment goes: the comment box last worked in, or the note to the student. */
   const boxName = (box: HTMLTextAreaElement) => box.getAttribute("aria-label") ?? "Note to the student";
-  function insertComment(lib: Comment | null, apa: PaletteComment | null): void {
+  function insertComment(lib: Comment): void {
     const box = target ?? additional;
     const at = box.selectionStart ?? box.value.length;
     const atEnd = box.selectionEnd ?? at;
@@ -339,52 +345,67 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     if (needsSpace) {
       box.value = box.value.slice(0, at) + " " + box.value.slice(at);
       box.setSelectionRange(at + 1, atEnd + 1);
-      insertInto(box, at + 1, atEnd + 1, lib, apa).then(done);
-    } else insertInto(box, at, atEnd, lib, apa).then(done);
+      insertInto(box, at + 1, atEnd + 1, lib).then(done);
+    } else insertInto(box, at, atEnd, lib).then(done);
   }
 
   // ------------------------------------------------------------------ comment panel
   const search = h("input", { type: "search", placeholder: "Search comments (Ctrl+K)", id: "comment-search" });
-  const source = h("select", { "aria-label": "Comment source" }, h("option", { value: "lib" }, "My library"), h("option", { value: "apa" }, "APA 7 palette"));
+  const source = h("select", { "aria-label": "Comments from" },
+    h("option", { value: "all" }, "All comments"),
+    h("option", { value: "mine" }, "My library"),
+    catalog.map((sub: CatalogSubject) => h("option", { value: "s:" + sub.name }, sub.pending ? `${sub.name} (${sub.pending.toLowerCase()})` : sub.name)),
+  );
+  const section = h("select", { "aria-label": "Section", hidden: true });
   const list = h("ul", { class: "comment-list", "aria-label": "Comments" });
   const targetName = h("strong", {});
   const targetLine = h("p", { class: "hint target-line" }, "Inserts into: ", targetName, " ",
     h("button", { type: "button", class: "small link", onclick: () => reveal(target ?? additional) }, "Show it"));
+  const catalogPos = new Map(catalog.flatMap((x) => x.sections.flatMap((y) => y.ids)).map((id, i) => [id, i]));
+  const chosenSubject = () => (source.value.startsWith("s:") ? catalog.find((x) => x.name === source.value.slice(2)) ?? null : null);
+  function drawSections(): void {
+    const sub = chosenSubject();
+    section.hidden = !sub || !sub.sections.length;
+    section.replaceChildren(h("option", { value: "" }, "All sections"), ...(sub?.sections ?? []).map((x) => h("option", { value: x.name }, x.name)));
+  }
   function drawComments(): void {
     targetName.textContent = boxName(target ?? additional);
     const q = search.value;
-    let items: { title: string; text: string; code: string; lib: Comment | null; apa: PaletteComment | null; fit: boolean }[];
-    if (source.value === "apa") {
-      items = palette.filter((p) => matches(q, p.text, p.code, p.title, p.tags.join(" "))).map((p) => ({ title: p.title, text: p.text, code: p.code, lib: null, apa: p, fit: false }));
-    } else {
-      const levelId = activeRow ? Number(commentBoxes.get(activeRow.key) && rowEls.find((x) => x.r === activeRow)?.select.value) || null : null;
-      items = library
-        .filter((c) => matches(q, c.text, c.code, c.title, c.tags))
-        .map((c) => ({ title: c.title, text: c.text, code: c.code, lib: c, apa: null, fit: (levelId !== null && c.levelId === levelId) || (activeRow !== null && c.criterionId === activeRow.criterion.id) }))
-        .sort((x, y) => Number(y.fit) - Number(x.fit));
+    const sub = chosenSubject();
+    if (sub?.pending) {
+      list.replaceChildren(h("li", { class: "notice" }, `${sub.name}: ${sub.pending}. These comments will be added when the new edition of the manual is out. None can be inserted yet.`));
+      return;
     }
-    list.replaceChildren(...items.slice(0, 200).map((it) =>
+    const levelId = activeRow ? Number(commentBoxes.get(activeRow.key) && rowEls.find((x) => x.r === activeRow)?.select.value) || null : null;
+    const items = library
+      .filter((c) => (source.value === "all" ? true : source.value === "mine" ? !c.catalogId : c.subject === sub?.name && (!section.value || c.section === section.value)))
+      .filter((c) => matches(q, c.text, c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? ""))
+      .map((c) => ({ c, fit: (levelId !== null && c.levelId === levelId) || (activeRow !== null && c.criterionId === activeRow.criterion.id) }))
+      // Within a subject, the catalog's own order (section by section); otherwise the most used first.
+      .sort((x, y) => Number(y.fit) - Number(x.fit) || (sub ? (catalogPos.get(x.c.catalogId ?? "") ?? 0) - (catalogPos.get(y.c.catalogId ?? "") ?? 0) : 0));
+    list.replaceChildren(...items.map(({ c, fit }) =>
       h("li", {},
         h("button", {
           type: "button", class: "comment-item",
-          "aria-label": `Insert${it.code ? " /" + it.code : ""}: ${it.title || it.text.slice(0, 80)}`,
-          onclick: () => insertComment(it.lib, it.apa),
+          "aria-label": `Insert${c.code ? " /" + c.code : ""}: ${c.title || c.text.slice(0, 80)}${c.subject ? `, ${c.subject}, ${c.section}` : ""}`,
+          onclick: () => insertComment(c),
         },
-          it.fit ? h("span", { class: "fit" }, "Matches this row") : null,
-          it.code ? h("code", {}, "/" + it.code) : null,
-          it.title ? h("strong", {}, " " + it.title) : null,
-          h("span", { class: "comment-text" }, it.text),
+          fit ? h("span", { class: "fit" }, "Matches this row") : null,
+          c.subject ? h("span", { class: "where" }, `${c.subject} \u203a ${c.section}`) : null,
+          c.code ? h("code", {}, "/" + c.code) : null,
+          c.title ? h("strong", {}, " " + c.title) : null,
+          h("span", { class: "comment-text" }, c.text),
         ),
       ),
     ));
-    if (!items.length) list.append(h("li", { class: "hint" }, source.value === "apa" ? "No APA comments match." : "No comments match. Add some in the Comment library, or save one from a row."));
+    if (!items.length) list.append(h("li", { class: "hint" }, source.value === "mine" && !q ? "No comments of your own yet. Add some in the Comment library, or save one from a row." : "No comments match."));
   }
   search.addEventListener("input", drawComments);
-  source.addEventListener("change", async () => {
-    if (source.value === "apa" && !palette.length) palette = await api.apaPalette();
+  source.addEventListener("change", () => {
+    drawSections();
     drawComments();
   });
-  api.apaPalette().then((p) => (palette = p)).catch(() => undefined);
+  section.addEventListener("change", drawComments);
 
   // ------------------------------------------------------------------ viewer
   const viewer = h("div", { class: "viewer", tabindex: "0", role: "region", "aria-label": `Work by ${student.name}, scroll to read` });
@@ -523,11 +544,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   function findingList(items: Finding[]): HTMLElement {
     const word = { error: "Error", warning: "Check", note: "Note" } as const;
     return h("ol", { class: "findings" }, items.map((f) => {
-      const pc = palette.find((p) => p.code === f.palette_code);
+      const pc = forFinding(f.palette_code);
       return h("li", { class: `sev-${f.severity}` },
         h("span", { class: "sev" }, word[f.severity] + ": "),
         h("button", { type: "button", class: "link", "aria-label": `${f.message} Show in the work`, onclick: () => highlight(f) }, f.message),
-        pc ? h("button", { type: "button", class: "small", "aria-label": `Insert APA comment /${pc.code}`, onclick: () => insertComment(null, pc) }, `Insert /${pc.code}`) : null,
+        pc
+          ? h("button", { type: "button", class: "small", "aria-label": `Insert the comment ${pc.title} for: ${f.message}`, onclick: () => insertComment(pc) }, `Insert ${pc.catalogId ?? "comment"}`)
+          : h("span", { class: "hint" }, " For your review: no checked comment for students yet."),
       );
     }));
   }
@@ -544,7 +567,6 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     apaOut.replaceChildren(h("p", { class: "hint" }, "Reviewing…"));
     citeOut.replaceChildren(h("p", { class: "hint" }, "Checking…"));
     try {
-      if (!palette.length) palette = await api.apaPalette();
       findings = await api.apaReview(currentWork!.id);
       const style = findings.filter((f) => !CITATION_RULES.has(f.rule));
       const cites = findings.filter((f) => CITATION_RULES.has(f.rule));
@@ -727,7 +749,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     h("p", { class: "shortcuts hint" }, "Keys: Alt+Right or Ctrl+Enter next student, Alt+Left previous, Alt+Down and Alt+Up next and previous row, 1 to 9 on a level list picks that level, Ctrl+K comment search, Escape closes the panel. With audio or video: Alt+T comment at current time, Alt+K play or pause, Alt+J and Alt+L back and forward 5 seconds."),
   );
   const commentsBody = h("div", {},
-    h("div", { class: "comment-tools" }, h("label", { for: "comment-search", class: "quiet-label" }, "Search comments (Ctrl+K)"), search, source),
+    h("div", { class: "comment-tools" }, h("label", { for: "comment-search", class: "quiet-label" }, "Search comments (Ctrl+K)"), search, source, section),
     targetLine,
     h("p", { class: "hint" }, "Choose a comment to insert it, or type a slash and its code in any comment box."),
     list,

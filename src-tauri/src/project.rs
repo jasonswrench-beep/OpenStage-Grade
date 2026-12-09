@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 4;
+pub const FORMAT_VERSION: i32 = 5;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -110,9 +110,17 @@ ALTER TABLE student_notes ADD COLUMN use_read TEXT;
 /// record sits in the meta table. The step exists so earlier releases, which cannot read locked values, refuse the file.
 const MIGRATE_4: &str = "";
 
+/// Format 5: the built-in comment catalog. A course's copy of a catalog comment carries the catalog ID and the shipped text it was last
+/// brought up to date from, so the course can tell its own edits from the shipped defaults and offer a newer shipped text.
+const MIGRATE_5: &str = r#"
+ALTER TABLE comments ADD COLUMN catalog_id TEXT;
+ALTER TABLE comments ADD COLUMN catalog_text TEXT;
+CREATE UNIQUE INDEX comments_catalog ON comments(catalog_id) WHERE catalog_id IS NOT NULL;
+"#;
+
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -149,7 +157,9 @@ impl Project {
         conn.pragma_update(None, "user_version", 1).map_err(err)?;
         migrate(&conn, 1)?;
         conn.execute("INSERT INTO meta(key, value) VALUES ('course_name', ?1), ('app', 'OpenStage Grade')", params![course_name]).map_err(err)?;
-        Ok(Project { dir: dir.to_path_buf(), conn, cipher: None })
+        let p = Project { dir: dir.to_path_buf(), conn, cipher: None };
+        p.catalog_sync()?;
+        Ok(p)
     }
 
     /// Opens a course that is not locked. A locked one gives `crypto::NEEDS_PASSPHRASE`.
@@ -178,7 +188,9 @@ impl Project {
             None => None,
         };
         std::fs::create_dir_all(dir.join(ORIGINALS)).map_err(err)?;
-        Ok(Project { dir: dir.to_path_buf(), conn, cipher })
+        let p = Project { dir: dir.to_path_buf(), conn, cipher };
+        p.catalog_sync()?;
+        Ok(p)
     }
 
     /// Another course, opened read-only to borrow its rubrics. Rubrics are not student data and are stored unsealed, so a locked course's
@@ -1544,6 +1556,20 @@ pub struct Comment {
     pub level_id: Option<i64>,
     pub tags: String,
     pub uses: i64,
+    /// For a course's copy of a built-in catalog comment: its catalog ID, such as APA-104. Never part of student feedback.
+    #[serde(default)]
+    pub catalog_id: Option<String>,
+    /// Catalog subject and section (empty for the instructor's own comments). Filled in when read; ignored when saved.
+    #[serde(default)]
+    pub subject: String,
+    #[serde(default)]
+    pub section: String,
+    /// The course copy differs from the shipped text.
+    #[serde(default)]
+    pub edited: bool,
+    /// The shipped text changed since this course copy was edited: the instructor chooses which to keep.
+    #[serde(default)]
+    pub update_waiting: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1554,18 +1580,27 @@ pub struct CommentVersion {
     pub saved: String,
 }
 
-const COMMENT_COLS: &str = "id, COALESCE(code, ''), title, text, criterion_id, level_id, tags, uses";
+const COMMENT_COLS: &str = "id, COALESCE(code, ''), title, text, criterion_id, level_id, tags, uses, catalog_id, catalog_text";
 
 fn comment_row(r: &rusqlite::Row) -> rusqlite::Result<Comment> {
+    let catalog_id: Option<String> = r.get(8)?;
+    let catalog_text: Option<String> = r.get(9)?;
+    let text: String = r.get(3)?;
+    let shipped = catalog_id.as_deref().and_then(crate::catalog::get);
     Ok(Comment {
         id: Some(r.get(0)?),
         code: r.get(1)?,
         title: r.get(2)?,
-        text: r.get(3)?,
         criterion_id: r.get(4)?,
         level_id: r.get(5)?,
         tags: r.get(6)?,
         uses: r.get(7)?,
+        subject: shipped.map(|e| e.subject.clone()).unwrap_or_default(),
+        section: shipped.map(|e| e.section.clone()).unwrap_or_default(),
+        edited: shipped.is_some_and(|e| e.text != text),
+        update_waiting: shipped.is_some_and(|e| e.text != text && catalog_text.as_deref() != Some(e.text.as_str())),
+        catalog_id,
+        text,
     })
 }
 
@@ -1628,6 +1663,9 @@ impl Project {
     }
 
     pub fn comment_delete(&self, id: i64) -> Result<()> {
+        if self.comment_get(id)?.catalog_id.is_some() {
+            return Err("Built-in comments stay in the library. To change one for this course, edit it; Restore the built-in text undoes that.".into());
+        }
         self.conn.execute("DELETE FROM comments WHERE id = ?1", params![id]).map_err(err)?;
         Ok(())
     }
@@ -1652,6 +1690,86 @@ impl Project {
         let mut c = self.comment_get(id)?;
         c.text = text;
         self.comment_save(&c)
+    }
+}
+
+impl Project {
+    /// Brings the course's copies of the built-in catalog up to date with the catalog shipped in this app. A comment new to the catalog is
+    /// added (or, when the course already has a comment with exactly its text, that comment becomes its copy). A copy the instructor has
+    /// not edited takes the new shipped text, keeping the old one in its history. An edited copy is left alone and is shown with the newer
+    /// shipped text waiting. Nothing is ever deleted, and no shortcut the instructor already uses is taken: the copy goes without one.
+    pub fn catalog_sync(&self) -> Result<()> {
+        let print = crate::catalog::fingerprint();
+        let done: Option<String> = self.conn.query_row("SELECT value FROM meta WHERE key = 'catalog'", [], |r| r.get(0)).optional().map_err(err)?;
+        if done.as_deref() == Some(print.as_str()) {
+            return Ok(());
+        }
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        for e in crate::catalog::entries() {
+            let row: Option<(i64, String, Option<String>)> = tx
+                .query_row("SELECT id, text, catalog_text FROM comments WHERE catalog_id = ?1", params![e.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .optional()
+                .map_err(err)?;
+            match row {
+                None => {
+                    let same: Option<i64> = tx
+                        .query_row("SELECT id FROM comments WHERE catalog_id IS NULL AND text = ?1 ORDER BY id LIMIT 1", params![e.text], |r| r.get(0))
+                        .optional()
+                        .map_err(err)?;
+                    match same {
+                        Some(id) => {
+                            tx.execute("UPDATE comments SET catalog_id = ?1, catalog_text = ?2 WHERE id = ?3", params![e.id, e.text, id]).map_err(err)?;
+                        }
+                        None => {
+                            let code = e.id.to_lowercase();
+                            let taken: bool = tx.query_row("SELECT COUNT(*) FROM comments WHERE code = ?1", params![code], |r| r.get::<_, i64>(0)).map_err(err)? > 0;
+                            tx.execute(
+                                "INSERT INTO comments(code, title, text, tags, catalog_id, catalog_text) VALUES (?1, ?2, ?3, '', ?4, ?3)",
+                                params![if taken { None } else { Some(code) }, e.issue, e.text, e.id],
+                            )
+                            .map_err(err)?;
+                        }
+                    }
+                }
+                Some((id, text, shipped_before)) if shipped_before.as_deref() != Some(e.text.as_str()) => {
+                    if shipped_before.as_deref() == Some(text.as_str()) {
+                        tx.execute("INSERT INTO comment_versions(comment_id, text) VALUES (?1, ?2)", params![id, text]).map_err(err)?;
+                        tx.execute("UPDATE comments SET text = ?1, catalog_text = ?1, updated = datetime('now') WHERE id = ?2", params![e.text, id]).map_err(err)?;
+                    } else if text == e.text {
+                        tx.execute("UPDATE comments SET catalog_text = ?1 WHERE id = ?2", params![e.text, id]).map_err(err)?;
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+        tx.execute("INSERT INTO meta(key, value) VALUES ('catalog', ?1) ON CONFLICT(key) DO UPDATE SET value = excluded.value", params![print]).map_err(err)?;
+        tx.commit().map_err(err)
+    }
+
+    /// The built-in catalog comment with this ID, as the course holds it.
+    pub fn catalog_comment(&self, catalog_id: &str) -> Result<Option<Comment>> {
+        self.conn
+            .query_row(&format!("SELECT {COMMENT_COLS} FROM comments WHERE catalog_id = ?1 COLLATE NOCASE"), params![catalog_id], comment_row)
+            .optional()
+            .map_err(err)
+    }
+
+    /// Puts the shipped text back into a course copy of a catalog comment (the course text is kept in the history).
+    pub fn catalog_restore(&self, id: i64) -> Result<Comment> {
+        let mut c = self.comment_get(id)?;
+        let e = c.catalog_id.as_deref().and_then(crate::catalog::get).ok_or("This is not a built-in comment.")?;
+        c.text = e.text.clone();
+        let c = self.comment_save(&c)?;
+        self.conn.execute("UPDATE comments SET catalog_text = text WHERE id = ?1", params![id]).map_err(err)?;
+        self.comment_get(c.id.unwrap_or(id))
+    }
+
+    /// Keeps the course's own text of a catalog comment and stops offering the newer shipped text.
+    pub fn catalog_keep(&self, id: i64) -> Result<Comment> {
+        let c = self.comment_get(id)?;
+        let e = c.catalog_id.as_deref().and_then(crate::catalog::get).ok_or("This is not a built-in comment.")?;
+        self.conn.execute("UPDATE comments SET catalog_text = ?1 WHERE id = ?2", params![e.text, id]).map_err(err)?;
+        self.comment_get(id)
     }
 }
 
@@ -1689,6 +1807,47 @@ pub fn near_duplicates(comments: &[Comment]) -> Vec<(i64, i64, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_course_holds_the_catalog_and_keeps_edits_through_updates() {
+        let (_d, p) = temp();
+        let lib = p.comment_list().unwrap();
+        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 458);
+        let apa = p.catalog_comment("apa-104").unwrap().unwrap();
+        assert_eq!((apa.code.as_str(), apa.subject.as_str(), apa.section.as_str()), ("apa-104", "APA Style", "Quotations and paraphrases"));
+        assert_eq!(apa.text, crate::catalog::get("APA-104").unwrap().text);
+        assert!(!apa.edited && !apa.update_waiting);
+        assert!(p.comment_delete(apa.id.unwrap()).is_err(), "built-in comments are not deleted");
+        assert_eq!(p.comment_use(apa.id.unwrap()).unwrap().as_bytes(), apa.text.as_bytes());
+
+        // An older shipped text, never edited by the course, is brought up to date; its old text goes to the history.
+        let g = p.catalog_comment("GR-001").unwrap().unwrap();
+        p.conn.execute("UPDATE comments SET text = 'old', catalog_text = 'old' WHERE id = ?1", params![g.id]).unwrap();
+        // A copy the course edited keeps the course text, with the newer shipped text waiting.
+        let a = p.catalog_comment("ARG-001").unwrap().unwrap();
+        p.conn.execute("UPDATE comments SET text = 'mine', catalog_text = 'old' WHERE id = ?1", params![a.id]).unwrap();
+        // A shortcut the instructor already uses is not taken by a new catalog comment.
+        let m = p.catalog_comment("MLA-001").unwrap().unwrap();
+        p.conn.execute("DELETE FROM comments WHERE id = ?1", params![m.id]).unwrap();
+        p.comment_save(&Comment { code: "mla-001".into(), text: "My own MLA note.".into(), ..Default::default() }).unwrap();
+        p.conn.execute("DELETE FROM meta WHERE key = 'catalog'", []).unwrap();
+        p.catalog_sync().unwrap();
+
+        let g2 = p.catalog_comment("GR-001").unwrap().unwrap();
+        assert_eq!(g2.text, crate::catalog::get("GR-001").unwrap().text);
+        assert_eq!(p.comment_history(g2.id.unwrap()).unwrap()[0].text, "old");
+        let a2 = p.catalog_comment("ARG-001").unwrap().unwrap();
+        assert_eq!(a2.text, "mine");
+        assert!(a2.edited && a2.update_waiting);
+        let a3 = p.catalog_keep(a2.id.unwrap()).unwrap();
+        assert!(a3.edited && !a3.update_waiting && a3.text == "mine");
+        let a4 = p.catalog_restore(a3.id.unwrap()).unwrap();
+        assert!(!a4.edited && a4.text == crate::catalog::get("ARG-001").unwrap().text);
+        let m2 = p.catalog_comment("MLA-001").unwrap().unwrap();
+        assert_eq!(m2.code, "", "the instructor's shortcut is kept");
+        assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.code == "mla-001").count(), 1);
+        assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.catalog_id.is_some()).count(), 458, "nothing duplicated or lost");
+    }
 
     fn temp() -> (tempfile::TempDir, Project) {
         let d = tempfile::tempdir().unwrap();
@@ -2047,7 +2206,7 @@ mod tests {
         p.comment_save(&Comment { text: "Library comment stays".into(), ..Default::default() }).unwrap();
         assert_eq!(p.purge().unwrap(), 1);
         assert!(p.student_list().unwrap().is_empty());
-        assert_eq!(p.comment_list().unwrap().len(), 1);
+        assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.catalog_id.is_none()).count(), 1);
         assert_eq!(p.rubric_list().unwrap().len(), 1);
         drop(p);
         // No file anywhere in the course folder holds the name.

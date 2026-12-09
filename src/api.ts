@@ -51,7 +51,12 @@ export interface WorkbookReport { rubricId: number | null; criteria: number; lev
 export interface DualTotals { strict: Total; liberal: Total; useRead: string; useDefault: boolean; finalScore: Milli | null }
 export interface GradeSheet { assignmentId: number; studentId: number; rows: ScoreRow[]; additional: string; total: Total | null; dual: DualTotals | null }
 export interface OverviewRow { studentId: number; name: string; files: number; scoredRows: number; total: Total | null }
-export interface Comment { id: number | null; code: string; title: string; text: string; criterionId: number | null; levelId: number | null; tags: string; uses: number }
+export interface Comment {
+  id: number | null; code: string; title: string; text: string; criterionId: number | null; levelId: number | null; tags: string; uses: number;
+  /** Built-in catalog comments only: the catalog ID (never shown to students), subject, section, and whether the course changed it. */
+  catalogId?: string | null; subject?: string; section?: string; edited?: boolean; updateWaiting?: boolean;
+}
+export interface CatalogSubject { name: string; pending: string | null; sections: { name: string; ids: string[] }[] }
 export interface CommentVersion { id: number; text: string; saved: string }
 export interface Mapping {
   name: number | null; firstName: number | null; lastName: number | null; sisId: number | null;
@@ -65,7 +70,7 @@ export interface ScoreTarget { criterionId: number; subrowId: number; label: str
 export interface AnswerPreview { rows: AnswerProposal[]; targets: ScoreTarget[] }
 export interface ModelStatus { present: boolean; name: string; file: string; size: number; licence: string; page: string; download: string; downloading: boolean; downloaded: number; sha256: string }
 export interface AiSuggestion { criterionId: number; subrowId: number; levelId: number | null; reason: string; missing: string }
-export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number }
+export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number; apaHeld: number }
 export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
 export interface PaletteComment { code: string; title: string; text: string; tags: string[] }
 
@@ -157,6 +162,10 @@ export const api = {
   commentDuplicates: () => invoke<{ a: number; b: number; similarity: number }[]>("comment_duplicates"),
   commentImport: (path: string) => invoke<number>("comment_import", { path }),
   commentAddStarters: () => invoke<number>("comment_add_starters"),
+  commentCatalog: () => invoke<CatalogSubject[]>("comment_catalog"),
+  commentPaletteMap: () => invoke<Record<string, string>>("comment_palette_map"),
+  commentCatalogRestore: (id: number) => invoke<Comment>("comment_catalog_restore", { id }),
+  commentCatalogKeep: (id: number) => invoke<Comment>("comment_catalog_keep", { id }),
   sampleFile: (kind: "comments" | "rubric", path: string) => invoke<void>("sample_file", { kind, path }),
   commentExport: (path: string) => invoke<number>("comment_export", { path }),
 

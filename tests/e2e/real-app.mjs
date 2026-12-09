@@ -200,8 +200,10 @@ async function run() {
 
   // Course setup, through the backend commands the file pickers lead to.
   await invoke("course_create", { dir: fwd(course), name: "E2E Course" });
-  const starters = await invoke("comment_list");
-  check("A new course starts with the starter comments", starters.length >= 60 && starters.every((c) => c.uses === 0), String(starters.length));
+  const builtIn = await invoke("comment_list");
+  const apa104 = builtIn.find((c) => c.catalogId === "APA-104");
+  check("A new course holds the 458 built-in comments, unused, and nothing else", builtIn.length === 458 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
+  check("APA-104 is reachable with its shortcut, subject and section", apa104?.code === "apa-104" && apa104.subject === "APA Style" && apa104.section === "Quotations and paraphrases" && apa104.text.endsWith("See APA Style Manual, sections 8.25–8.26 (7th ed.)."), JSON.stringify(apa104));
   await invoke("sample_file", { kind: "rubric", path: fwd(path.join(inbox, "sample rubric.docx")) });
   const tables = await invoke("rubric_file_tables", { path: fwd(path.join(inbox, "sample rubric.docx")) });
   const reading = await invoke("rubric_file_read", { path: fwd(path.join(inbox, "sample rubric.docx")), index: 0, transpose: false, name: "Sample" });
@@ -259,6 +261,16 @@ async function run() {
   check("Comments chosen from the library are inserted byte for byte", add1.includes(thesis) && add1.includes(evid), JSON.stringify(add1));
   const uses = (await invoke("comment_list")).filter((c) => c.code === "thesis" || c.code === "evid").map((c) => c.uses);
   check("Inserting a comment counts its use", uses.every((u) => u === 1), JSON.stringify(uses));
+  // Subject and section menus.
+  const pick = (sel, value) => js(`const s=document.querySelector('#evaluation-panel ${sel}'); s.value=${JSON.stringify(value)}; s.dispatchEvent(new Event('change')); return 1`);
+  await pick('select[aria-label="Comments from"]', "s:APA Style");
+  await pick('select[aria-label="Section"]', "Quotations and paraphrases");
+  const apaList = await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].map(b=>b.textContent)");
+  check("Comments, APA Style, Quotations and paraphrases lists that section's issues", apaList.length === 11 && apaList.some((t) => t.includes("A direct quotation lacks a page")) && apaList.every((t) => t.startsWith("APA Style › Quotations and paraphrases")), JSON.stringify(apaList.slice(0, 2)));
+  await pick('select[aria-label="Comments from"]', "s:Turabian");
+  check("Turabian reads Awaiting new edition and offers nothing to insert", await js("const p=document.querySelector('#evaluation-panel'); return p.innerText.includes('Awaiting new edition') && p.querySelectorAll('.comment-item').length === 0"));
+  await pick('select[aria-label="Comments from"]', "all");
+  check("All comments lists every built-in and own comment, past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 460);
 
   // APA 7 and Citations.
   await railOpen("APA 7");
@@ -289,6 +301,11 @@ async function run() {
   await wait(800);
   const boAdd = (await invoke("grade_get", { assignmentId: a.id, studentId: id.Bo })).additional;
   check("A slash code typed after the time becomes the library comment, byte for byte", boAdd === `[00:12] ${evid}`, JSON.stringify(boAdd));
+  await type(" /APA-104");
+  await key(" ");
+  await wait(800);
+  const boAdd2 = (await invoke("grade_get", { assignmentId: a.id, studentId: id.Bo })).additional;
+  check("A catalog ID typed as a shortcut inserts the built-in comment, byte for byte", boAdd2 === `[00:12] ${evid} ${apa104.text}`, JSON.stringify(boAdd2));
   check("The timed comment list jumps the player", await js("const b=[...document.querySelectorAll('button')].find(x=>x.textContent.startsWith('00:12')); document.querySelector('audio').currentTime=0; b.click(); await new Promise(r=>setTimeout(r,300)); return Math.abs(document.querySelector('audio').currentTime-12.4)<0.6"));
 
   // Moving between students quickly leaves exactly one grading screen.
@@ -299,6 +316,20 @@ async function run() {
   check("Quick Alt+Right and Alt+Left leave exactly one grading screen", hs.length === 1 && (await js("document.querySelectorAll('main').length")) === 1, JSON.stringify(hs));
   check("The student list agrees with the heading", await js("const s=document.querySelector('.student-nav select'); return document.querySelector('h1').textContent === 'Grading: ' + s.selectedOptions[0].textContent"));
   check("Media in a screen that was left is not still playing", await js("[...document.querySelectorAll('audio,video')].every(m=>m.paused)"));
+
+  // The comment library: built-in comments by subject, the course's own edits marked in words.
+  await key("4", "alt");
+  await settle("document.querySelector('h1')?.textContent === 'Comment library'");
+  const libText = await js("return document.querySelector('main').innerText");
+  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /458 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
+  const own = (await invoke("comment_list")).find((c) => c.catalogId === "ARG-001");
+  await invoke("comment_save", { comment: { ...own, text: own.text + " Rewritten for this course." } });
+  await js("document.querySelector('h1').textContent = 'reloading', 1");
+  await key("4", "alt");
+  await settle("document.querySelector('h1')?.textContent === 'Comment library' && document.querySelectorAll('main select').length > 0", 15000);
+  await js("const s=[...document.querySelectorAll('main select')][0]; s.value='s:Argument'; s.dispatchEvent(new Event('change')); return 1");
+  check("A built-in comment edited for the course says so in words and can be restored", await js("const t=document.querySelector('main tbody').innerText; return t.includes('Edited for this course') && t.includes('Restore the built-in text')"));
+  check("Built-in comments offer no Delete", await js("return ![...document.querySelectorAll('main tbody tr')].some(r=>r.innerText.includes('ARG-001') && [...r.querySelectorAll('button')].some(b=>b.textContent==='Delete'))"));
 
   // A Markdown paper typed one paragraph per line.
   await openGrading("Dee Evans");
