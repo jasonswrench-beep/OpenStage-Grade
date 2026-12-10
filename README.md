@@ -39,6 +39,8 @@ Phase 1:
 - Comment library import and export as CSV, Excel or Word.
 - Style check: each assignment has a style (APA 7 student or professional paper, MLA 9, Chicago 18, Turabian 10, None). APA 7 has an automatic review
   (`crates/apa7`); the others offer their built-in comments for now. Comments for the other styles are hidden while grading.
+- Grammar check: suggestions found on this computer, each with a correction, a built-in Grammar comment or both, to accept or dismiss one by one.
+  `templates/grammar-map.csv` lists the rules it uses and the comment each goes with.
 - Comments and tracked edits on Word papers, right on the page: comments in a margin, edits in the text.
 
 From Phase 2, already in:

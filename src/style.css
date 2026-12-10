@@ -288,6 +288,8 @@ audio.media-player { background: transparent; }
 .sev-error .sev { color: var(--danger); }
 .sev-warning .sev { color: var(--warn); }
 .findings button.small { margin-left: 0.4rem; }
+.grammar-findings .button-row { margin: 0.3rem 0 0.8rem; }
+.grammar-findings button.small { margin-left: 0; }
 .grade-row { border-bottom: 1px solid var(--divider); padding: 0.6rem 0 0.7rem; }
 .grade-row:focus-within { background: var(--bg-alt); box-shadow: inset 4px 0 0 var(--accent-bg); padding-left: 0.5rem; }
 .grade-row textarea { width: 100%; }

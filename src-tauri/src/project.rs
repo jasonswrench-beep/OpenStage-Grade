@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 8;
+pub const FORMAT_VERSION: i32 = 9;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -139,13 +139,16 @@ const MIGRATE_7: &str = "ALTER TABLE assignments ADD COLUMN style TEXT NOT NULL 
 /// Format 8: what an instructor may ask of an APA 7 student paper beyond the usual.
 const MIGRATE_8: &str = "ALTER TABLE assignments ADD COLUMN apa_abstract INTEGER NOT NULL DEFAULT 0; ALTER TABLE assignments ADD COLUMN apa_running_head INTEGER NOT NULL DEFAULT 0;";
 
+/// Format 9: grammar suggestions the instructor dismissed, so they do not come back. Places only, none of the paper's words.
+const MIGRATE_9: &str = "CREATE TABLE dismissed (work_file_id INTEGER NOT NULL REFERENCES work_files(id) ON DELETE CASCADE, rule TEXT NOT NULL, paragraph INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY (work_file_id, rule, paragraph, start, end));";
+
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
 pub const STYLES: [&str; 6] = ["apa7", "apa7pro", "mla9", "chicago18", "turabian10", "none"];
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -1206,6 +1209,41 @@ impl Project {
             }
         }
         Ok(Mark { id: Some(id), ..m.clone() })
+    }
+
+    /// Remembers (or, with `on` false, forgets) that a grammar suggestion was dismissed.
+    pub fn dismiss(&self, work: i64, rule: &str, paragraph: usize, start: usize, end: usize, on: bool) -> Result<()> {
+        let sql = if on {
+            "INSERT OR IGNORE INTO dismissed(work_file_id, rule, paragraph, start, end) VALUES (?1, ?2, ?3, ?4, ?5)"
+        } else {
+            "DELETE FROM dismissed WHERE work_file_id = ?1 AND rule = ?2 AND paragraph = ?3 AND start = ?4 AND end = ?5"
+        };
+        self.conn.execute(sql, params![work, rule, paragraph as i64, start as i64, end as i64]).map_err(err)?;
+        Ok(())
+    }
+
+    /// The grammar suggestions still to decide on: not dismissed, and not already marked on the paper.
+    pub fn undecided(&self, work: i64, found: Vec<crate::grammar::Suggested>) -> Result<Vec<crate::grammar::Suggested>> {
+        let mut q = self.conn.prepare("SELECT rule, paragraph, start, end FROM dismissed WHERE work_file_id = ?1").map_err(err)?;
+        let gone = q
+            .query_map(params![work], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize, r.get::<_, i64>(2)? as usize, r.get::<_, i64>(3)? as usize)))
+            .map_err(err)?
+            .collect::<std::result::Result<std::collections::HashSet<_>, _>>()
+            .map_err(err)?;
+        let marks = self.mark_list(work)?;
+        Ok(found
+            .into_iter()
+            .filter(|s| !gone.contains(&(s.rule.clone(), s.paragraph, s.start, s.end)))
+            .filter(|s| {
+                !marks.iter().filter(|m| m.paragraph == s.paragraph).any(|m| {
+                    let same = m.start == s.start && m.end == s.end;
+                    let touches = m.start < s.end && s.start < m.end;
+                    let fixed = s.fix.as_ref().is_some_and(|f| m.replacement.is_some() && m.start == f.start && m.end == f.end);
+                    // A comment on a whole sentence or paragraph does not settle a slip inside it; an edit to the words does.
+                    same || fixed || (touches && m.replacement.is_some() && s.rule != crate::grammar::LONG_SENTENCE)
+                })
+            })
+            .collect())
     }
 
     pub fn mark_delete(&self, id: i64) -> Result<()> {
@@ -2414,6 +2452,32 @@ mod tests {
         assert!(w[0].path.ends_with("quizzically-paper.txt"));
         assert_eq!(std::fs::read(&w[0].path).unwrap(), b"Thesis: owls are underrated.");
         assert_eq!(p.grade_get(a.id, s).unwrap().additional, "See me, Quizzically.");
+    }
+
+    #[test]
+    fn a_grammar_suggestion_is_settled_by_dismissing_it_or_marking_the_paper() {
+        let (d, mut p) = temp();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        let a = p.assignment_create("A", r.id).unwrap();
+        let s = p.student_save(&Student { name: "N".into(), ..Default::default() }).unwrap();
+        let src = d.path().join("n.txt");
+        std::fs::write(&src, "x").unwrap();
+        let w = p.work_add(a.id, s, &src).unwrap().id;
+        let text = "She could of met an university dean.";
+        let found = || crate::grammar::check(&[crate::work::Para { text: text.into(), ..Default::default() }], true);
+        assert_eq!(p.undecided(w, found()).unwrap().len(), 2);
+        let first = found().remove(0);
+        p.dismiss(w, &first.rule, first.paragraph, first.start, first.end, true).unwrap();
+        assert_eq!(p.undecided(w, found()).unwrap().len(), 1);
+        p.dismiss(w, &first.rule, first.paragraph, first.start, first.end, false).unwrap();
+        assert_eq!(p.undecided(w, found()).unwrap().len(), 2);
+        // A comment on the whole sentence leaves both; an edit to the words settles that one.
+        let mark = Mark { id: None, work_file_id: w, paragraph: 0, start: 0, end: 36, quote: text.into(), note: "Hm".into(), replacement: None, comment_id: None };
+        p.mark_save(&mark).unwrap();
+        assert_eq!(p.undecided(w, found()).unwrap().len(), 2);
+        let f = first.fix.unwrap();
+        p.mark_save(&Mark { start: f.start, end: f.end, quote: f.quote, note: String::new(), replacement: Some(f.replacement), ..mark }).unwrap();
+        assert_eq!(p.undecided(w, found()).unwrap().len(), 1);
     }
 
     #[test]

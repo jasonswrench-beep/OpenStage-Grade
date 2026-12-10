@@ -6,7 +6,7 @@ Licensed under the Apache License, Version 2.0 (LICENSE).
 The app icon, installer images, interface icons, illustrations and palette in design/ were drawn for OpenStage Grade and are under the same Apache
 License 2.0 (see design/NOTICE). No third-party icon set or font is included.
 
-Third-party components built into the program (all permissive licences):
+Third-party components built into the program (permissive licences, except the MPL 2.0 parts named below):
 - Tauri and its dialog plugin (MIT or Apache 2.0)
 - serde, serde_json (MIT or Apache 2.0)
 - rusqlite (MIT) and SQLite, compiled in (public domain)
@@ -17,6 +17,10 @@ Third-party components built into the program (all permissive licences):
   base64 (MIT or Apache 2.0)
 - In the APA 7 review (crates/apa7): regex, unicode-normalization (MIT or Apache 2.0; Unicode tables under the
   Unicode-3.0 data licence), aho-corasick, memchr (MIT or Unlicense), tinyvec (MIT, Zlib or Apache 2.0)
+- For the grammar check: harper-core, harper-brill and harper-pos-utils (Apache 2.0, copyright Automattic and the Harper authors), with its word
+  list; burn and ndarray (MIT or Apache 2.0); and their dependencies under MIT, Apache 2.0, BSD, Zlib, Unlicense, CC0 and Unicode-3.0 terms.
+  crates/colored is this project's own stand-in for a crate of that name under MPL 2.0, which is not included.
+- Some parts that Tauri brings in, and the grammar engine also uses, are under MPL 2.0, unmodified: cssparser, selectors, dtoa-short, option-ext
 - For local AI assist: llama.cpp and ggml (MIT, copyright the ggml authors), through llama-cpp-2 and llama-cpp-sys-2
   (MIT or Apache 2.0); sha2 (MIT or Apache 2.0); enumflags2, thiserror (MIT or Apache 2.0); tracing (MIT)
 - For reading rubrics from PDF files: pdf-extract, lopdf, adobe-cmap-parser, type1-encoding-parser, pom, ecb (MIT);

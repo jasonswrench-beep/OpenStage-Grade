@@ -34,6 +34,8 @@ export interface Paper {
   selection(): Sel | null;
   /** Puts a library comment on the selected words, exactly as stored. True when it was saved. */
   commentWith(c: Comment): Promise<boolean>;
+  /** Puts a comment or an edit on a passage already known (a grammar suggestion). Throws when it cannot be saved. */
+  place(s: Sel, what: { note?: string; commentId?: number | null; replacement?: string }): Promise<void>;
   /** Selects a passage and brings it into view (an APA finding, say). */
   show(paragraph: number, start: number | null, end: number | null): void;
   openComment(): void;
@@ -461,6 +463,9 @@ export function createPaper(o: PaperOptions): Paper {
         fail(e);
         return false;
       }
+    },
+    async place(s, what) {
+      await save({ ...blank(s), note: what.note ?? "", commentId: what.commentId ?? null, replacement: what.replacement ?? null }, true);
     },
     show(paragraph, start, end) {
       const para = root.querySelector<HTMLElement>(`[data-para="${paragraph}"]`);

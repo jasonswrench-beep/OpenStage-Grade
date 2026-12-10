@@ -7,6 +7,7 @@ pub mod answers;
 pub mod catalog;
 pub mod crypto;
 pub mod export;
+pub mod grammar;
 pub mod incoming;
 pub mod media;
 pub mod office;

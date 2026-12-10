@@ -4,7 +4,7 @@
 // returns focus to its toolbar button. Every pick and keystroke is saved at once.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { api, STYLES, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
+import { api, STYLES, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
 import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
@@ -29,7 +29,7 @@ function flatten(r: Rubric): Row[] {
   return rows;
 }
 
-type ToolId = "rubric" | "comments" | "apa" | "style" | "citations" | "feedback" | "ai";
+type ToolId = "rubric" | "comments" | "grammar" | "apa" | "style" | "citations" | "feedback" | "ai";
 /** The panel left open, kept while moving between students in this session; the grading screen first opens with none. */
 let openTool: ToolId | null = null;
 /** Reading size of the student's work, as a share of the text size. */
@@ -473,6 +473,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const citeOut = h("div", { class: "apa-findings" });
   /** The APA review of the file shown, run once when the Style check or Citations panel first needs it. */
   let findings: Finding[] | null = null;
+  const grammarOut = h("div", { class: "grammar-findings" });
+  /** The file the grammar suggestions shown are for. */
+  let grammarFor: number | null = null;
   let currentWork: WorkFile | null = mine[0] ?? null;
   let currentView: View | null = null;
   /** A locked course's PDF or image, held in memory only; released when another file is shown. */
@@ -518,6 +521,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     toPaper = null;
     paperTools.hidden = true;
     findings = null;
+    grammarFor = null;
+    grammarOut.replaceChildren();
     apaOut.replaceChildren();
     citeOut.replaceChildren();
     fileName.replaceChildren(icon(fileIcon(w)), w ? fileLabel(w, mine.indexOf(w)) : "No work file");
@@ -675,6 +680,98 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }
   }
 
+  // ------------------------------------------------------------------ grammar check (runs on this computer)
+  async function runGrammar(again = false): Promise<void> {
+    const w = currentWork;
+    if (!w || currentView?.kind !== "text") {
+      grammarOut.replaceChildren(h("p", { class: "hint" }, w ? "The grammar check reads .docx, .txt and .md files. This work file is another kind." : "There is no work file to check."));
+      return;
+    }
+    if (grammarFor === w.id && !again) return;
+    grammarFor = w.id;
+    grammarOut.replaceChildren(h("p", { class: "hint" }, "Checking…"));
+    try {
+      const items = await api.grammarCheck(w.id);
+      // Another file or student may have been opened meanwhile.
+      if (currentWork?.id !== w.id) return;
+      drawGrammar(w.id, items);
+      status(`Grammar check: ${items.length} suggestion${items.length === 1 ? "" : "s"}. You decide on each one.`);
+    } catch (e) {
+      if (currentWork?.id !== w.id) return;
+      grammarFor = null;
+      grammarOut.replaceChildren();
+      fail(e);
+    }
+  }
+  function drawGrammar(workId: number, items: Suggested[]): void {
+    let left = items.length;
+    const heading = h("h3", { tabindex: "-1" });
+    const none = h("p", { hidden: true }, "No suggestions left. The check does not find every problem, so your own reading still matters.");
+    const count = () => {
+      heading.textContent = `${left} suggestion${left === 1 ? "" : "s"}`;
+      none.hidden = left > 0;
+    };
+    const short = (t: string) => (Array.from(t).length > 60 ? Array.from(t).slice(0, 60).join("") + "…" : t);
+    /** Takes a settled suggestion off the list; focus goes to the next one, or to the heading after the last. */
+    const settle = (li: HTMLElement) => {
+      const next = li.nextElementSibling ?? li.previousElementSibling;
+      li.remove();
+      left--;
+      count();
+      (next?.querySelector<HTMLElement>("button") ?? heading).focus();
+    };
+    const item = (s: Suggested): HTMLElement => {
+      const lib = s.catalogId ? byCatalogId(s.catalogId) : null;
+      const about = short(s.quote.trim() || "a space");
+      let busy = false;
+      const act = (f: () => Promise<string>) => async () => {
+        if (busy) return;
+        busy = true;
+        try {
+          const said = await f();
+          settle(li);
+          status(said);
+        } catch (e) {
+          fail(e);
+        } finally {
+          busy = false;
+        }
+      };
+      const fix = s.fix;
+      // An inserted comma is shown with the word it follows.
+      const becomes = fix && (fix.start === fix.end ? s.quote + fix.replacement : fix.replacement);
+      const li = h("li", {},
+        h("button", { type: "button", class: "link", "aria-label": `“${about}” in paragraph ${s.paragraph + 1}. Show in the work`, onclick: () => highlight({ ...s, severity: "note", palette_code: null }) }, `“${about}”`),
+        " ", s.message,
+        becomes?.trim() ? h("span", { class: "change" }, " Suggested: ", h("strong", {}, short(becomes))) : "",
+        h("div", { class: "button-row" },
+          fix && paper
+            ? h("button", { type: "button", class: "small", "aria-label": `Make the edit to “${about}”`, onclick: act(async () => {
+                await paper!.place({ paragraph: s.paragraph, start: fix.start, end: fix.end, quote: fix.quote }, { replacement: fix.replacement });
+                return `Edited “${about}” on the paper.`;
+              }) }, "Make the edit")
+            : "",
+          lib && paper
+            ? h("button", { type: "button", class: "small", title: lib.title, "aria-label": `Comment on “${about}” with ${s.catalogId}, ${lib.title}`, onclick: act(async () => {
+                await paper!.place(s, { note: lib.text, commentId: lib.id });
+                lib.uses += 1;
+                return `Put ${s.catalogId}, ${lib.title}, beside “${about}”.`;
+              }) }, `Comment ${s.catalogId}`)
+            : lib
+              ? h("button", { type: "button", class: "small", title: lib.title, "aria-label": `Insert the comment ${lib.title} for “${about}”`, onclick: () => insertComment(lib) }, `Insert ${s.catalogId}`)
+              : "",
+          h("button", { type: "button", class: "small", "aria-label": `Dismiss the suggestion for “${about}”`, onclick: act(async () => {
+            await api.grammarDismiss(workId, s, true);
+            return `Dismissed the suggestion for “${about}”.`;
+          }) }, "Dismiss"),
+        ),
+      );
+      return li;
+    };
+    count();
+    grammarOut.replaceChildren(heading, none, h("ol", { class: "findings" }, items.map(item)));
+  }
+
   // ------------------------------------------------------------------ local AI assist (only when turned on and the model is added)
   let aiPanel: HTMLElement | null = null;
   if (prefs.aiAssist) {
@@ -819,7 +916,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     h("button", { type: "button", class: "small with-icon", title: "Select words and type, or press Delete", onclick: () => paper?.openEdit() }, icon("edit"), "Edit"),
   );
   const fileTabs = mine.length > 1
-    ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", "data-work": String(w.id), "aria-pressed": "false", onclick: () => showWork(w) }, fileLabel(w, i))))
+    ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", "data-work": String(w.id), "aria-pressed": "false", onclick: async () => { await showWork(w); checkShown(); } }, fileLabel(w, i))))
     : null;
   const sizePick = h("select", { id: "reading-size" }, [1, 1.25, 1.5, 1.75, 2].map((v) => h("option", { value: String(v), selected: v === readingScale }, `${Math.round(v * 100)}%`)));
   sizePick.addEventListener("change", () => {
@@ -848,6 +945,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     h("p", { class: "hint" }, "Style findings for the work shown. Choose a finding to see its passage. These are suggestions; you decide."),
     h("button", { type: "button", class: "small", onclick: () => runApa(true) }, "Review again"),
     apaOut,
+  );
+  const grammarBody = h("div", {},
+    h("p", { class: "hint" }, "Suggestions for the work shown, found on this computer. Choose a passage to see it. Nothing goes on the paper until you choose an edit or a comment."),
+    h("button", { type: "button", class: "small", onclick: () => runGrammar(true) }, "Check again"),
+    grammarOut,
   );
   const citationsBody = h("div", {},
     h("p", { class: "hint" }, "Matches in-text citations and reference entries in both directions. Choose a finding to see its passage."),
@@ -892,6 +994,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     ...(style.subject === "APA Style"
       ? [{ id: "apa" as const, label: "Style check", icon: "apa-review", body: apaBody }, { id: "citations" as const, label: "Citations", icon: "file-text", body: citationsBody }]
       : style.subject ? [{ id: "style" as const, label: "Style check", icon: "apa-review", body: styleBody }] : []),
+    { id: "grammar", label: "Grammar check", icon: "file-text", body: grammarBody },
     { id: "feedback", label: "Note to student", icon: "edit", body: feedbackBody },
   ];
   if (aiPanel) tools.push({ id: "ai", label: "AI assist", icon: "ai-suggest", body: aiPanel });
@@ -915,6 +1018,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     const el = [...viewer.querySelectorAll<HTMLElement>("[data-para]")].find((x) => x.getBoundingClientRect().bottom > top + 4);
     return el ? { el, offset: el.getBoundingClientRect().top - top } : null;
   };
+  /** Runs the check whose panel is open on the file shown, if it has not been run yet. */
+  function checkShown(): void {
+    if (openTool === "apa" || openTool === "citations") void runApa();
+    if (openTool === "grammar") void runGrammar();
+  }
   function setTool(id: ToolId | null, focusHeading = true): void {
     const keep = anchor();
     openTool = id;
@@ -926,7 +1034,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }
     toolHeading.textContent = (tools.find((t) => t.id === id)?.label ?? "") + (id === "apa" || id === "style" ? `: ${style.label}` : "");
     if (keep) viewer.scrollTop += keep.el.getBoundingClientRect().top - viewer.getBoundingClientRect().top - keep.offset;
-    if (id === "apa" || id === "citations") void runApa();
+    checkShown();
     if (id === "comments") drawComments();
     if (id === "style") drawStyle();
     if (id && focusHeading) {

@@ -36,6 +36,8 @@ ttf-parser = "0.25"
 subsetter = "0.2"
 # The APA 7 review (this repository's own crate).
 apa7 = { path = "../crates/apa7" }
+# The grammar check. Pinned: its rule names are paired with comments in templates/grammar-map.csv.
+harper-core = { version = "=3.2.0", default-features = false, features = ["concurrent"] }
 
 aes-gcm = "0.10"
 argon2 = "0.5"
@@ -43,6 +45,10 @@ base64 = "0.22"
 zeroize = "1"
 pdf-extract = "0.12.1"
 regex = "1.13.2"
+
+# Keeps one MPL 2.0 crate out of the build (see crates/colored).
+[patch.crates-io]
+colored = { path = "../crates/colored" }
 
 [dev-dependencies]
 tempfile = "3"
@@ -54,9 +60,14 @@ opt-level = 3
 [profile.dev.package.blake2]
 opt-level = 3
 
+# So is the grammar engine.
+[profile.dev.package.harper-core]
+opt-level = 2
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
 opt-level = "s"
 strip = true
-panic = "abort"
+# Not "abort": a fault while checking one paper's grammar is reported, and the app stays open.
+panic = "unwind"

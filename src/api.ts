@@ -86,6 +86,8 @@ export interface ModelStatus { present: boolean; name: string; file: string; siz
 export interface AiSuggestion { criterionId: number; subrowId: number; levelId: number | null; reason: string; missing: string }
 export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number; apaHeld: number }
 export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
+/** A grammar suggestion: a passage, what may be wrong, and a correction, a Grammar comment or both. Offsets count characters. */
+export interface Suggested { rule: string; paragraph: number; start: number; end: number; quote: string; message: string; fix: { start: number; end: number; quote: string; replacement: string } | null; catalogId: string | null }
 export interface PaletteComment { code: string; title: string; text: string; tags: string[] }
 
 export const api = {
@@ -195,6 +197,8 @@ export const api = {
     invoke<AnnotatedReport>("export_annotated", { assignmentId, folder, author, includeApa, studentIds }),
 
   apaReview: (workId: number) => invoke<Finding[]>("apa_review", { workId }),
+  grammarCheck: (workId: number) => invoke<Suggested[]>("grammar_check", { workId }),
+  grammarDismiss: (workId: number, s: Suggested, on: boolean) => invoke<void>("grammar_dismiss", { workId, rule: s.rule, paragraph: s.paragraph, start: s.start, end: s.end, on }),
   apaPalette: () => invoke<PaletteComment[]>("apa_palette"),
 
   blindCodes: (assignmentId: number) => invoke<{ studentId: number; code: string }[]>("blind_codes", { assignmentId }),

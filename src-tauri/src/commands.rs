@@ -99,6 +99,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         export_annotated,
         privacy_status,
         apa_review,
+        grammar_check,
+        grammar_dismiss,
         apa_palette,
         blind_codes,
         course_purge,
@@ -1375,6 +1377,27 @@ fn apa_review(state: State<AppState>, work_id: i64) -> Result<Vec<apa7::Finding>
         let paper = p.assignment_get(w.assignment_id)?.apa_paper().ok_or("This assignment does not follow APA 7.")?;
         work::apa_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, &paper)
     })
+}
+
+/// Grammar suggestions for one work file (.docx, .txt, .md) that the instructor has not decided on yet. Nothing is changed.
+#[tauri::command]
+async fn grammar_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::grammar::Suggested>> {
+    let state = app.state::<AppState>();
+    let (paragraphs, style) = with(&state, |p| {
+        let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
+            return Err("The grammar check reads Word, text and Markdown files.".into());
+        };
+        Ok((paragraphs, p.assignment_get(p.work_get(work_id)?.assignment_id)?.style))
+    })?;
+    let found = tauri::async_runtime::spawn_blocking(move || crate::grammar::check(&paragraphs, style != "none"))
+        .await
+        .map_err(|_| "The grammar check could not finish reading this paper. Nothing was changed.".to_string())?;
+    with(&state, |p| p.undecided(work_id, found))
+}
+
+#[tauri::command]
+fn grammar_dismiss(state: State<AppState>, work_id: i64, rule: String, paragraph: usize, start: usize, end: usize, on: bool) -> Result<()> {
+    with(&state, |p| p.dismiss(work_id, &rule, paragraph, start, end, on))
 }
 
 #[derive(Serialize)]

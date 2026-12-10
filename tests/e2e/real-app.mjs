@@ -76,17 +76,19 @@ function makeInbox() {
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"';
   const lines = fs.readFileSync(path.join(repo, "crates/apa7/tests/fixtures/planted_errors.md"), "utf8").split(/\r?\n/).filter((l) => l.trim());
-  const body = lines.map((l) => l.startsWith("# ")
+  const bodyOf = (ls) => ls.map((l) => l.startsWith("# ")
     ? `<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t xml:space="preserve">${esc(l.slice(2))}</w:t></w:r></w:p>`
     : `<w:p><w:r><w:t xml:space="preserve">${esc(l)}</w:t></w:r></w:p>`).join("");
   const x = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  fs.writeFileSync(path.join(inbox, "Lovelace_Ada_paper.docx"), zip([
+  const docx = (name, body) => fs.writeFileSync(path.join(inbox, name), zip([
     ["[Content_Types].xml", `${x}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>`],
     ["_rels/.rels", `${x}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>`],
     ["word/document.xml", `${x}<w:document ${W}><w:body>${body}<w:sectPr/></w:body></w:document>`],
     ["word/_rels/document.xml.rels", `${x}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>`],
     ["word/styles.xml", `${x}<w:styles ${W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style></w:styles>`],
   ]));
+  docx("Lovelace_Ada_paper.docx", bodyOf(lines));
+  docx("Lovelace_Ada_grammar.docx", bodyOf(["She could of finished early.", "Most students sleep less then they need.", "The data came from an university in Ohio.", "The teacher recieved an award."]));
   // 20 seconds of a 440 Hz tone.
   const rate = 16000, n = rate * 20, wav = Buffer.alloc(44 + n * 2);
   wav.write("RIFF", 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
@@ -467,7 +469,7 @@ async function run() {
   await invoke("assignment_update", { assignment: { ...asMla, style: "none" } });
   await openGrading("Ada Lovelace");
   const noRail = await railNames();
-  check("An assignment with no style has no style button", noRail.length === 3, JSON.stringify(noRail));
+  check("An assignment with no style has no style button", noRail.length === 4 && !noRail.includes("Style check"), JSON.stringify(noRail));
   // A professional APA 7 paper is checked as one.
   await invoke("assignment_update", { assignment: { ...asMla, style: "apa7pro" } });
   const adaFile = (await invoke("work_list", { assignmentId: a.id })).find((w) => w.studentId === id.Ada).id;
@@ -485,6 +487,41 @@ async function run() {
   await js("const l=[...document.querySelectorAll('main details.panel label.check')].find(x=>x.textContent.includes('an abstract')); l.querySelector('input').click(); return 1");
   await wait(600);
   check("Asking for an abstract is saved and checked", (await invoke("apa_review", { workId: adaFile })).some((f) => f.rule === "paper.abstract-missing"));
+
+  // Grammar check, on a second file of Ada's that is taken away again afterwards.
+  const [gw] = await invoke("work_add", { assignmentId: a.id, studentId: id.Ada, paths: [fwd(path.join(inbox, "Lovelace_Ada_grammar.docx"))] });
+  await openGrading("Ada Lovelace");
+  await js(`document.querySelector('.file-tabs button[data-work="${gw.id}"]').click(), 1`);
+  await settle("document.querySelector('.paper')?.textContent.includes('could of')");
+  await railOpen("Grammar check");
+  const gItems = () => js("return [...document.querySelectorAll('.grammar-findings li')].map(l=>l.textContent)");
+  await settle("document.querySelectorAll('.grammar-findings li').length > 0", 30000);
+  const g0 = await gItems();
+  check("Grammar check lists each slip with a correction, and changes nothing by itself", g0.length === 4 && ["could have", "than", "a", "received"].every((w, i) => g0[i].includes(`Suggested: ${w}`)) && (await invoke("mark_list", { workId: gw.id })).length === 0, JSON.stringify(g0));
+  const gPress = async (i, name) => { await js(`const b=[...document.querySelectorAll('.grammar-findings li')][${i}].querySelectorAll('button'); [...b].find(x=>x.textContent.startsWith(${JSON.stringify(name)})).click(); return 1`); await wait(700); };
+  await gPress(0, "“could of”");
+  check("Choosing a grammar passage selects it on the paper", (await js("getSelection().toString()")) === "could of", await js("getSelection().toString()"));
+  await gPress(0, "Make the edit");
+  let gMarks = await invoke("mark_list", { workId: gw.id });
+  check("Make the edit puts a tracked edit on the paper and moves focus to the next suggestion", gMarks.length === 1 && gMarks[0].quote === "could of" && gMarks[0].replacement === "could have" && gMarks[0].note === "" && (await js("document.querySelector('.paper ins.t-ins')?.textContent.includes('could have') && document.activeElement === document.querySelector('.grammar-findings li button')")), JSON.stringify(gMarks));
+  await gPress(0, "Comment GR-123");
+  gMarks = await invoke("mark_list", { workId: gw.id });
+  const gr123 = (await invoke("comment_list")).find((c) => c.catalogId === "GR-123");
+  check("Comment puts the Grammar comment beside the words, byte for byte, and counts one use", gMarks.some((m) => m.quote === "then" && m.note === gr123.text && m.replacement === null) && gr123.uses === 1, JSON.stringify(gMarks));
+  await gPress(0, "Dismiss");
+  await click(".tool-content button", "Check again");
+  await settle("document.querySelectorAll('.grammar-findings li').length === 1", 30000);
+  const g1 = await gItems();
+  check("Settled and dismissed suggestions stay away when the paper is checked again", g1.length === 1 && g1[0].includes("received"), JSON.stringify(g1));
+  await gPress(0, "Dismiss");
+  check("After the last suggestion the panel says so and keeps focus", await js("document.querySelector('.grammar-findings').innerText.includes('No suggestions left') && document.activeElement.textContent === '0 suggestions'"));
+  check("Nothing marked hidden is showing (Grammar check)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+  await js("document.querySelector('.file-tabs button').click(), 1");
+  await settle("document.querySelectorAll('.grammar-findings li').length > 0", 30000);
+  check("Another file opened beside the panel is checked too", (await gItems()).length > 0);
+  await click("header button", "Assignments");
+  await wait(500);
+  await invoke("work_remove", { id: gw.id });
 
   // Exports.
   for (const d of ["forms", "combined", "word"]) fs.mkdirSync(path.join(exports, d), { recursive: true });
