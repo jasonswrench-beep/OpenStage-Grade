@@ -332,13 +332,21 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
 
   /** Where a chosen comment goes: the comment box last worked in, or the note to the student. */
   const boxName = (box: HTMLTextAreaElement) => box.getAttribute("aria-label") ?? "Note to the student";
-  function insertComment(lib: Comment): void {
+  /** Says, under the comment just chosen, where it went, with a way to see it there. */
+  function confirmAdded(item: HTMLElement | null, box: HTMLTextAreaElement): void {
+    list.querySelectorAll(".added").forEach((x) => x.remove());
+    if (!item) return;
+    item.after(h("p", { class: "added", role: "status" }, `Added to ${boxName(box)}. `,
+      h("button", { type: "button", class: "small link", onclick: () => reveal(box) }, "Show it")));
+  }
+  function insertComment(lib: Comment, item: HTMLElement | null = null): void {
     const box = target ?? additional;
     const at = box.selectionStart ?? box.value.length;
     const atEnd = box.selectionEnd ?? at;
     const needsSpace = at > 0 && !/\s$/.test(box.value.slice(0, at));
     // The box usually sits in a panel that is closed while the comment list is open, so focus stays here and the status says where it went.
     const done = () => {
+      confirmAdded(item, box);
       if (box.offsetParent !== null) box.focus();
       else status(`Inserted into ${boxName(box)}. Choose Show it to read or tailor it.`);
     };
@@ -388,7 +396,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         h("button", {
           type: "button", class: "comment-item",
           "aria-label": `Insert${c.code ? " /" + c.code : ""}: ${c.title || c.text.slice(0, 80)}${c.subject ? `, ${c.subject}, ${c.section}` : ""}`,
-          onclick: () => insertComment(c),
+          onclick: (ev: Event) => insertComment(c, ev.currentTarget as HTMLElement),
         },
           fit ? h("span", { class: "fit" }, "Matches this row") : null,
           c.subject ? h("span", { class: "where" }, `${c.subject} \u203a ${c.section}`) : null,

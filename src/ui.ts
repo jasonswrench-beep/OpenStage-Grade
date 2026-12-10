@@ -145,6 +145,8 @@ export function dialog(title: string, body: Node, actions: { label: string; prim
   return new Promise((resolve) => {
     const back = document.activeElement as HTMLElement | null;
     const d = h("dialog", { "aria-labelledby": "dlg-title", class: "dlg" });
+    // A problem with the dialog's input is shown inside the dialog, where the eye is, as well as in the status bar.
+    const problem = h("p", { class: "dlg-error", role: "alert", hidden: true });
     const close = () => {
       d.close();
       d.remove();
@@ -156,16 +158,19 @@ export function dialog(title: string, body: Node, actions: { label: string; prim
         type: "button",
         class: a.primary ? "primary" : "",
         onclick: async () => {
+          problem.hidden = true;
           try {
             const keep = await a.run();
             if (keep !== true) close();
           } catch (e) {
+            problem.textContent = `Not saved: ${errorText(e)}`;
+            problem.hidden = false;
             fail(e);
           }
         },
       }, a.label),
     );
-    d.append(h("h2", { id: "dlg-title" }, title), h("div", { class: "dlg-body" }, body), h("div", { class: "dlg-actions" }, ...buttons));
+    d.append(h("h2", { id: "dlg-title" }, title), h("div", { class: "dlg-body" }, body), problem, h("div", { class: "dlg-actions" }, ...buttons));
     d.addEventListener("cancel", (ev) => {
       ev.preventDefault();
       close();

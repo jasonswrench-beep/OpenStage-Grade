@@ -88,6 +88,10 @@ h3 { font-size: 1.05rem; margin: 0.75rem 0 0.4rem; }
 .lede { color: var(--muted); font-size: 1.05rem; }
 .hint { color: var(--muted); font-size: 0.9rem; margin: 0.2rem 0 0.4rem; }
 .notice { border-left: 4px solid var(--warn); padding: 0.5rem 0.75rem; background: var(--bg-alt); }
+.dlg-error { border-left: 4px solid var(--danger); padding: 0.5rem 0.75rem; background: var(--bg-alt); font-weight: 600; }
+.dlg-error::before { content: "A0  "; }
+.added { margin: 0.25rem 0 0.5rem; padding: 0.35rem 0.6rem; border-left: 4px solid var(--ok); background: var(--bg-alt); }
+.added::before { content: "¹3  "; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
