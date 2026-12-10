@@ -218,6 +218,49 @@ pub(crate) const RULES: &[RuleInfo] = &[
         "apa-headings",
         "Heading level skipped (for example Level 1 straight to Level 3).",
     ),
+    // The kind of paper: student or professional.
+    r(
+        "paper.title-page",
+        Warning,
+        "apa-title-page",
+        "Title page missing, or without what a student or professional paper needs.",
+    ),
+    r(
+        "paper.author-note",
+        Note,
+        "apa-author-note",
+        "Author note missing from a professional paper, or present in a student paper.",
+    ),
+    r(
+        "paper.abstract-missing",
+        Warning,
+        "apa-abstract",
+        "No abstract in a professional paper, or where the assignment asks for one.",
+    ),
+    r(
+        "header.page-number",
+        Warning,
+        "apa-page-numbers",
+        "No automatic page number in the page header.",
+    ),
+    r(
+        "header.running-head",
+        Warning,
+        "apa-running-head",
+        "Running head missing where one is needed, not on every page, or labelled.",
+    ),
+    r(
+        "header.running-head-student",
+        Note,
+        "apa-running-head-student",
+        "Running head on a student paper that does not need one.",
+    ),
+    r(
+        "header.running-head-form",
+        Warning,
+        "apa-running-head-form",
+        "Running head not in capitals, or longer than 50 characters.",
+    ),
     // Prose.
     r(
         "prose.numeral-start",

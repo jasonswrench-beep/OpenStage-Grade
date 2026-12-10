@@ -101,6 +101,8 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
   const name = h("input", { type: "text", value: a.name });
   const rubric = rubricSelect(rubrics, a.rubricId);
   const style = styleSelect(a.style);
+  const apaAbstract = h("input", { type: "checkbox", checked: a.apaAbstract });
+  const apaRunningHead = h("input", { type: "checkbox", checked: a.apaRunningHead });
   const rounding = h(
     "select",
     {},
@@ -112,14 +114,14 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
   const dualUse = h("select", {}, [["strict", "Strict read"], ["liberal", "Liberal read"]].map(([v, l]) => h("option", { value: v, selected: a.dualUse === v }, l)));
   const saveIt = async () => {
     try {
-      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked, dual: dual.checked, dualUse: dualUse.value, style: style.value });
+      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked, dual: dual.checked, dualUse: dualUse.value, style: style.value, apaAbstract: apaAbstract.checked, apaRunningHead: apaRunningHead.checked });
       status("Assignment settings saved.");
       if (blind.checked !== a.blind || dual.checked !== a.dual || style.value !== a.style) go({ view: "assignment", id: a.id });
     } catch (e) {
       fail(e);
     }
   };
-  for (const c of [name, rubric, style, rounding, decimals, blind, dual, dualUse]) c.addEventListener("change", saveIt);
+  for (const c of [name, rubric, style, apaAbstract, apaRunningHead, rounding, decimals, blind, dual, dualUse]) c.addEventListener("change", saveIt);
   return h(
     "details",
     { class: "panel" },
@@ -131,6 +133,10 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
       field("Rounding of totals", rounding),
       field("Decimals shown", decimals),
     ),
+    a.style === "apa7" ? [
+      h("label", { class: "check" }, apaAbstract, " Students must include an abstract"),
+      h("label", { class: "check" }, apaRunningHead, " Students must include a running head"),
+    ] : null,
     h("label", { class: "check" }, blind, " Blind grading: show a code in place of each student's name while grading (exports still use real names)"),
     h("label", { class: "check" }, dual, " Dual scoring: record a strict read and a liberal read of every row, side by side"),
     a.dual ? h("div", { class: "grid-form" }, field("Gradebook uses", dualUse, "For each student you can still choose the other read, or type a final score.")) : null,
@@ -272,13 +278,14 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
 }
 
 function annotatedPanel(a: Assignment): HTMLElement {
-  const apa = h("input", { type: "checkbox", checked: a.style === "apa7" });
+  const apaStyle = a.style === "apa7" || a.style === "apa7pro";
+  const apa = h("input", { type: "checkbox", checked: apaStyle });
   return h(
     "div",
     { class: "panel" },
     h("h3", {}, "Annotated Word copies"),
     h("p", {}, "A copy of each scored student's Word file with the rubric feedback as comments. The students' own files are not changed."),
-    a.style === "apa7" ? h("label", { class: "check" }, apa, " Include APA 7 review comments and suggested fixes (as tracked changes)") : null,
+    apaStyle ? h("label", { class: "check" }, apa, " Include APA 7 review comments and suggested fixes (as tracked changes)") : null,
     h("button", {
       type: "button",
       onclick: async () => {

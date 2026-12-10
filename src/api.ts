@@ -15,10 +15,11 @@ export interface Subrow { id: number | null; letter: string; title: string; max:
 export interface Criterion { id: number | null; title: string; description: string; max: Milli; weight: Milli | null; levels: Level[]; subrows: Subrow[] }
 export interface Rubric { id: number | null; name: string; weighted: boolean; criteria: Criterion[] }
 export interface RubricSummary { id: number; name: string; criteria: number; max: Milli; weighted: boolean }
-export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean; dual: boolean; dualUse: string; style: string }
+export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean; dual: boolean; dualUse: string; style: string; apaAbstract: boolean; apaRunningHead: boolean }
 /** The styles an assignment can have, with the subject of their built-in comments. Only APA 7 has an automatic review so far. */
 export const STYLES: { id: string; label: string; subject: string | null }[] = [
-  { id: "apa7", label: "APA 7", subject: "APA Style" },
+  { id: "apa7", label: "APA 7, student paper", subject: "APA Style" },
+  { id: "apa7pro", label: "APA 7, professional paper", subject: "APA Style" },
   { id: "mla9", label: "MLA 9", subject: "MLA Style" },
   { id: "chicago18", label: "Chicago 18", subject: "Chicago Style" },
   { id: "turabian10", label: "Turabian 10", subject: "Turabian" },

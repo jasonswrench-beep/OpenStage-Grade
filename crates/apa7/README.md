@@ -1,6 +1,6 @@
 # apa7
 
-An APA 7 (student paper) review engine for OpenStage Grade. The app extracts a student paper
+An APA 7 review engine for OpenStage Grade. The app extracts a student paper
 (.docx, .txt, .md) into paragraphs, calls `review`, and shows the findings beside the rubric.
 Each finding can point to a ready-made comment in the bundled palette that the instructor can
 insert into feedback.
@@ -43,6 +43,7 @@ Plain text input (no formatting fields) yields only text-level findings.
 
 ```rust
 pub fn review(doc: &Document) -> Vec<Finding>;
+pub fn review_as(doc: &Document, paper: &PaperType) -> Vec<Finding>; // and what a student or professional paper needs
 pub fn palette() -> Vec<PaletteComment>;   // parsed from palette.json (include_str!)
 pub fn rules() -> Vec<RuleSummary>;        // every rule id, severity and palette code
 
@@ -124,6 +125,13 @@ are accepted as 0.5 inch; line spacing within 0.1 of 2.0 counts as double.
 | `format.justified` | Warning | `apa-left-align` | Justified text (one finding for all) |
 | `paper.title-missing` | Warning | `apa-title` | The paper opens with running text and no title |
 | `heading.skipped-level` | Note | `apa-headings` | For example Level 1 followed by Level 3 |
+| `paper.title-page` | Warning | `apa-title-page` | With `review_as`: no title page, a student one without a course number or due date, or a professional one with a course number |
+| `paper.author-note` | Note | `apa-author-note` | With `review_as`: missing from a professional paper, or present in a student paper |
+| `paper.abstract-missing` | Warning | `apa-abstract` | With `review_as`: professional paper, or the assignment asks for one |
+| `header.page-number` | Warning | `apa-page-numbers` | With `review_as`: no automatic page number in the header, or none on the first page |
+| `header.running-head` | Warning | `apa-running-head` | With `review_as`: missing where needed, not on every page, or labelled "Running head" |
+| `header.running-head-student` | Note | `apa-running-head-student` | With `review_as`: a student paper's header says more than the page number |
+| `header.running-head-form` | Warning | `apa-running-head-form` | With `review_as`: not in capitals, or over 50 characters |
 | `prose.numeral-start` | Note | `apa-numeral-start` | Sentence starts with a numeral |
 
 The palette also has general comments with no automatic rule: `apa-ref-newpage`,

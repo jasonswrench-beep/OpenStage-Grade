@@ -470,6 +470,200 @@ pub mod tests {
     }
 }
 
+/// The page headers a Word paper uses: for each section, the header most pages show and, where the first page has its own, that one.
+/// A section without headers of its own carries on with the previous section's, as Word does.
+pub fn read_headers(bytes: &[u8]) -> Result<Vec<apa7::Header>> {
+    let doc = zip_part(bytes, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
+    let mut targets: HashMap<String, String> = HashMap::new();
+    if let Some(rels) = zip_part(bytes, "word/_rels/document.xml.rels")? {
+        let mut r = Reader::from_str(&rels);
+        loop {
+            match r.read_event() {
+                Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == b"Relationship" => {
+                    if let (Some(id), Some(t)) = (attr(&e, "Id"), attr(&e, "Target")) {
+                        targets.insert(id, t.strip_prefix('/').map(str::to_string).unwrap_or_else(|| format!("word/{t}")));
+                    }
+                }
+                Ok(Event::Eof) | Err(_) => break,
+                _ => {}
+            }
+        }
+    }
+    let (mut main, mut first): (Option<String>, Option<String>) = (None, None);
+    // (part, for the first page only), in order, without repeats.
+    let mut used: Vec<(Option<String>, bool)> = Vec::new();
+    let mut r = Reader::from_str(&doc);
+    let (mut in_sect, mut in_old, mut title_page) = (false, false, false);
+    loop {
+        match r.read_event() {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"w:sectPr" if !in_old => {
+                    in_sect = true;
+                    title_page = false;
+                }
+                b"w:sectPrChange" => in_old = true,
+                b"w:titlePg" if in_sect && !in_old => title_page = on_off(&e),
+                b"w:headerReference" if in_sect && !in_old => {
+                    let part = attr(&e, "r:id").and_then(|id| targets.get(&id).cloned());
+                    match attr(&e, "w:type").as_deref() {
+                        Some("first") => first = part,
+                        Some("even") => {}
+                        _ => main = part,
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::End(e)) => match e.name().as_ref() {
+                b"w:sectPrChange" => in_old = false,
+                b"w:sectPr" if !in_old => {
+                    in_sect = false;
+                    for h in [title_page.then(|| (first.clone(), true)), Some((main.clone(), false))].into_iter().flatten() {
+                        if !used.contains(&h) {
+                            used.push(h);
+                        }
+                    }
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("This .docx file could not be read: {e}")),
+            _ => {}
+        }
+    }
+    if used.is_empty() {
+        used.push((None, false));
+    }
+    used.into_iter()
+        .map(|(part, first_page)| {
+            let xml = match part {
+                Some(p) => zip_part(bytes, &p)?.unwrap_or_default(),
+                None => String::new(),
+            };
+            let (text, page_number) = header_text(&xml);
+            Ok(apa7::Header { text, page_number, first_page })
+        })
+        .collect()
+}
+
+/// A header's words without its automatic page number, and whether it has one.
+fn header_text(xml: &str) -> (String, bool) {
+    let is_page = |instr: &str| instr.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("PAGE"));
+    let mut text = String::new();
+    let mut page = false;
+    // The instructions of the fields we are inside, outermost first.
+    let mut fields: Vec<String> = Vec::new();
+    let (mut in_t, mut in_instr, mut skip) = (false, false, 0u32);
+    let mut r = Reader::from_str(xml);
+    loop {
+        let ev = r.read_event();
+        let empty = matches!(ev, Ok(Event::Empty(_)));
+        match ev {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match e.name().as_ref() {
+                b"w:t" => in_t = !empty,
+                b"w:instrText" => in_instr = !empty,
+                b"w:del" | b"mc:Fallback" if !empty => skip += 1,
+                b"w:pgNum" if skip == 0 => page = true,
+                b"w:tab" | b"w:br" if skip == 0 => text.push(' '),
+                b"w:fldSimple" => {
+                    let instr = attr(&e, "w:instr").unwrap_or_default();
+                    page |= skip == 0 && is_page(&instr);
+                    if !empty {
+                        fields.push(instr);
+                    }
+                }
+                b"w:fldChar" => match attr(&e, "w:fldCharType").as_deref() {
+                    Some("begin") => fields.push(String::new()),
+                    Some("end") => {
+                        if let Some(f) = fields.pop() {
+                            page |= skip == 0 && is_page(&f);
+                        }
+                    }
+                    _ => {}
+                },
+                _ => {}
+            },
+            Ok(Event::Text(t)) => {
+                let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                if in_instr {
+                    if let Some(f) = fields.last_mut() {
+                        f.push_str(&s);
+                    }
+                } else if in_t && skip == 0 && !fields.iter().any(|f| is_page(f)) {
+                    text.push_str(&s);
+                }
+            }
+            Ok(Event::End(e)) => match e.name().as_ref() {
+                b"w:t" => in_t = false,
+                b"w:instrText" => in_instr = false,
+                b"w:del" | b"mc:Fallback" => skip = skip.saturating_sub(1),
+                b"w:p" => text.push(' '),
+                b"w:fldSimple" => {
+                    fields.pop();
+                }
+                _ => {}
+            },
+            Ok(Event::Eof) | Err(_) => break,
+            _ => {}
+        }
+    }
+    (text.split_whitespace().collect::<Vec<_>>().join(" "), page)
+}
+
+/// The APA 7 review of a paper (.docx, .txt or .md), as the kind of paper the assignment asks for.
+pub fn apa_findings(ext: &str, bytes: &[u8], paper: &apa7::PaperType) -> Result<Vec<apa7::Finding>> {
+    let View::Text { paragraphs, .. } = view_bytes(ext, bytes, None)? else {
+        return Err("APA review reads .docx, .txt and .md files.".into());
+    };
+    let mut doc = to_apa(&paragraphs);
+    if ext == "docx" {
+        doc.headers = Some(read_headers(bytes)?);
+    }
+    Ok(apa7::review_as(&doc, paper))
+}
+
+#[cfg(test)]
+mod header_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn docx(sect: &str, headers: &[(&str, &str)]) -> Vec<u8> {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let rels: String = headers.iter().map(|(n, _)| format!(r#"<Relationship Id="{n}" Type="header" Target="{n}.xml"/>"#)).collect();
+        let body = format!("<w:document><w:body><w:p><w:r><w:t>Words.</w:t></w:r></w:p>{sect}</w:body></w:document>");
+        for (name, text) in [("word/document.xml".to_string(), body), ("word/_rels/document.xml.rels".to_string(), format!("<Relationships>{rels}</Relationships>"))]
+            .into_iter()
+            .chain(headers.iter().map(|(n, x)| (format!("word/{n}.xml"), format!("<w:hdr><w:p>{x}</w:p></w:hdr>"))))
+        {
+            z.start_file(name, o).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    }
+    const FIELD: &str = r#"<w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText xml:space="preserve"> PAGE  \* MERGEFORMAT </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>"#;
+
+    #[test]
+    fn reads_the_running_head_apart_from_the_page_number() {
+        let h = format!("<w:r><w:t>SLEEP &amp; RECALL</w:t></w:r><w:r><w:tab/></w:r>{FIELD}");
+        let got = read_headers(&docx(r#"<w:sectPr><w:headerReference w:type="default" r:id="h1"/></w:sectPr>"#, &[("h1", &h)])).unwrap();
+        assert_eq!(got, [apa7::Header { text: "SLEEP & RECALL".into(), page_number: true, first_page: false }]);
+        let simple = r#"<w:fldSimple w:instr=" PAGE "><w:r><w:t>1</w:t></w:r></w:fldSimple>"#;
+        let got = read_headers(&docx(r#"<w:sectPr><w:headerReference w:type="default" r:id="h1"/></w:sectPr>"#, &[("h1", simple)])).unwrap();
+        assert_eq!(got, [apa7::Header { text: String::new(), page_number: true, first_page: false }]);
+    }
+
+    #[test]
+    fn first_page_headers_count_only_when_turned_on_and_sections_carry_on() {
+        let refs = r#"<w:headerReference w:type="first" r:id="h1"/><w:headerReference w:type="default" r:id="h2"/>"#;
+        let parts = [("h1", ""), ("h2", FIELD)];
+        assert_eq!(read_headers(&docx(&format!("<w:sectPr>{refs}</w:sectPr>"), &parts)).unwrap().len(), 1);
+        let on = read_headers(&docx(&format!("<w:p><w:pPr><w:sectPr>{refs}<w:titlePg/></w:sectPr></w:pPr></w:p><w:sectPr></w:sectPr>"), &parts)).unwrap();
+        assert_eq!(on.iter().map(|h| (h.first_page, h.page_number)).collect::<Vec<_>>(), [(true, false), (false, true)]);
+        // No header at all.
+        assert_eq!(read_headers(&docx("<w:sectPr/>", &[])).unwrap(), [apa7::Header::default()]);
+    }
+}
+
 /// The paragraphs in the form the APA 7 review reads.
 pub fn to_apa(paras: &[Para]) -> apa7::Document {
     use apa7::Alignment;
@@ -496,5 +690,6 @@ pub fn to_apa(paras: &[Para]) -> apa7::Document {
                 italic: p.italic,
             })
             .collect(),
+        headers: None,
     }
 }

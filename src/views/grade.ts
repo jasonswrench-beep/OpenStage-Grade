@@ -70,7 +70,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   /** The assignment's style. APA 7 has an automatic review; the others offer their comments only. */
   const style = STYLES.find((s) => s.id === a.style) ?? STYLES[0];
   /** Comments for a style these papers do not follow are left out of the menus, lists and searches. */
-  const otherStyles = new Set(STYLES.filter((s) => s.subject && s.id !== style.id).map((s) => s.subject));
+  const otherStyles = new Set(STYLES.filter((s) => s.subject && s.subject !== style.subject).map((s) => s.subject));
   const fits = (subject: string | null | undefined) => !subject || !otherStyles.has(subject);
   let sheet: GradeSheet = sheet0;
   const student = students.find((s) => s.id === studentId) as Student;
@@ -632,7 +632,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       const pc = forFinding(f.palette_code);
       return h("li", { class: `sev-${f.severity}` },
         h("span", { class: "sev" }, word[f.severity] + ": "),
-        h("button", { type: "button", class: "link", "aria-label": `${f.message} Show in the work`, onclick: () => highlight(f) }, f.message),
+        // A finding about the whole paper (its page header, a missing abstract) has no passage to show.
+        f.paragraph === null ? h("span", {}, f.message + " ") : h("button", { type: "button", class: "link", "aria-label": `${f.message} Show in the work`, onclick: () => highlight(f) }, f.message),
         pc
           ? h("button", { type: "button", class: "small", "aria-label": `Insert the comment ${pc.title} for: ${f.message}`, onclick: () => insertComment(pc) }, `Insert ${pc.catalogId ?? "comment"}`)
           : h("span", { class: "hint" }, " For your review: no checked comment for students yet."),
@@ -659,7 +660,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         h("h3", {}, `${style.length} item${style.length === 1 ? "" : "s"} to review`),
         // Said before the list, so it is not missed below a long one.
         cites.length ? h("p", { class: "hint" }, `Citation and reference matching has ${cites.length} more in Citations.`) : "",
-        style.length ? findingList(style) : h("p", {}, "No APA 7 style problems were found by the automatic checks. Page layout, margins and page numbers are not checked."),
+        style.length ? findingList(style) : h("p", {}, "No APA 7 style problems were found by the automatic checks. Margins and page breaks are not checked."),
       );
       citeOut.replaceChildren(
         h("h3", {}, `${cites.length} item${cites.length === 1 ? "" : "s"} to review`),
@@ -888,7 +889,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     { id: "rubric", label: "Rubric", icon: "nav-rubrics", body: rubricBody },
     { id: "comments", label: "Comments", icon: "nav-comments", body: commentsBody },
     // Matching citations to references is part of the APA 7 review, so it is offered with that style only.
-    ...(style.id === "apa7"
+    ...(style.subject === "APA Style"
       ? [{ id: "apa" as const, label: "Style check", icon: "apa-review", body: apaBody }, { id: "citations" as const, label: "Citations", icon: "file-text", body: citationsBody }]
       : style.subject ? [{ id: "style" as const, label: "Style check", icon: "apa-review", body: styleBody }] : []),
     { id: "feedback", label: "Note to student", icon: "edit", body: feedbackBody },

@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 7;
+pub const FORMAT_VERSION: i32 = 8;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -136,12 +136,16 @@ CREATE INDEX marks_work ON marks(work_file_id);
 /// Format 7: the style manual an assignment's papers follow. Assignments made before this were reviewed as APA 7, so they stay that way.
 const MIGRATE_7: &str = "ALTER TABLE assignments ADD COLUMN style TEXT NOT NULL DEFAULT 'apa7';";
 
-/// The styles an assignment can have. Only APA 7 has an automatic review so far; "none" is for work that follows no manual.
-pub const STYLES: [&str; 5] = ["apa7", "mla9", "chicago18", "turabian10", "none"];
+/// Format 8: what an instructor may ask of an APA 7 student paper beyond the usual.
+const MIGRATE_8: &str = "ALTER TABLE assignments ADD COLUMN apa_abstract INTEGER NOT NULL DEFAULT 0; ALTER TABLE assignments ADD COLUMN apa_running_head INTEGER NOT NULL DEFAULT 0;";
+
+/// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
+/// an automatic review so far; "none" is for work that follows no manual.
+pub const STYLES: [&str; 6] = ["apa7", "apa7pro", "mla9", "chicago18", "turabian10", "none"];
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -775,6 +779,19 @@ pub struct Assignment {
     /// One of STYLES.
     #[serde(default = "apa7")]
     pub style: String,
+    /// An APA 7 student paper needs an abstract; needs a running head.
+    #[serde(default)]
+    pub apa_abstract: bool,
+    #[serde(default)]
+    pub apa_running_head: bool,
+}
+
+impl Assignment {
+    /// The kind of APA 7 paper the assignment asks for; None when it follows another style.
+    pub fn apa_paper(&self) -> Option<apa7::PaperType> {
+        let professional = self.style == "apa7pro";
+        (professional || self.style == "apa7").then_some(apa7::PaperType { professional, abstract_required: self.apa_abstract, running_head: self.apa_running_head })
+    }
 }
 
 fn apa7() -> String {
@@ -798,7 +815,7 @@ impl Project {
     pub fn assignment_list(&self) -> Result<Vec<Assignment>> {
         let mut st = self
             .conn
-            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind, dual, dual_use, style FROM assignments ORDER BY position, id")
+            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind, dual, dual_use, style, apa_abstract, apa_running_head FROM assignments ORDER BY position, id")
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
@@ -806,6 +823,8 @@ impl Project {
                     dual: r.get::<_, i64>(7)? != 0,
                     dual_use: r.get(8)?,
                     style: r.get(9)?,
+                    apa_abstract: r.get::<_, i64>(10)? != 0,
+                    apa_running_head: r.get::<_, i64>(11)? != 0,
                 })
             })
             .map_err(err)?;
@@ -831,8 +850,8 @@ impl Project {
         let rounding = Rounding::parse(&a.rounding).as_str();
         self.conn
             .execute(
-                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6, dual = ?7, dual_use = ?8, style = ?9 WHERE id = ?10",
-                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.dual as i64, read_name(&a.dual_use, false), a.style, a.id],
+                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6, dual = ?7, dual_use = ?8, style = ?9, apa_abstract = ?10, apa_running_head = ?11 WHERE id = ?12",
+                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.dual as i64, read_name(&a.dual_use, false), a.style, a.apa_abstract as i64, a.apa_running_head as i64, a.id],
             )
             .map_err(err)?;
         self.assignment_get(a.id)
@@ -2247,7 +2266,13 @@ mod tests {
         assert!(p.assignment_update(&a).unwrap().blind);
         // An assignment from before styles stays APA 7; a style is kept, and an unknown one is refused.
         assert_eq!(a.style, "apa7");
+        assert_eq!(a.apa_paper(), Some(apa7::PaperType::default()));
+        a.apa_abstract = true;
+        assert!(p.assignment_update(&a).unwrap().apa_paper().unwrap().abstract_required);
+        a.style = "apa7pro".into();
+        assert!(p.assignment_update(&a).unwrap().apa_paper().unwrap().professional);
         a.style = "mla9".into();
+        assert_eq!(a.apa_paper(), None);
         assert_eq!(p.assignment_update(&a).unwrap().style, "mla9");
         a.style = "vancouver".into();
         assert!(p.assignment_update(&a).is_err());

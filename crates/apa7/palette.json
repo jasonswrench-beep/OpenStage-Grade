@@ -208,5 +208,35 @@
     "title": "Number at the start of a sentence",
     "text": "Avoid starting a sentence with a numeral. Spell the number out (Twelve students...) or reword the sentence so the number comes later (A total of 12 students...).",
     "tags": ["numbers", "writing"]
+  },
+  {
+    "code": "apa-author-note",
+    "title": "Author note",
+    "text": "Check which kind of paper this is. A professional paper has an author note on the title page; a student paper usually leaves it out.",
+    "tags": ["title page"]
+  },
+  {
+    "code": "apa-abstract",
+    "title": "Abstract missing",
+    "text": "This paper needs an abstract. Put it on its own page after the title page, under the centered, bold label Abstract.",
+    "tags": ["abstract"]
+  },
+  {
+    "code": "apa-running-head",
+    "title": "Running head missing",
+    "text": "A professional paper has a running head: a shortened title at the top left of every page, starting with the title page. Leave out the label Running head.",
+    "tags": ["header"]
+  },
+  {
+    "code": "apa-running-head-student",
+    "title": "Running head on a student paper",
+    "text": "A student paper needs only the page number in the header, unless your instructor asks for a running head.",
+    "tags": ["header"]
+  },
+  {
+    "code": "apa-running-head-form",
+    "title": "Running head form",
+    "text": "Write the running head in capital letters and keep it to 50 characters or fewer, counting spaces.",
+    "tags": ["header"]
   }
 ]

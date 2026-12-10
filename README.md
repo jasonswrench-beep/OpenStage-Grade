@@ -37,7 +37,7 @@ Phase 1:
 - Grade CSV for Canvas, D2L Brightspace, Blackboard and Moodle, from profile files (`profiles/`).
 - Class summary as CSV or tagged PDF.
 - Comment library import and export as CSV, Excel or Word.
-- Style check: each assignment has a style (APA 7, MLA 9, Chicago 18, Turabian 10 or None). APA 7 has an automatic review
+- Style check: each assignment has a style (APA 7 student or professional paper, MLA 9, Chicago 18, Turabian 10, None). APA 7 has an automatic review
   (`crates/apa7`); the others offer their built-in comments for now. Comments for the other styles are hidden while grading.
 - Comments and tracked edits on Word papers, right on the page: comments in a margin, edits in the text.
 

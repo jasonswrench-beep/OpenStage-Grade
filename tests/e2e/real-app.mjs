@@ -288,7 +288,7 @@ async function run() {
 
   // Style check and Citations.
   await railOpen("Style check");
-  check("Style check names the assignment's style", await js("document.querySelector('#tool-heading').textContent === 'Style check: APA 7'"));
+  check("Style check names the assignment's style", await js("document.querySelector('#tool-heading').textContent === 'Style check: APA 7, student paper'"));
   await settle("/APA 7 review:/.test(document.querySelector('[role=status]').innerText)", 10000);
   const apaStatus = await statusText();
   check("The status gives the Style check and Citations counts separately", /\d+ items? in Style check and 3 items in Citations/.test(apaStatus), apaStatus);
@@ -468,7 +468,23 @@ async function run() {
   await openGrading("Ada Lovelace");
   const noRail = await railNames();
   check("An assignment with no style has no style button", noRail.length === 3, JSON.stringify(noRail));
+  // A professional APA 7 paper is checked as one.
+  await invoke("assignment_update", { assignment: { ...asMla, style: "apa7pro" } });
+  const adaFile = (await invoke("work_list", { assignmentId: a.id })).find((w) => w.studentId === id.Ada).id;
+  const asPro = (await invoke("apa_review", { workId: adaFile })).map((f) => f.rule);
   await invoke("assignment_update", { assignment: { ...asMla, style: "apa7" } });
+  const asStudent = (await invoke("apa_review", { workId: adaFile })).map((f) => f.rule);
+  check("A professional APA 7 paper needs an author note, abstract and running head; a student paper does not", ["paper.author-note", "paper.abstract-missing", "header.running-head"].every((r) => asPro.includes(r) && !asStudent.includes(r)), JSON.stringify([asPro, asStudent]));
+  check("A Word paper with no page number in its header is told so", asStudent.includes("header.page-number"), JSON.stringify(asStudent));
+  await click("header button", "Assignments");
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Paper 1'))");
+  await click("main button", "Paper 1");
+  await settle("document.querySelector('main details.panel') !== null");
+  const boxes = () => js("return [...document.querySelectorAll('main details.panel label.check')].map(l=>l.textContent.trim())");
+  check("An APA 7 student assignment can ask for an abstract and a running head", (await boxes()).filter((t) => t.startsWith("Students must include")).length === 2, JSON.stringify(await boxes()));
+  await js("const l=[...document.querySelectorAll('main details.panel label.check')].find(x=>x.textContent.includes('an abstract')); l.querySelector('input').click(); return 1");
+  await wait(600);
+  check("Asking for an abstract is saved and checked", (await invoke("apa_review", { workId: adaFile })).some((f) => f.rule === "paper.abstract-missing"));
 
   // Exports.
   for (const d of ["forms", "combined", "word"]) fs.mkdirSync(path.join(exports, d), { recursive: true });

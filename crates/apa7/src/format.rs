@@ -64,7 +64,7 @@ pub fn check(doc: &Document, st: &Structure, _entries: &[RefEntry], out: &mut Ve
             None,
             "",
             None,
-            "No title was found at the start of the paper. A student paper begins with a title page that gives the title, author, course, instructor and date.".to_string(),
+            "No title was found at the start of the paper. An APA 7 paper begins with a title page.".to_string(),
         )),
         Some(t) => {
             for i in [Some(t), st.repeated_title].into_iter().flatten() {
@@ -89,8 +89,8 @@ pub fn check(doc: &Document, st: &Structure, _entries: &[RefEntry], out: &mut Ve
         .filter(|&i| ps[i].line_spacing.is_some_and(|s| (s - 2.0).abs() > 0.1))
         .collect();
     aggregate(doc, out, "format.line-spacing", &bad,
-        "This paragraph is not double spaced. APA 7 student papers are double spaced throughout, including the title page and reference list.",
-        "{n} paragraphs, starting here, are not double spaced. APA 7 student papers are double spaced throughout, including the title page and reference list.");
+        "This paragraph is not double spaced. APA 7 papers are double spaced throughout, including the title page and reference list.",
+        "{n} paragraphs, starting here, are not double spaced. APA 7 papers are double spaced throughout, including the title page and reference list.");
 
     // Justified text.
     let bad: Vec<usize> = nonempty()

@@ -1,6 +1,6 @@
 //! Integration tests on synthetic papers. All names, titles and sources are invented.
 
-use apa7::{palette, review, rules, Alignment, Document, Finding, Paragraph, Severity};
+use apa7::{palette, review, review_as, rules, Alignment, Document, Finding, Header, PaperType, Paragraph, Severity};
 use std::collections::HashSet;
 
 const CLEAN: &str = include_str!("fixtures/clean_paper.md");
@@ -142,7 +142,7 @@ fn planted_errors_fire_exactly_where_expected() {
 fn every_palette_code_exists_and_palette_is_sound() {
     let pal = palette();
     assert!(
-        (25..=35).contains(&pal.len()),
+        (25..=45).contains(&pal.len()),
         "palette has {} comments",
         pal.len()
     );
@@ -275,7 +275,7 @@ fn formatted(bad: bool) -> Document {
             p.hanging_indent_twips = Some(if bad { 0 } else { 720 });
         }),
     ];
-    let mut doc = Document { paragraphs };
+    let mut doc = Document { paragraphs, headers: None };
     if bad {
         for p in &mut doc.paragraphs {
             p.font = Some("Comic Sans MS".into());
@@ -498,4 +498,73 @@ fn fixes_only_where_certain() {
         }
     }
     assert!(fixed >= 3, "expected several fixes in the planted paper:\n{}", describe(&doc, &fs));
+}
+
+// ---------- student and professional papers ----------
+
+const STUDENT: PaperType = PaperType { professional: false, abstract_required: false, running_head: false };
+const PROFESSIONAL: PaperType = PaperType { professional: true, abstract_required: false, running_head: false };
+
+fn head(text: &str, page_number: bool, first_page: bool) -> Header {
+    Header { text: text.into(), page_number, first_page }
+}
+
+/// The rules that depend on the kind of paper, in the order found.
+fn kind_rules(doc: &Document, want: &PaperType) -> Vec<&'static str> {
+    review_as(doc, want).into_iter().map(|f| f.rule).filter(|r| r.starts_with("paper.") || r.starts_with("header.")).collect()
+}
+
+#[test]
+fn a_complete_student_paper_is_clean_and_is_not_a_professional_one() {
+    let mut doc = Document::from_text(CLEAN);
+    doc.headers = Some(vec![head("", true, false)]);
+    let fs = review_as(&doc, &STUDENT);
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+    let mut got = kind_rules(&doc, &PROFESSIONAL);
+    got.sort();
+    assert_eq!(got, ["header.running-head", "paper.abstract-missing", "paper.author-note", "paper.title-page"]);
+    // What the instructor asks for on top.
+    let mut got = kind_rules(&doc, &PaperType { abstract_required: true, running_head: true, ..STUDENT });
+    got.sort();
+    assert_eq!(got, ["header.running-head", "paper.abstract-missing"]);
+}
+
+#[test]
+fn a_complete_professional_paper_is_clean_and_is_not_a_student_one() {
+    let mut doc = Document::from_text(
+        "Reading on the Way to Class\nJordan Abeyta\nDepartment of Education, Lakemont State University\nAuthor Note\nWe have no conflict of interest to disclose.\nAbstract\nA short summary of the paper.\nReading on the Way to Class\nThe body starts here.",
+    );
+    doc.headers = Some(vec![head("READING ON THE WAY", true, false)]);
+    assert!(kind_rules(&doc, &PROFESSIONAL).is_empty(), "{:?}", review_as(&doc, &PROFESSIONAL));
+    let fs = review_as(&doc, &STUDENT);
+    let mut got = kind_rules(&doc, &STUDENT);
+    got.sort();
+    assert_eq!(got, ["header.running-head-student", "paper.author-note", "paper.title-page"]);
+    assert!(fs.iter().any(|f| f.message.contains("a course number or a due date")));
+}
+
+#[test]
+fn page_headers_are_checked_only_where_the_paper_has_pages() {
+    let mut doc = Document::from_text(CLEAN);
+    assert!(kind_rules(&doc, &STUDENT).is_empty());
+    let mut with = |h: Vec<Header>, want: &PaperType| {
+        doc.headers = Some(h);
+        review_as(&doc, want).into_iter().filter(|f| f.rule.starts_with("header.")).map(|f| (f.rule, f.message)).collect::<Vec<_>>()
+    };
+    assert!(with(vec![head("", false, false)], &STUDENT)[0].1.starts_with("No page number"));
+    assert!(with(vec![head("1", false, false)], &STUDENT)[0].1.contains("typed by hand"));
+    assert!(with(vec![head("", false, true), head("", true, false)], &STUDENT)[0].1.starts_with("The first page has no page number"));
+    // An APA 6 header: the label, lower case, and a long running head.
+    let long = with(vec![head("Running head: Sleep quality and the many kinds of first-year adjustment", true, false)], &PROFESSIONAL);
+    assert_eq!(long.iter().map(|x| x.0).collect::<Vec<_>>(), ["header.running-head", "header.running-head-form"]);
+    assert!(long[1].1.contains("capital letters") && long[1].1.contains("the limit is 50"));
+    let missing_first = with(vec![head("", true, true), head("SLEEP QUALITY", true, false)], &PROFESSIONAL);
+    assert_eq!(missing_first.len(), 1);
+    assert!(missing_first[0].1.contains("not on every page"));
+}
+
+#[test]
+fn a_student_paper_without_a_title_page_is_told_so_once() {
+    let doc = Document::from_text(FALSE_POS);
+    assert_eq!(kind_rules(&doc, &STUDENT), ["paper.title-page"]);
 }

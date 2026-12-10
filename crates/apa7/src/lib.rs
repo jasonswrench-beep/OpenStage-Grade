@@ -1,6 +1,6 @@
 //! # apa7
 //!
-//! An APA 7 (student paper) review engine for OpenStage Grade.
+//! An APA 7 review engine for OpenStage Grade.
 //!
 //! The app extracts a student paper into [`Paragraph`]s, builds a [`Document`] and calls
 //! [`review`]. The result is a list of [`Finding`]s: advisory notes the instructor can read
@@ -14,6 +14,8 @@
 //! * reference entries (order, dates, DOIs, "Retrieved from", `&` before the last author);
 //! * paper formatting, but only for the formatting fields the caller filled in, so plain
 //!   text input gets text-level findings only;
+//! * with [`review_as`], what a student paper or a professional paper has on its title page and in
+//!   its page header, and its author note and abstract;
 //! * a couple of prose habits (a sentence that starts with a numeral).
 //!
 //! Nothing here is final: the instructor decides. The engine prefers to stay quiet rather
@@ -24,6 +26,7 @@ use std::sync::LazyLock;
 
 mod citations;
 mod format;
+mod paper;
 mod prose;
 mod references;
 mod rules;
@@ -88,6 +91,32 @@ impl Paragraph {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Document {
     pub paragraphs: Vec<Paragraph>,
+    /// The page headers, one for each different header the paper uses. `None` when the source has no
+    /// pages (plain text, Markdown), and the header checks are skipped.
+    #[serde(default)]
+    pub headers: Option<Vec<Header>>,
+}
+
+/// One page header.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Header {
+    /// The header's words, without the automatic page number.
+    pub text: String,
+    /// Whether it holds an automatic page number.
+    pub page_number: bool,
+    /// Whether it is a separate header for the first page.
+    pub first_page: bool,
+}
+
+/// Which kind of paper APA 7 should expect. The default is a student paper with nothing extra asked for.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PaperType {
+    /// A professional paper (a manuscript for publication) rather than a student paper.
+    pub professional: bool,
+    /// The instructor asks for an abstract. Always expected of a professional paper.
+    pub abstract_required: bool,
+    /// The instructor asks for a running head. Always expected of a professional paper.
+    pub running_head: bool,
 }
 
 impl Document {
@@ -115,7 +144,7 @@ impl Document {
                 }
             })
             .collect();
-        Document { paragraphs }
+        Document { paragraphs, headers: None }
     }
 }
 
@@ -211,8 +240,18 @@ pub fn rules() -> Vec<RuleSummary> {
 
 /// Reviews a paper and returns findings, ordered by paragraph and position.
 ///
-/// Findings that concern the whole paper (`paragraph: None`) come first.
+/// Findings that concern the whole paper (`paragraph: None`) come first. Nothing that depends on the kind of
+/// paper is checked; see [`review_as`].
 pub fn review(doc: &Document) -> Vec<Finding> {
+    run(doc, None)
+}
+
+/// Like [`review`], and also checks what a student or professional paper should have.
+pub fn review_as(doc: &Document, paper: &PaperType) -> Vec<Finding> {
+    run(doc, Some(paper))
+}
+
+fn run(doc: &Document, paper: Option<&PaperType>) -> Vec<Finding> {
     let st = structure::analyze(doc);
     let entries = references::parse(doc, &st);
     let mut out = Vec::new();
@@ -220,6 +259,9 @@ pub fn review(doc: &Document) -> Vec<Finding> {
     citations::check(doc, &st, &entries, &mut out);
     format::check(doc, &st, &entries, &mut out);
     prose::check(doc, &st, &mut out);
+    if let Some(want) = paper {
+        paper::check(doc, &st, want, &mut out);
+    }
     out.sort_by_key(|f| (f.paragraph.map_or(0, |p| p + 1), f.start.unwrap_or(0)));
     out
 }

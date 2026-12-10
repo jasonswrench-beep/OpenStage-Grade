@@ -377,6 +377,7 @@ mod tests {
     fn entry(s: &str) -> RefEntry {
         let doc = Document {
             paragraphs: vec![Paragraph::new(s)],
+            headers: None,
         };
         build(&doc, &[0])
     }

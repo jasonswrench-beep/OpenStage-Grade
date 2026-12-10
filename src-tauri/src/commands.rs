@@ -1203,7 +1203,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
     {
         let a = p.assignment_get(assignment_id)?;
         // The APA 7 review never reaches a paper written in another style.
-        let include_apa = include_apa && a.style == "apa7";
+        let apa_paper = a.apa_paper().filter(|_| include_apa);
         let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
         let files = p.work_list(a.id)?;
         let mut rep = AnnotatedReport::default();
@@ -1222,7 +1222,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
             }
             let sheet = p.grade_get(a.id, sid)?.recorded();
             let marked = words.iter().any(|w| p.mark_list(w.id).is_ok_and(|v| !v.is_empty()));
-            if !sheet.any_scored() && !include_apa && !marked {
+            if !sheet.any_scored() && apa_paper.is_none() && !marked {
                 rep.skipped.push(format!("{}: nothing scored yet", s.name));
                 continue;
             }
@@ -1234,9 +1234,8 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                 for m in p.mark_list(w.id)? {
                     plan.span_notes.push(crate::annotate::SpanNote { paragraph: m.paragraph, start: Some(m.start), end: Some(m.end), text: m.note, fix: m.replacement });
                 }
-                if include_apa {
-                    let doc = work::to_apa(&work::read_docx_bytes(&bytes)?);
-                    for f in apa7::review(&doc) {
+                if let Some(paper) = &apa_paper {
+                    for f in work::apa_findings("docx", &bytes, paper)? {
                         // Students receive only reviewed catalog text (the course's copy); a finding without one stays for the instructor.
                         let Some(text) = apa_student_text(p, f.palette_code.as_deref())? else {
                             rep.apa_held += 1;
@@ -1371,10 +1370,11 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
 /// The APA 7 review of one work file (.docx, .txt, .md). Findings are advice for the instructor; nothing is changed.
 #[tauri::command]
 fn apa_review(state: State<AppState>, work_id: i64) -> Result<Vec<apa7::Finding>> {
-    match with(&state, |p| work_view_of(p, work_id))? {
-        View::Text { paragraphs, .. } => Ok(apa7::review(&work::to_apa(&paragraphs))),
-        _ => Err("APA review reads .docx, .txt and .md files.".into()),
-    }
+    with(&state, |p| {
+        let w = p.work_get(work_id)?;
+        let paper = p.assignment_get(w.assignment_id)?.apa_paper().ok_or("This assignment does not follow APA 7.")?;
+        work::apa_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, &paper)
+    })
 }
 
 #[derive(Serialize)]
