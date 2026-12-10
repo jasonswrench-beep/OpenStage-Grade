@@ -164,6 +164,10 @@ mod tests {
                 _ => {}
             }
         }
+        // The workbook's final round adds Oxford grammar pointers after the Blue Book and Strunk and White ones.
+        let oxford = entries().iter().filter(|x| x.text.contains("Also see Oxford Modern English Grammar")).count();
+        assert_eq!(oxford, 83);
+        assert!(get("GR-001").unwrap().text.ends_with("Also see Oxford Modern English Grammar, section 7.1."));
     }
 
     #[test]
