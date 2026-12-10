@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 5;
+pub const FORMAT_VERSION: i32 = 6;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -118,9 +118,24 @@ ALTER TABLE comments ADD COLUMN catalog_text TEXT;
 CREATE UNIQUE INDEX comments_catalog ON comments(catalog_id) WHERE catalog_id IS NOT NULL;
 "#;
 
+/// Format 6: comments and edits on the paper itself. Each sits on a span of one paragraph of a work file, counted in characters as the
+/// file is read for the viewer; the text it covers is kept so a mark can be checked against the file. `replacement` is NULL for a comment
+/// alone and holds the new text for an edit (empty deletes). The quote, note and replacement are student data, sealed when locked.
+const MIGRATE_6: &str = r#"
+CREATE TABLE marks (
+  id INTEGER PRIMARY KEY,
+  work_file_id INTEGER NOT NULL REFERENCES work_files(id) ON DELETE CASCADE,
+  paragraph INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL,
+  quote TEXT NOT NULL DEFAULT '', note TEXT NOT NULL DEFAULT '', replacement TEXT,
+  comment_id INTEGER REFERENCES comments(id) ON DELETE SET NULL,
+  created TEXT NOT NULL DEFAULT (datetime('now')), updated TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX marks_work ON marks(work_file_id);
+"#;
+
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -369,6 +384,15 @@ impl Project {
         for (id, a, _) in texts("SELECT rowid, additional, '' FROM student_notes")? {
             notes.push((id, self.get("student_notes.additional", a)?));
         }
+        let mut marks = Vec::new();
+        for (id, q, n) in texts("SELECT id, quote, note FROM marks")? {
+            let rep: Option<String> = self.conn.query_row("SELECT replacement FROM marks WHERE id = ?1", params![id], |r| r.get(0)).map_err(err)?;
+            let rep = match rep {
+                Some(r) => Some(self.get("marks.replacement", r)?),
+                None => None,
+            };
+            marks.push((id, self.get("marks.quote", q)?, self.get("marks.note", n)?, rep));
+        }
 
         // New copies of the files first, so a failure part-way leaves the course as it was.
         let old_cipher = std::mem::replace(&mut self.cipher, to);
@@ -424,6 +448,15 @@ impl Project {
                 }
                 for (id, a) in &notes {
                     self.conn.execute("UPDATE student_notes SET additional = ?1 WHERE rowid = ?2", params![self.put("student_notes.additional", a)?, id]).map_err(err)?;
+                }
+                for (id, q, n, rep) in &marks {
+                    let rep = match rep {
+                        Some(r) => Some(self.put("marks.replacement", r)?),
+                        None => None,
+                    };
+                    self.conn
+                        .execute("UPDATE marks SET quote = ?1, note = ?2, replacement = ?3 WHERE id = ?4", params![self.put("marks.quote", q)?, self.put("marks.note", n)?, rep, id])
+                        .map_err(err)?;
                 }
                 match kb {
                     Some(kb) => self
@@ -915,6 +948,25 @@ impl Project {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct Mark {
+    pub id: Option<i64>,
+    pub work_file_id: i64,
+    /// Paragraph, and the span within it in characters, as the file is read for the viewer.
+    pub paragraph: usize,
+    pub start: usize,
+    pub end: usize,
+    /// The student's text in the span when the mark was made.
+    pub quote: String,
+    /// The comment shown to the student; may be empty on an edit.
+    pub note: String,
+    /// For an edit, the text that replaces the span (empty deletes it). None for a comment alone.
+    pub replacement: Option<String>,
+    /// The library comment the note came from, if any.
+    pub comment_id: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct WorkFile {
     pub id: i64,
     pub assignment_id: i64,
@@ -1015,6 +1067,114 @@ impl Project {
             None if bytes.starts_with(crypto::FILE_MAGIC) => Err(crypto::NEEDS_PASSPHRASE.into()),
             None => Ok(bytes),
         }
+    }
+
+    /// The comments and edits on a work file, in reading order.
+    pub fn mark_list(&self, work_file_id: i64) -> Result<Vec<Mark>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT id, work_file_id, paragraph, start, end, quote, note, replacement, comment_id FROM marks WHERE work_file_id = ?1 ORDER BY paragraph, start, end, id")
+            .map_err(err)?;
+        let raw: Vec<(i64, i64, i64, i64, i64, String, String, Option<String>, Option<i64>)> = st
+            .query_map(params![work_file_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)))
+            .map_err(err)?
+            .collect::<std::result::Result<_, _>>()
+            .map_err(err)?;
+        raw.into_iter()
+            .map(|(id, work_file_id, paragraph, start, end, quote, note, replacement, comment_id)| {
+                Ok(Mark {
+                    id: Some(id),
+                    work_file_id,
+                    paragraph: paragraph as usize,
+                    start: start as usize,
+                    end: end as usize,
+                    quote: self.get("marks.quote", quote)?,
+                    note: self.get("marks.note", note)?,
+                    replacement: match replacement {
+                        Some(r) => Some(self.get("marks.replacement", r)?),
+                        None => None,
+                    },
+                    comment_id,
+                })
+            })
+            .collect()
+    }
+
+    /// Adds or updates a comment or edit on the paper. A mark must say or change something. Edits may not overlap one another: two
+    /// tracked changes over the same words cannot both be written.
+    pub fn mark_save(&self, m: &Mark) -> Result<Mark> {
+        if m.start > m.end {
+            return Err("That selection runs backwards.".into());
+        }
+        let is_edit = m.replacement.is_some();
+        if m.note.trim().is_empty() && !is_edit {
+            return Err("Type a comment first.".into());
+        }
+        if is_edit && m.start == m.end && m.replacement.as_deref() == Some("") {
+            return Err("Type the text to insert.".into());
+        }
+        if is_edit && m.replacement.as_deref() == Some(m.quote.as_str()) {
+            return Err("The new text is the same as the old.".into());
+        }
+        if is_edit {
+            for o in self.mark_list(m.work_file_id)? {
+                if o.id == m.id || o.replacement.is_none() || o.paragraph != m.paragraph {
+                    continue;
+                }
+                let clash = if m.end > m.start && o.end > o.start {
+                    o.start < m.end && m.start < o.end
+                } else if m.end > m.start {
+                    m.start < o.start && o.start < m.end
+                } else if o.end > o.start {
+                    o.start < m.start && m.start < o.end
+                } else {
+                    o.start == m.start
+                };
+                if clash {
+                    return Err("This overlaps an edit already made. Change that edit instead.".into());
+                }
+            }
+        }
+        let rep = match &m.replacement {
+            Some(r) => Some(self.put("marks.replacement", r)?),
+            None => None,
+        };
+        let (q, n) = (self.put("marks.quote", &m.quote)?, self.put("marks.note", &m.note)?);
+        let id = match m.id {
+            Some(id) => {
+                let changed = self
+                    .conn
+                    .execute(
+                        "UPDATE marks SET paragraph = ?1, start = ?2, end = ?3, quote = ?4, note = ?5, replacement = ?6, comment_id = ?7, updated = datetime('now') WHERE id = ?8 AND work_file_id = ?9",
+                        params![m.paragraph as i64, m.start as i64, m.end as i64, q, n, rep, m.comment_id, id, m.work_file_id],
+                    )
+                    .map_err(err)?;
+                if changed == 0 {
+                    return Err("That comment is no longer on the paper.".into());
+                }
+                id
+            }
+            None => {
+                self.conn
+                    .execute(
+                        "INSERT INTO marks(work_file_id, paragraph, start, end, quote, note, replacement, comment_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                        params![m.work_file_id, m.paragraph as i64, m.start as i64, m.end as i64, q, n, rep, m.comment_id],
+                    )
+                    .map_err(err)?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        if m.id.is_none() {
+            if let Some(cid) = m.comment_id {
+                self.conn.execute("UPDATE comments SET uses = uses + 1 WHERE id = ?1", params![cid]).map_err(err)?;
+            }
+        }
+        Ok(Mark { id: Some(id), ..m.clone() })
+    }
+
+    pub fn mark_delete(&self, id: i64) -> Result<()> {
+        self.conn.execute("DELETE FROM marks WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
     }
 
     pub fn work_remove(&self, id: i64) -> Result<()> {

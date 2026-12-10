@@ -3,9 +3,12 @@
 //! own file is never touched. Every part of the file except the document, its comments part, its relationships and the content-type list
 //! is copied byte for byte.
 //!
-//! Comments go at the start of the document (the rubric feedback) or on a span of text (an APA 7 finding). A suggested fix is written as a
-//! tracked deletion of the flagged text followed by a tracked insertion of the replacement, so rejecting every change gives back the
-//! original text exactly. Fixes are made only inside a single run of plain text; anywhere else the comment is kept and the fix left out.
+//! Comments go at the start of the document (the rubric feedback) or on a span of text (an APA 7 finding, or a comment the instructor put
+//! on the paper). An edit is written as a tracked deletion of the text followed by a tracked insertion of the replacement, so rejecting
+//! every change gives back the original text exactly. A deletion that crosses formatting is written one run at a time, each piece keeping
+//! its own formatting; the inserted text takes the formatting of the first. Edits are made only in runs of plain text that sit directly in
+//! the paragraph: a passage holding a link, a field, a tab or line break or an earlier tracked change keeps its comment, and the edit is
+//! left out (`edit_fits` says so before an edit is saved).
 //!
 //! Positions come from the same reading of the document that the viewer and the APA review use (`work::read_docx_bytes`): paragraphs with
 //! text, counted in characters. The walk below follows that reading step for step, and the paragraph texts it finds are checked against
@@ -17,14 +20,15 @@ use quick_xml::{Reader, Writer};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 
-/// A comment on a span of one paragraph. Without `start`, it sits at the start of the paragraph.
+/// A comment on a span of one paragraph, an edit of it, or both. Without `start`, it sits at the start of the paragraph.
 #[derive(Debug, Clone)]
 pub struct SpanNote {
     pub paragraph: usize,
     pub start: Option<usize>,
     pub end: Option<usize>,
+    /// The comment; empty for an edit with no comment.
     pub text: String,
-    /// Replacement for start..end, written as a tracked change.
+    /// Replacement for start..end, written as a tracked change: empty deletes, and with start equal to end it inserts.
     pub fix: Option<String>,
 }
 
@@ -338,16 +342,19 @@ pub fn annotate(docx: &[u8], plan: &Plan) -> Result<(Vec<u8>, Report)> {
         let len = text.chars().count();
         let s = n.start.unwrap_or(0).min(len);
         let e = n.end.unwrap_or(s).clamp(s, len);
-        let id = take_id();
-        marks.entry((seg, s)).or_default().starts.push(id);
-        // The end mark goes at e; a fix spanning s..e is written before it.
-        marks.entry((seg, e)).or_default().ends.push(id);
-        new_comments.push(comment_xml(id, &plan.author, &plan.date, &n.text));
+        if !n.text.is_empty() {
+            let id = take_id();
+            marks.entry((seg, s)).or_default().starts.push(id);
+            // The end mark goes at e; a fix spanning s..e is written before it.
+            marks.entry((seg, e)).or_default().ends.push(id);
+            new_comments.push(comment_xml(id, &plan.author, &plan.date, &n.text));
+        }
         if let Some(fix) = &n.fix {
-            let fits = e > s
+            let overlaps = |fstart: usize, fend: usize| if e > s { fstart < e && s < fend } else { fstart < s && s < fend };
+            let fits = (e > s || !fix.is_empty())
                 && !fixes.contains_key(&(seg, s))
-                && !fixes.iter().any(|(&(fs, fstart), f)| fs == seg && fstart < e && s < f.end)
-                && sc.pieces.iter().any(|p| p.is_text && p.plain_run && p.seg == seg && p.offset <= s && e <= p.offset + p.len);
+                && !fixes.iter().any(|(&(fs, fstart), f)| fs == seg && overlaps(fstart, f.end))
+                && fits_runs(&sc, seg, len, s, e);
             if fits {
                 fixes.insert((seg, s), Fix { end: e, del_id: take_id(), ins_id: take_id(), text: fix.clone() });
                 report.changes += 1;
@@ -360,7 +367,7 @@ pub fn annotate(docx: &[u8], plan: &Plan) -> Result<(Vec<u8>, Report)> {
     let busy: HashSet<usize> = marks.keys().map(|k| k.0).chain(fixes.keys().map(|k| k.0)).collect();
 
     // Pass 2: copy the document, adding the marks.
-    let new_doc = rewrite(&doc, &marks, &fixes, &busy, &plan.author, &plan.date)?;
+    let new_doc = rewrite(&doc, &marks, &fixes, &busy, &plan.author, &plan.date, &mut next_id)?;
 
     // The comments part.
     let comments_xml = match &old_comments {
@@ -430,11 +437,91 @@ pub fn annotate(docx: &[u8], plan: &Plan) -> Result<(Vec<u8>, Report)> {
     Ok((bytes, report))
 }
 
-fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(usize, usize), Fix>, busy: &HashSet<usize>, author: &str, date: &str) -> Result<String> {
+/// Whether start..end of a paragraph's text (segment `seg`, `len` characters) lies in plain runs, so an edit of it can be written. An
+/// insertion (start equal to end) needs a plain run at that point, or at the end of the paragraph.
+fn fits_runs(sc: &Scan, seg: usize, len: usize, s: usize, e: usize) -> bool {
+    let mut pieces = sc.pieces.iter().filter(|p| p.seg == seg);
+    if e > s {
+        let over: Vec<&Piece> = pieces.filter(|p| p.offset < e && s < p.offset + p.len).collect();
+        !over.is_empty() && over.iter().all(|p| p.is_text && p.plain_run)
+    } else {
+        pieces.any(|p| p.is_text && p.plain_run && p.offset <= s && (s < p.offset + p.len || (s == len && s == p.offset + p.len)))
+    }
+}
+
+/// Whether an edit of start..end in a paragraph (counted as `work::read_docx_bytes` reads the document) can be written as a Word tracked
+/// change; if not, the reason, to show before the edit is saved.
+pub fn edit_fits(docx: &[u8], paragraph: usize, start: usize, end: usize) -> Result<()> {
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(docx)).map_err(|_| "This file could not be opened as a Word document.".to_string())?;
+    let doc = read_part(&mut z, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
+    let sc = scan(&doc)?;
+    let kept: Vec<&(usize, String)> = sc.paras.iter().filter(|p| !p.1.trim().is_empty()).collect();
+    let reading = crate::work::read_docx_bytes(docx)?;
+    if !(reading.len() == kept.len() && reading.iter().zip(&kept).all(|(a, b)| a.text == b.1)) {
+        return Err("This document is laid out in a way Grade cannot edit. Add a comment instead.".into());
+    }
+    let (seg, text) = kept.get(paragraph).map(|p| (p.0, &p.1)).ok_or("That paragraph is not in the document.")?;
+    let len = text.chars().count();
+    if start > end || end > len {
+        return Err("That selection is outside the paragraph.".into());
+    }
+    if fits_runs(&sc, seg, len, start, end) {
+        Ok(())
+    } else {
+        Err("This passage holds a link, a field, a tab or line break, or an earlier tracked change, so it cannot be changed here. Select a shorter passage, or add a comment instead.".into())
+    }
+}
+
+/// The marks for one position with something written inside them: ranges that end here, then every range that starts here, then the
+/// inner text (an insertion), then the ends of ranges that also started here, so a comment on an insertion covers it.
+fn marks_around(m: &Marks, inner: &str) -> String {
+    let end = |id: &u32| format!(r#"<w:commentRangeEnd w:id="{id}"/><w:r><w:commentReference w:id="{id}"/></w:r>"#);
+    let mut s = String::new();
+    for id in m.ends.iter().filter(|id| !m.starts.contains(id)) {
+        s.push_str(&end(id));
+    }
+    for id in &m.starts {
+        s.push_str(&format!(r#"<w:commentRangeStart w:id="{id}"/>"#));
+    }
+    s.push_str(inner);
+    for id in m.ends.iter().filter(|id| m.starts.contains(id)) {
+        s.push_str(&end(id));
+    }
+    s
+}
+
+const DEL_CLOSE: &str = "</w:delText></w:r></w:del>";
+
+fn del_open(id: u32, author: &str, date: &str, rs: &str, rpr: &str) -> String {
+    format!(r#"<w:del w:id="{id}" w:author="{author}" w:date="{date}">{rs}{rpr}<w:delText xml:space="preserve">"#)
+}
+
+fn ins_xml(id: u32, author: &str, date: &str, rs: &str, rpr: &str, text: &str) -> String {
+    if text.is_empty() {
+        return String::new();
+    }
+    format!(r#"<w:ins w:id="{id}" w:author="{author}" w:date="{date}">{rs}{rpr}<w:t xml:space="preserve">{}</w:t></w:r></w:ins>"#, esc(text))
+}
+
+/// A deletion under way: where it ends, and the insertion that follows it with the formatting of the run it began in.
+struct Deleting {
+    end: usize,
+    text: String,
+    ins_id: u32,
+    rs: String,
+    rpr: String,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(usize, usize), Fix>, busy: &HashSet<usize>, author: &str, date: &str, next_id: &mut u32) -> Result<String> {
     let mut r = Reader::from_str(doc);
     let mut out = Writer::new(Vec::new());
     let mut w = Walk::default();
     let mut done: HashSet<(usize, usize)> = HashSet::new();
+    let mut fixed: HashSet<(usize, usize)> = HashSet::new();
+    let mut deleting: Option<Deleting> = None;
+    // The last run of the paragraph, for an insertion at its end.
+    let mut last_run: Option<(String, String)> = None;
     // The run being copied: its start tag and its properties, to reopen it after a split.
     let mut run_start: Option<String> = None;
     let mut rpr = String::new();
@@ -474,6 +561,7 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
                         w.in_p = true;
                         w.seg += 1;
                         w.offset = 0;
+                        last_run = None;
                     }
                     b"w:pPr" if w.in_p => w.in_ppr = true,
                     b"w:r" => {
@@ -523,41 +611,67 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
                 let reopen = |run: &Option<String>, rpr: &str, t: &Option<String>| -> String {
                     format!("{}{rpr}{}", run.clone().unwrap_or_else(|| "<w:r>".into()), t.clone().unwrap_or_else(|| r#"<w:t xml:space="preserve">"#.into()))
                 };
+                let rs = run_start.clone().unwrap_or_else(|| "<w:r>".into());
+                // A deletion begun in an earlier run goes on in this one, as a deletion of its own with this run's formatting.
+                if deleting.as_ref().is_some_and(|d| w.offset < d.end) && !chars.is_empty() {
+                    raw(&mut out, "</w:t></w:r>");
+                    let id = *next_id;
+                    *next_id += 1;
+                    raw(&mut out, &del_open(id, &author, &date, &rs, &rpr));
+                }
                 while i < chars.len() {
                     let key = (w.seg, w.offset + i);
-                    let m = marks.get(&key).filter(|_| !done.contains(&key) && run_start.is_some());
-                    let f = fixes.get(&key).filter(|_| run_start.is_some());
-                    if m.is_some() || f.is_some() {
+                    if let Some(d) = &deleting {
+                        if key.1 < d.end {
+                            buf.push(chars[i]);
+                            i += 1;
+                            continue;
+                        }
+                        // The deletion ends here: close it, add the insertion and the marks at this point, and go on in a copy of the run.
                         raw(&mut out, &esc(&buf));
                         buf.clear();
-                        raw(&mut out, "</w:t></w:r>");
+                        let d = deleting.take().unwrap_or_else(|| unreachable!());
+                        let m = marks.get(&key).filter(|_| !done.contains(&key));
+                        raw(&mut out, DEL_CLOSE);
+                        raw(&mut out, &ins_xml(d.ins_id, &author, &date, &d.rs, &d.rpr, &d.text));
                         if let Some(m) = m {
                             raw(&mut out, &marks_xml(m));
                             done.insert(key);
                         }
-                        if let Some(f) = f {
-                            let n = f.end - (w.offset + i);
-                            let old: String = chars[i..i + n].iter().collect();
-                            let rs = run_start.clone().unwrap_or_else(|| "<w:r>".into());
-                            raw(
-                                &mut out,
-                                &format!(
-                                    r#"<w:del w:id="{}" w:author="{author}" w:date="{date}">{rs}{rpr}<w:delText xml:space="preserve">{}</w:delText></w:r></w:del><w:ins w:id="{}" w:author="{author}" w:date="{date}">{rs}{rpr}<w:t xml:space="preserve">{}</w:t></w:r></w:ins>"#,
-                                    f.del_id,
-                                    esc(&old),
-                                    f.ins_id,
-                                    esc(&f.text)
-                                ),
-                            );
-                            i += n;
-                            // Marks right after the fix (such as the comment's end) go before the reopened run.
-                            let after = (w.seg, w.offset + i);
-                            if let Some(m2) = marks.get(&after).filter(|_| !done.contains(&after)) {
-                                raw(&mut out, &marks_xml(m2));
-                                done.insert(after);
-                            }
-                        }
                         raw(&mut out, &reopen(&run_start, &rpr, &t_start));
+                        // The same point may begin another edit.
+                        continue;
+                    }
+                    let m = marks.get(&key).filter(|_| !done.contains(&key) && run_start.is_some());
+                    let f = fixes.get(&key).filter(|_| run_start.is_some() && !fixed.contains(&key));
+                    if m.is_some() || f.is_some() {
+                        raw(&mut out, &esc(&buf));
+                        buf.clear();
+                        raw(&mut out, "</w:t></w:r>");
+                        match f {
+                            Some(f) if f.end == key.1 => {
+                                // An insertion: a comment on it goes around it.
+                                let ins = ins_xml(f.ins_id, &author, &date, &rs, &rpr, &f.text);
+                                raw(&mut out, &m.map(|m| marks_around(m, &ins)).unwrap_or(ins));
+                            }
+                            Some(f) => {
+                                if let Some(m) = m {
+                                    raw(&mut out, &marks_xml(m));
+                                }
+                                raw(&mut out, &del_open(f.del_id, &author, &date, &rs, &rpr));
+                                deleting = Some(Deleting { end: f.end, text: f.text.clone(), ins_id: f.ins_id, rs: rs.clone(), rpr: rpr.clone() });
+                            }
+                            None => raw(&mut out, &marks_xml(m.unwrap_or_else(|| unreachable!()))),
+                        }
+                        if m.is_some() {
+                            done.insert(key);
+                        }
+                        if f.is_some() {
+                            fixed.insert(key);
+                        }
+                        if deleting.is_none() {
+                            raw(&mut out, &reopen(&run_start, &rpr, &t_start));
+                        }
                         continue;
                     }
                     buf.push(chars[i]);
@@ -565,6 +679,20 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
                 }
                 raw(&mut out, &esc(&buf));
                 w.offset += chars.len();
+                if let Some(d) = &deleting {
+                    // The run's text ends inside the deletion: close this run's part of it, finishing the deletion if it ends here too.
+                    raw(&mut out, DEL_CLOSE);
+                    if d.end <= w.offset {
+                        let d = deleting.take().unwrap_or_else(|| unreachable!());
+                        raw(&mut out, &ins_xml(d.ins_id, &author, &date, &d.rs, &d.rpr, &d.text));
+                        let key = (w.seg, w.offset);
+                        if let Some(m) = marks.get(&key).filter(|_| !done.contains(&key)) {
+                            raw(&mut out, &marks_xml(m));
+                            done.insert(key);
+                        }
+                    }
+                    raw(&mut out, &reopen(&run_start, &rpr, &t_start));
+                }
             }
             Event::End(e) => {
                 match e.name().as_ref() {
@@ -572,10 +700,25 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
                         w.in_t = false;
                         t_start = None;
                     }
-                    b"w:r" => run_start = None,
+                    b"w:r" => {
+                        if let Some(rs) = run_start.take() {
+                            last_run = Some((rs, rpr.clone()));
+                        }
+                    }
                     b"w:pPr" => w.in_ppr = false,
                     b"w:del" => w.in_del = w.in_del.saturating_sub(1),
                     b"w:p" if w.in_p => {
+                        // An insertion at the end of the paragraph, in the formatting of its last run, with any comment around it.
+                        let key = (w.seg, w.offset);
+                        if let (Some(f), Some((rs, lrpr))) = (fixes.get(&key).filter(|f| f.end == key.1 && !fixed.contains(&key)), &last_run) {
+                            let ins = ins_xml(f.ins_id, &author, &date, rs, lrpr, &f.text);
+                            let m = marks.get(&key).filter(|_| !done.contains(&key));
+                            raw(&mut out, &m.map(|m| marks_around(m, &ins)).unwrap_or(ins));
+                            if m.is_some() {
+                                done.insert(key);
+                            }
+                            fixed.insert(key);
+                        }
                         // Marks at the end of the paragraph's text (or past it) go just before the paragraph ends.
                         let rest: Vec<(usize, usize)> = marks.range((w.seg, 0)..(w.seg + 1, 0)).map(|(k, _)| *k).filter(|k| !done.contains(k)).collect();
                         for k in rest {
@@ -711,6 +854,68 @@ pub(crate) mod tests {
         assert_eq!(doc.matches("<w:commentRangeStart").count(), 6);
         assert_eq!(doc.matches("<w:commentRangeEnd").count(), 6);
         assert_eq!(doc.matches("<w:commentReference").count(), 6);
+    }
+
+    #[test]
+    fn instructor_edits_cross_formatting_insert_and_delete() {
+        // "The study by Lark found good results" with "study by Lark" split across a plain and an italic run.
+        let body = r#"<w:p><w:r><w:t xml:space="preserve">The study </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">by Lark</w:t></w:r><w:r><w:t xml:space="preserve"> found good results</w:t></w:r></w:p>
+<w:p><w:r><w:t>Second paragraph needs a period</w:t></w:r></w:p>
+<w:p><w:hyperlink><w:r><w:t>Linked text</w:t></w:r></w:hyperlink></w:p>"#;
+        let src = package(body);
+        let original: Vec<String> = crate::work::read_docx_bytes(&src).unwrap().into_iter().map(|p| p.text).collect();
+        let at = |p: usize, s: &str| original[p].find(s).map(|b| original[p][..b].chars().count()).unwrap();
+        let (s1, e1) = (at(0, "study by"), at(0, " found"));
+        let good = at(0, "good ");
+        let end1 = original[1].chars().count();
+        let first = at(1, "paragraph");
+        // Every edit can be written except the one inside the link.
+        assert!(edit_fits(&src, 0, s1, e1).is_ok());
+        assert!(edit_fits(&src, 1, end1, end1).is_ok());
+        assert!(edit_fits(&src, 2, 0, 6).unwrap_err().contains("link"));
+        assert!(edit_fits(&src, 1, 0, 999).is_err());
+        let note = |paragraph, start, end, text: &str, fix: Option<&str>| SpanNote { paragraph, start: Some(start), end: Some(end), text: text.into(), fix: fix.map(String::from) };
+        let plan = Plan {
+            author: "Pat Grader".into(),
+            date: "2026-12-10T12:00:00Z".into(),
+            start_notes: vec![],
+            span_notes: vec![
+                note(0, s1, e1, "Name the researchers.", Some("researchers")),
+                note(0, good, good + 5, "", Some("")),
+                note(1, end1, end1, "", Some(".")),
+                note(1, first, first, "Which one?", Some("body ")),
+                note(2, 0, 6, "", Some("LINK")),
+            ],
+        };
+        let (out, report) = annotate(&src, &plan).unwrap();
+        assert_eq!(report, Report { comments: 2, changes: 4, fixes_skipped: 1, spans_skipped: 0 });
+        let doc = part(&out, "word/document.xml");
+        well_formed(&doc);
+        assert_eq!(texts(&rejected(&doc)), original);
+        let accepted = texts(&doc);
+        assert_eq!(accepted[0], "The researchers found results");
+        assert_eq!(accepted[1], "Second body paragraph needs a period.");
+        assert_eq!(accepted[2], "Linked text");
+        // The italic piece is deleted in italics; the plain piece in plain text.
+        assert!(doc.contains(r#"<w:rPr><w:i/></w:rPr><w:delText xml:space="preserve">by Lark</w:delText>"#), "{doc}");
+        assert!(doc.contains(r#"<w:delText xml:space="preserve">study </w:delText>"#));
+        // The comment on an insertion surrounds it.
+        let ins_at = doc.find(">body </w:t>").unwrap();
+        let before = &doc[..ins_at];
+        assert!(before.rfind("<w:commentRangeStart").unwrap() > before.rfind("</w:r>").unwrap(), "{doc}");
+        assert!(doc[ins_at..].starts_with(">body </w:t></w:r></w:ins><w:commentRangeEnd"), "{doc}");
+        // Tracked-change ids never repeat, and none is a comment's id.
+        let ids_of = |tag: &str| -> Vec<String> {
+            doc.match_indices(&format!("<{tag} w:id=\"")).map(|(i, m)| doc[i + m.len()..].split('"').next().unwrap().to_string()).collect()
+        };
+        let mut changes = [ids_of("w:del"), ids_of("w:ins")].concat();
+        let comment_ids = ids_of("w:commentRangeStart");
+        assert!(changes.iter().all(|c| !comment_ids.contains(c)));
+        let n = changes.len();
+        changes.sort();
+        changes.dedup();
+        assert_eq!(changes.len(), n, "{doc}");
+        assert_eq!(n, 6);
     }
 
     #[test]

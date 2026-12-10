@@ -7,7 +7,7 @@ use crate::export::{self, Profile};
 use crate::incoming::{self, Incoming};
 use crate::pdf::{self, Form, FormRow, Template};
 use crate::privacy::{self, SyncWarning};
-use crate::project::{self, Assignment, Comment, CommentVersion, GradeSheet, OverviewRow, Project, Result, Rubric, RubricSummary, Student, WorkFile};
+use crate::project::{self, Assignment, Comment, CommentVersion, GradeSheet, Mark, OverviewRow, Project, Result, Rubric, RubricSummary, Student, WorkFile};
 use crate::roster::{self, Mapping, Preview};
 use crate::score::{format_fixed, format_milli, Milli};
 use crate::rubric_import;
@@ -32,6 +32,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         rubric_delete,
         rubric_other_course,
         comment_catalog,
+        mark_list,
+        mark_save,
+        mark_delete,
         comment_palette_map,
         comment_catalog_restore,
         comment_catalog_keep,
@@ -497,6 +500,45 @@ fn work_view(state: State<AppState>, id: i64) -> Result<View> {
     })?;
     *state.media.lock().map_err(project::err)? = held;
     Ok(view)
+}
+
+#[tauri::command]
+fn mark_list(state: State<AppState>, work_id: i64) -> Result<Vec<Mark>> {
+    with(&state, |p| p.mark_list(work_id))
+}
+
+/// Saves a comment or edit on the paper after checking it against the file: the span must still hold the text it quotes, and an edit
+/// must be one the annotated Word copy can carry as a tracked change.
+#[tauri::command]
+fn mark_save(state: State<AppState>, mark: Mark) -> Result<Mark> {
+    with(&state, |p| mark_check_and_save(p, &mark))
+}
+
+pub fn mark_check_and_save(p: &Project, mark: &Mark) -> Result<Mark> {
+    let w = p.work_get(mark.work_file_id)?;
+    if work::kind_of(Path::new(&w.original_name)) != "docx" {
+        return Err("Comments and edits on the paper work with Word (.docx) files. For this file, use the note to the student.".into());
+    }
+    let bytes = p.work_bytes(&w)?;
+    let paras = work::read_docx_bytes(&bytes)?;
+    let text = &paras.get(mark.paragraph).ok_or("That paragraph is not in the paper.")?.text;
+    let chars: Vec<char> = text.chars().collect();
+    if mark.start > mark.end || mark.end > chars.len() {
+        return Err("That selection is outside the paragraph.".into());
+    }
+    let quote: String = chars[mark.start..mark.end].iter().collect();
+    if quote != mark.quote {
+        return Err("The selection did not match the paper. Select the text again.".into());
+    }
+    if mark.replacement.is_some() {
+        crate::annotate::edit_fits(&bytes, mark.paragraph, mark.start, mark.end)?;
+    }
+    p.mark_save(mark)
+}
+
+#[tauri::command]
+fn mark_delete(state: State<AppState>, id: i64) -> Result<()> {
+    with(&state, |p| p.mark_delete(id))
 }
 
 /// The view of one work file, read through the course's lock if it has one.
@@ -1177,7 +1219,8 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                 continue;
             }
             let sheet = p.grade_get(a.id, sid)?.recorded();
-            if !sheet.any_scored() && !include_apa {
+            let marked = words.iter().any(|w| p.mark_list(w.id).is_ok_and(|v| !v.is_empty()));
+            if !sheet.any_scored() && !include_apa && !marked {
                 rep.skipped.push(format!("{}: nothing scored yet", s.name));
                 continue;
             }
@@ -1185,6 +1228,10 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
             for w in words {
                 let bytes = p.work_bytes(w)?;
                 let mut plan = crate::annotate::Plan { author: author.clone(), date: date.clone(), start_notes: start_notes.clone(), span_notes: vec![] };
+                // Comments and edits made on the paper, as they were typed or chosen.
+                for m in p.mark_list(w.id)? {
+                    plan.span_notes.push(crate::annotate::SpanNote { paragraph: m.paragraph, start: Some(m.start), end: Some(m.end), text: m.note, fix: m.replacement });
+                }
                 if include_apa {
                     let doc = work::to_apa(&work::read_docx_bytes(&bytes)?);
                     for f in apa7::review(&doc) {
@@ -1781,6 +1828,66 @@ mod tests {
         assert!(doc.contains(r#"w:author="Pat Grader""#));
         // The student's own file is untouched.
         assert_eq!(std::fs::read(&src).unwrap(), before);
+    }
+
+    #[test]
+    fn comments_and_edits_on_the_paper_reach_the_annotated_copy() {
+        use crate::annotate::tests::{package, part};
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Project::create(&d.path().join("c"), "C").unwrap();
+        let r = p
+            .rubric_save(&Rubric {
+                id: None,
+                name: "Paper".into(),
+                weighted: false,
+                criteria: vec![project::Criterion { id: None, title: "Sources".into(), description: String::new(), max: 10_000, weight: None, levels: vec![], subrows: vec![] }],
+            })
+            .unwrap();
+        let a = p.assignment_create("Paper 1", r.id).unwrap();
+        let s = p.student_save(&Student { name: "Rin Okafor".into(), ..Default::default() }).unwrap();
+        let body = r#"<w:p><w:r><w:t xml:space="preserve">It shows that </w:t></w:r><w:r><w:rPr><w:b/></w:rPr><w:t>sleep</w:t></w:r><w:r><w:t xml:space="preserve"> helps recall</w:t></w:r></w:p><w:p><w:hyperlink><w:r><w:t>https://example.org</w:t></w:r></w:hyperlink></w:p>"#;
+        let src = d.path().join("okafor.docx");
+        std::fs::write(&src, package(body)).unwrap();
+        let w = p.work_add(a.id, s, &src).unwrap();
+        let mark = |paragraph, start, end, quote: &str, note: &str, replacement: Option<&str>| Mark {
+            id: None,
+            work_file_id: w.id,
+            paragraph,
+            start,
+            end,
+            quote: quote.into(),
+            note: note.into(),
+            replacement: replacement.map(String::from),
+            comment_id: None,
+        };
+        let lib = "Avoid starting a sentence with the word \u{201c}it.\u{201d}  ";
+        // A wrong quote, an edit in a link, an empty comment and an overlapping edit are refused before anything is stored.
+        assert!(mark_check_and_save(&p, &mark(0, 0, 2, "Is", lib, None)).unwrap_err().contains("did not match"));
+        assert!(mark_check_and_save(&p, &mark(1, 0, 5, "https", "", Some("http"))).unwrap_err().contains("link"));
+        assert!(mark_check_and_save(&p, &mark(0, 0, 2, "It", " ", None)).is_err());
+        let c = mark_check_and_save(&p, &mark(0, 0, 2, "It", lib, None)).unwrap();
+        let e = mark_check_and_save(&p, &mark(0, 0, 18, "It shows that slee", "", Some("Lark (2021) showed that slee"))).unwrap();
+        assert!(mark_check_and_save(&p, &mark(0, 10, 13, "hat", "", Some("is"))).unwrap_err().contains("overlaps"));
+        let ins = mark_check_and_save(&p, &mark(0, 32, 32, "", "", Some("."))).unwrap();
+        assert_eq!(p.mark_list(w.id).unwrap().len(), 3);
+        // Nothing scored, but the marks alone make a copy.
+        let out = d.path().join("out");
+        std::fs::create_dir_all(&out).unwrap();
+        p.lock("a long enough passphrase").unwrap();
+        let listed = p.mark_list(w.id).unwrap();
+        assert_eq!(listed.iter().map(|m| m.id).collect::<Vec<_>>(), vec![c.id, e.id, ins.id]);
+        assert_eq!(listed[0].note, lib);
+        let rep = write_annotated(&p, a.id, &out, "Pat Grader", false, None).unwrap();
+        assert_eq!((rep.files.len(), rep.changes, rep.fixes_skipped), (1, 2, 0), "{:?}", rep.skipped);
+        let bytes = std::fs::read(&rep.files[0]).unwrap();
+        // The library comment goes in byte for byte; the edit carries no comment of its own.
+        let comments = part(&bytes, "word/comments.xml");
+        assert_eq!(comments.matches("<w:comment ").count(), 1);
+        assert!(comments.contains("Avoid starting a sentence with the word \u{201c}it.\u{201d}  </w:t>"));
+        let accepted: Vec<String> = work::read_docx_bytes(&bytes).unwrap().into_iter().map(|p| p.text).collect();
+        assert_eq!(accepted[0], "Lark (2021) showed that sleep helps recall.");
+        p.mark_delete(ins.id.unwrap()).unwrap();
+        assert_eq!(p.mark_list(w.id).unwrap().len(), 2);
     }
 
     #[test]
