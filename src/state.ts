@@ -18,6 +18,8 @@ export type Route =
 export const app = {
   course: null as CourseInfo | null,
   route: { view: "home" } as Route,
+  /** Where Settings and privacy returns to: the last view shown before it. */
+  before: { view: "home" } as Route,
 };
 
 type Renderer = (route: Route) => Promise<void>;
@@ -28,11 +30,18 @@ export function setRenderer(r: Renderer): void {
 }
 
 export async function go(route: Route): Promise<void> {
+  if (route.view === "settings" && app.route.view !== "settings") app.before = app.route;
   app.route = route;
   if (renderer) await renderer(route);
 }
 
 /** Preferences that hold no student data, kept in the window's own local storage. */
+/** Leaves Settings and privacy for the view it was opened from, or the start page when that needs a course that is no longer open. */
+export function leaveSettings(): Promise<void> {
+  const back = app.before;
+  return go(back.view === "home" || back.view === "settings" || !app.course ? (app.course ? { view: "assignments" } : { view: "home" }) : back);
+}
+
 export const prefs = {
   get theme(): string {
     return localStorage.getItem("theme") ?? "system";

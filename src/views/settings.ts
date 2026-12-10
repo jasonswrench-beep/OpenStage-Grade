@@ -3,7 +3,7 @@
 // and does not do.
 
 import { api } from "../api.ts";
-import { app, prefs } from "../state.ts";
+import { app, leaveSettings, prefs } from "../state.ts";
 import { errorText, field, h, pickFiles, status } from "../ui.ts";
 
 export async function settingsView(main: HTMLElement): Promise<void> {
@@ -80,6 +80,7 @@ export async function settingsView(main: HTMLElement): Promise<void> {
   const aiSection = await aiPanel(main);
   main.append(
     h("h1", { tabindex: "-1" }, "Settings and privacy"),
+    h("div", { class: "button-row" }, h("button", { type: "button", class: "primary", onclick: () => leaveSettings() }, app.course ? "Done, back to the course" : "Done, back to the start page")),
     h("section", { "aria-labelledby": "look-h" },
       h("h2", { id: "look-h" }, "Appearance"),
       h("div", { class: "grid-form" }, field("Theme", theme), field("Text size", size)),

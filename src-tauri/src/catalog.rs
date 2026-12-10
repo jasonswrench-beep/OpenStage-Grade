@@ -20,8 +20,8 @@ const SUBJECTS: &[(&str, Option<&str>)] = &[
     ("Argument", None),
     ("APA Style", None),
     ("MLA Style", None),
-    ("Chicago Style", Some("Comments in preparation")),
-    ("Turabian", Some("Awaiting new edition")),
+    ("Chicago Style", None),
+    ("Turabian", None),
     ("General", None),
 ];
 
@@ -127,18 +127,17 @@ mod tests {
     #[test]
     fn the_catalog_has_every_subject_and_unique_ids() {
         let e = entries();
-        assert_eq!(e.len(), 520);
+        assert_eq!(e.len(), 651);
         let count = |s: &str| e.iter().filter(|x| x.subject == s).count();
         assert_eq!(
             (count("Grammar"), count("Argument"), count("APA Style"), count("MLA Style"), count("Chicago Style"), count("Turabian"), count("General")),
-            (156, 89, 173, 40, 0, 0, 62)
+            (156, 89, 173, 40, 100, 31, 62)
         );
         let ids: HashSet<String> = e.iter().map(|x| x.id.to_uppercase()).collect();
         assert_eq!(ids.len(), e.len(), "catalog IDs are unique");
         let subs = subjects();
-        assert_eq!(subs.iter().map(|s| s.sections.len()).collect::<Vec<_>>(), vec![8, 8, 11, 4, 0, 0, 13]);
-        assert_eq!(subs[4].pending.as_deref(), Some("Comments in preparation"));
-        assert_eq!(subs[5].pending.as_deref(), Some("Awaiting new edition"));
+        assert_eq!(subs.iter().map(|s| s.sections.len()).collect::<Vec<_>>(), vec![8, 8, 11, 4, 12, 4, 13]);
+        assert!(subs.iter().all(|s| s.pending.is_none()), "every subject has its comments");
         for x in e {
             assert!(!x.id.is_empty() && !x.issue.is_empty() && !x.text.is_empty() && !x.section.is_empty(), "{} is complete", x.id);
             assert!(!x.text.contains(&x.id) && !x.text.to_lowercase().contains(&x.id.to_lowercase()), "{} keeps its ID out of the student text", x.id);
@@ -149,6 +148,8 @@ mod tests {
         assert_eq!(get("ARG-001").unwrap().section, "Thesis and scope");
         assert_eq!(get("gen-001").map(|e| (e.section.as_str(), e.issue.as_str())), Some(("Thesis", "Strong thesis")));
         assert_eq!(get("GEN-062").unwrap().section, "Speeches");
+        assert_eq!(get("chi-001").map(|e| (e.subject.as_str(), e.section.as_str())), Some(("Chicago Style", "Choosing and tracing sources")));
+        assert_eq!(get("TUR-031").unwrap().subject, "Turabian");
     }
 
     #[test]
@@ -157,6 +158,8 @@ mod tests {
             match x.subject.as_str() {
                 "APA Style" => assert!(x.text.contains("APA Style Manual, section"), "{} names the APA Style Manual and a section", x.id),
                 "MLA Style" => assert!(x.text.contains("MLA Handbook, section") && x.text.contains("9th ed."), "{} names the MLA Handbook", x.id),
+                "Chicago Style" => assert!(x.text.contains("See Chicago Manual of Style, 18th edition, section"), "{} names the Chicago Manual, 18th edition", x.id),
+                "Turabian" => assert!(x.text.contains("See Turabian Manual, 10th edition, section"), "{} names Turabian, 10th edition", x.id),
                 "Grammar" => assert!(x.text.contains("The Blue Book") || x.text.contains("The Elements of Style"), "{} keeps a reading pointer", x.id),
                 _ => {}
             }

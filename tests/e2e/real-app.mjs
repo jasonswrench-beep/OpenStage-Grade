@@ -202,7 +202,7 @@ async function run() {
   await invoke("course_create", { dir: fwd(course), name: "E2E Course" });
   const builtIn = await invoke("comment_list");
   const apa104 = builtIn.find((c) => c.catalogId === "APA-104");
-  check("A new course holds the 520 built-in comments, unused, and nothing else", builtIn.length === 520 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
+  check("A new course holds the 651 built-in comments, unused, and nothing else", builtIn.length === 651 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
   check("APA-104 is reachable with its shortcut, subject and section", apa104?.code === "apa-104" && apa104.subject === "APA Style" && apa104.section === "Quotations and paraphrases" && apa104.text.endsWith("See APA Style Manual, sections 8.25–8.26 (7th ed.)."), JSON.stringify(apa104));
   await invoke("sample_file", { kind: "rubric", path: fwd(path.join(inbox, "sample rubric.docx")) });
   const tables = await invoke("rubric_file_tables", { path: fwd(path.join(inbox, "sample rubric.docx")) });
@@ -274,11 +274,11 @@ async function run() {
   const gen = (await invoke("comment_list")).find((c) => c.catalogId === "GEN-001");
   check("The former starter comments are built in, under General with their own sections", gen?.code === "gen-001" && gen.section === "Thesis" && gen.title === "Strong thesis", JSON.stringify(gen));
   await pick('select[aria-label="Comments from"]', "s:Turabian");
-  check("Turabian reads Awaiting new edition and offers nothing to insert", await js("const p=document.querySelector('#evaluation-panel'); return p.innerText.includes('Awaiting new edition') && p.querySelectorAll('.comment-item').length === 0"));
+  check("Turabian lists its 31 comments, 10th edition", await js("const p=document.querySelector('#evaluation-panel'); const i=[...p.querySelectorAll('.comment-item')]; return i.length === 31 && i.every(b=>b.textContent.startsWith('Turabian'))"));
   await pick('select[aria-label="Comments from"]', "s:Chicago Style");
-  check("Chicago Style is its own subject, in preparation, with nothing to insert", await js("const p=document.querySelector('#evaluation-panel'); return p.innerText.includes('Comments in preparation') && p.querySelectorAll('.comment-item').length === 0"));
+  check("Chicago Style is its own subject with its 100 comments", await js("const p=document.querySelector('#evaluation-panel'); const i=[...p.querySelectorAll('.comment-item')]; return i.length === 100 && i.every(b=>b.textContent.startsWith('Chicago Style'))"));
   await pick('select[aria-label="Comments from"]', "all");
-  check("All comments lists every built-in and own comment, past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 522);
+  check("All comments lists every built-in and own comment, past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 653);
 
   // APA 7 and Citations.
   await railOpen("APA 7");
@@ -329,7 +329,7 @@ async function run() {
   await key("4", "alt");
   await settle("document.querySelector('h1')?.textContent === 'Comment library'");
   const libText = await js("return document.querySelector('main').innerText");
-  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /520 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
+  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /651 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
   check("The library has no separate button to add starter comments", !libText.includes("Add the starter comments"));
   const own = (await invoke("comment_list")).find((c) => c.catalogId === "ARG-001");
   await invoke("comment_save", { comment: { ...own, text: own.text + " Rewritten for this course." } });
@@ -409,6 +409,21 @@ async function run() {
   await invoke("course_purge", { confirmName: "E2E Course" });
   await wait(500);
   check("A purged course leaves no student names or files on disk", leftovers().length === 0 && (!fs.existsSync(path.join(course, "originals")) || fs.readdirSync(path.join(course, "originals"), { recursive: true }).every((f) => fs.statSync(path.join(course, "originals", f)).isDirectory())), leftovers().join(", "));
+
+  // Settings and privacy always has a way back, with a course open and without one.
+  await key("4", "alt");
+  await settle("document.querySelector('h1')?.textContent === 'Comment library'");
+  await click("header button", "Settings and privacy");
+  await settle("document.querySelector('h1')?.textContent === 'Settings and privacy'");
+  await click("main button", "Done, back to the course");
+  check("Done in Settings returns to the view it was opened from", await settle("document.querySelector('h1')?.textContent === 'Comment library'"), JSON.stringify(await heading()));
+  await click("header button", "Close course");
+  await settle("[...document.querySelectorAll('header button')].some(b=>b.textContent==='Start page')");
+  await click("header button", "Settings and privacy");
+  await settle("document.querySelector('h1')?.textContent === 'Settings and privacy'");
+  check("With no course open, the top bar still offers the start page", await js("[...document.querySelectorAll('header nav button')].some(b=>b.textContent==='Start page')"));
+  await click("main button", "Done, back to the start page");
+  check("Done in Settings with no course open returns to the start page", await settle("document.querySelector('main')?.dataset.view === 'home'"), JSON.stringify(await heading()));
 }
 
 try {

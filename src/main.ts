@@ -21,8 +21,11 @@ const sections: { route: Route; label: string; key: string }[] = [
 ];
 
 function header(): HTMLElement {
-  const nav = h("nav", { "aria-label": "Course sections" });
-  if (app.course) {
+  const nav = h("nav", { "aria-label": app.course ? "Course sections" : "Main" });
+  if (!app.course) {
+    const home = app.route.view === "home";
+    nav.append(h("button", { type: "button", class: home ? "tab active" : "tab", "aria-current": home ? "page" : null, onclick: () => go({ view: "home" }) }, "Start page"));
+  } else {
     const current = app.route.view;
     for (const s of sections) {
       const active = current === s.route.view || (s.route.view === "assignments" && (current === "assignment" || current === "grade")) || (s.route.view === "rubrics" && current === "rubric");
