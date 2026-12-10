@@ -1,0 +1,427 @@
+// SPDX-License-Identifier: Apache-2.0
+// The student's Word paper with the instructor's comments and edits on it, as in Word: comments as bubbles in a margin beside their
+// paragraph, edits as tracked changes in the text (struck-through deletions, underlined insertions). Nothing here changes the student's
+// file; each comment and edit is stored in the course and written into the annotated Word copy.
+//
+// Select words and type to replace them, press Delete to delete them, or click between words and type to insert. Ctrl+Alt+M (as in
+// Word) comments on the selection; a slash code in a comment becomes that library comment. Ctrl+Z takes back the last comment or edit
+// made. Without a mouse, the Comment and Edit buttons ask which words to mark.
+//
+// Positions are counted in characters (code points) of the paragraph as the file is read, the same count the Rust side uses.
+
+import { api, type Comment, type Mark, type Para } from "../api.ts";
+import { dialog, fail, h, status } from "../ui.ts";
+import { codeBeforeCaret, splice } from "../logic.ts";
+
+export interface Sel { paragraph: number; start: number; end: number; quote: string }
+
+export interface PaperOptions {
+  workId: number;
+  paragraphs: Para[];
+  marks: Mark[];
+  /** The scrolling viewer the paper sits in; the comment and edit boxes are placed in it. */
+  viewer: HTMLElement;
+  /** The library comment a slash code stands for, if any. */
+  findCode(code: string): Comment | null;
+  /** Told whenever words on the paper are selected (or the selection is used up), so library comments can go there. */
+  onSelect(sel: Sel | null): void;
+}
+
+export interface Paper {
+  el: HTMLElement;
+  /** The words last selected on the paper, if not yet used. */
+  selection(): Sel | null;
+  /** Puts a library comment on the selected words, exactly as stored. True when it was saved. */
+  commentWith(c: Comment): Promise<boolean>;
+  /** Selects a passage and brings it into view (an APA finding, say). */
+  show(paragraph: number, start: number | null, end: number | null): void;
+  openComment(): void;
+  openEdit(): void;
+  count(): number;
+}
+
+const chars = (s: string) => Array.from(s);
+const shorten = (s: string, n = 60) => (chars(s).length > n ? chars(s).slice(0, n).join("") + "…" : s);
+
+export function createPaper(o: PaperOptions): Paper {
+  let marks = [...o.marks];
+  let last: Sel | null = null;
+  /** Marks made in this visit, newest last, for Ctrl+Z. */
+  const made: number[] = [];
+  const root = h("div", { class: "paper" });
+  let popover: HTMLElement | null = null;
+
+  // ---------------------------------------------------------------- drawing
+  function paraEl(p: Para, i: number): HTMLElement {
+    const lvl = p.headingLevel && p.headingLevel <= 5 ? p.headingLevel + 1 : 0;
+    const el = lvl ? h(`h${Math.min(6, lvl)}` as "h2", { "data-para": String(i) }) : h("p", { "data-para": String(i) });
+    if (p.alignment === "center") el.classList.add("center");
+    if (p.alignment === "right") el.classList.add("right");
+    if ((p.hangingIndentTwips ?? 0) > 0) el.classList.add("hanging");
+    else if ((p.firstLineIndentTwips ?? 0) > 0) el.classList.add("indent");
+    if (p.bold) el.classList.add("bold");
+    el.classList.add("ptext");
+    return el;
+  }
+
+  const isEdit = (m: Mark) => m.replacement !== null;
+  const hasNote = (m: Mark) => m.note.trim() !== "";
+
+  /** The paragraph's text with its marks: comment highlights, deletions struck through, insertions underlined. */
+  function fill(el: HTMLElement, text: string, ms: Mark[]): void {
+    const cs = chars(text);
+    const pts = [...new Set([0, cs.length, ...ms.flatMap((m) => [m.start, m.end])])].sort((a, b) => a - b);
+    const out: Node[] = [];
+    const insEl = (m: Mark) =>
+      h("ins", { class: "t-ins" + (hasNote(m) ? " c-span" : ""), "data-x": "1", "data-marks": String(m.id) }, h("span", { class: "sr-only" }, "[inserted: "), m.replacement ?? "", h("span", { class: "sr-only" }, "]"));
+    for (let k = 0; k < pts.length; k++) {
+      const pos = pts[k];
+      for (const m of ms) if (isEdit(m) && m.end === pos && m.end > m.start && m.replacement) out.push(insEl(m));
+      for (const m of ms) if (isEdit(m) && m.start === pos && m.end === pos) out.push(insEl(m));
+      for (const m of ms) if (!isEdit(m) && m.start === pos && m.end === pos) out.push(h("span", { class: "c-point", "data-x": "1", "data-marks": String(m.id), title: m.note }, "▸"));
+      const next = pts[k + 1];
+      if (next === undefined || next <= pos) continue;
+      let node: Node = document.createTextNode(cs.slice(pos, next).join(""));
+      const edit = ms.find((m) => isEdit(m) && m.start <= pos && m.end >= next && m.end > m.start);
+      if (edit) node = h("del", { class: "t-del", "data-marks": String(edit.id) }, h("span", { class: "sr-only", "data-x": "1" }, "[deleted: "), node, h("span", { class: "sr-only", "data-x": "1" }, "]"));
+      const cms = ms.filter((m) => hasNote(m) && m.start <= pos && m.end >= next && m.end > m.start);
+      if (cms.length) node = h("span", { class: "c-span", "data-marks": cms.map((m) => m.id).join(" ") }, node);
+      out.push(node);
+    }
+    el.replaceChildren(...out);
+  }
+
+  function bubble(m: Mark, num: number | undefined): HTMLElement {
+    const kind = !isEdit(m) ? `Comment ${num}` : m.start === m.end ? "Inserted" : m.replacement === "" ? "Deleted" : "Changed";
+    const head = isEdit(m) && num ? `${kind}, comment ${num}` : kind;
+    const change = isEdit(m)
+      ? h("p", { class: "change" },
+        m.quote ? h("del", {}, h("span", { class: "sr-only" }, "Deleted: "), m.quote) : null,
+        m.quote && m.replacement ? " → " : null,
+        m.replacement ? h("ins", {}, h("span", { class: "sr-only" }, "Inserted: "), m.replacement) : null)
+      : m.quote ? h("p", { class: "quote" }, `“${shorten(m.quote)}”`) : h("p", { class: "quote" }, "At a point in the text");
+    const b = h("div", { class: "bubble" + (isEdit(m) ? " edit" : ""), id: `bubble-${m.id}`, tabindex: "-1", role: "group", "aria-label": `${head}, paragraph ${m.paragraph + 1}` },
+      h("p", { class: "bubble-head" }, h("strong", {}, head)),
+      change,
+      hasNote(m) ? h("p", { class: "note" }, m.note) : null,
+      h("div", { class: "bubble-actions" },
+        h("button", { type: "button", class: "small", onclick: () => changeMark(m) }, isEdit(m) ? "Change" : "Edit"),
+        h("button", { type: "button", class: "small", onclick: () => remove(m) }, "Delete"),
+      ),
+    );
+    const light = (on: boolean) => root.querySelectorAll(`[data-marks~="${m.id}"]`).forEach((x) => x.classList.toggle("active", on));
+    b.addEventListener("mouseenter", () => light(true));
+    b.addEventListener("mouseleave", () => light(false));
+    b.addEventListener("focusin", () => light(true));
+    b.addEventListener("focusout", () => light(false));
+    return b;
+  }
+
+  function draw(): void {
+    const keep = o.viewer.scrollTop;
+    marks.sort((a, b) => a.paragraph - b.paragraph || a.start - b.start || a.end - b.end || (a.id ?? 0) - (b.id ?? 0));
+    const numbers = new Map<number, number>();
+    let n = 0;
+    for (const m of marks) if (hasNote(m)) numbers.set(m.id!, ++n);
+    root.replaceChildren(...o.paragraphs.map((p, i) => {
+      const el = paraEl(p, i);
+      const ms = marks.filter((m) => m.paragraph === i);
+      fill(el, p.text, ms);
+      return h("div", { class: "prow" }, el, h("div", { class: "bubbles" }, ms.map((m) => bubble(m, numbers.get(m.id!)))));
+    }));
+    o.viewer.scrollTop = keep;
+  }
+
+  // ---------------------------------------------------------------- positions
+  function paraOf(node: Node | null): HTMLElement | null {
+    const el = node && (node.nodeType === Node.ELEMENT_NODE ? (node as Element) : node.parentElement);
+    const p = el?.closest<HTMLElement>("[data-para]") ?? null;
+    return p && root.contains(p) ? p : null;
+  }
+  /** Characters of the student's text from the start of the paragraph to a point, leaving out insertions and screen-reader words. */
+  function offsetAt(para: HTMLElement, node: Node, offset: number): number {
+    const r = document.createRange();
+    r.setStart(para, 0);
+    r.setEnd(node, offset);
+    const frag = r.cloneContents();
+    frag.querySelectorAll("[data-x]").forEach((x) => x.remove());
+    return chars(frag.textContent ?? "").length;
+  }
+  /** A DOM range over characters start..end of a paragraph. */
+  function rangeFor(para: HTMLElement, start: number, end: number): Range {
+    const r = document.createRange();
+    let count = 0;
+    let setStart = false;
+    const walker = document.createTreeWalker(para, NodeFilter.SHOW_TEXT);
+    for (let n = walker.nextNode(); n; n = walker.nextNode()) {
+      if ((n.parentElement as HTMLElement).closest("[data-x]")) continue;
+      const cs = chars(n.textContent ?? "");
+      const unitsTo = (k: number) => cs.slice(0, k).join("").length;
+      if (!setStart && start <= count + cs.length) {
+        r.setStart(n, unitsTo(start - count));
+        setStart = true;
+      }
+      if (setStart && end <= count + cs.length) {
+        r.setEnd(n, unitsTo(end - count));
+        return r;
+      }
+      count += cs.length;
+    }
+    r.selectNodeContents(para);
+    return r;
+  }
+  /** The words selected on the paper now, trimmed of spaces at either end; a click between words gives an insertion point. */
+  function current(): Sel | null {
+    const s = getSelection();
+    if (!s || !s.rangeCount) return null;
+    const r = s.getRangeAt(0);
+    const pa = paraOf(r.startContainer);
+    const pb = paraOf(r.endContainer);
+    if (!pa || !pb) return null;
+    if (pa !== pb) {
+      status("Select words within one paragraph to comment on them or change them.");
+      return null;
+    }
+    const i = Number(pa.dataset.para);
+    const cs = chars(o.paragraphs[i].text);
+    let start = offsetAt(pa, r.startContainer, r.startOffset);
+    let end = offsetAt(pa, r.endContainer, r.endOffset);
+    while (end > start && /\s/.test(cs[end - 1])) end--;
+    while (start < end && /\s/.test(cs[start])) start++;
+    return { paragraph: i, start, end, quote: cs.slice(start, end).join("") };
+  }
+  document.addEventListener("selectionchange", () => {
+    if (!root.isConnected) return;
+    const s = current();
+    if (!s) return;
+    last = s;
+    o.onSelect(s.start < s.end ? s : null);
+  });
+
+  // ---------------------------------------------------------------- saving
+  async function save(m: Mark, fresh: boolean): Promise<Mark> {
+    const saved = await api.markSave(m);
+    marks = marks.filter((x) => x.id !== saved.id);
+    marks.push(saved);
+    if (fresh) made.push(saved.id!);
+    getSelection()?.removeAllRanges();
+    last = null;
+    o.onSelect(null);
+    draw();
+    return saved;
+  }
+  function blank(s: Sel): Mark {
+    return { id: null, workFileId: o.workId, paragraph: s.paragraph, start: s.start, end: s.end, quote: s.quote, note: "", replacement: null, commentId: null };
+  }
+  async function remove(m: Mark): Promise<void> {
+    try {
+      await api.markDelete(m.id!);
+      marks = marks.filter((x) => x.id !== m.id);
+      draw();
+      status(isEdit(m) ? "Edit taken back." : "Comment deleted.");
+      paraFocus(m.paragraph);
+    } catch (e) {
+      fail(e);
+    }
+  }
+  function paraFocus(i: number): void {
+    o.viewer.focus({ preventScroll: true });
+    root.querySelector(`[data-para="${i}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+
+  // ---------------------------------------------------------------- the box for typing a comment or an edit
+  function closePopover(): void {
+    popover?.remove();
+    popover = null;
+  }
+  function place(box: HTMLElement, s: Sel): void {
+    const para = root.querySelector<HTMLElement>(`[data-para="${s.paragraph}"]`);
+    const rect = para ? rangeFor(para, s.start, s.end).getBoundingClientRect() : null;
+    const v = o.viewer.getBoundingClientRect();
+    const top = (rect && rect.height ? rect.bottom : (para?.getBoundingClientRect().bottom ?? v.top)) - v.top + o.viewer.scrollTop + 6;
+    const left = Math.max(8, Math.min((rect?.left ?? v.left) - v.left + o.viewer.scrollLeft, o.viewer.clientWidth - 360));
+    box.style.top = `${top}px`;
+    box.style.left = `${left}px`;
+  }
+  /** Opens the box under the passage. `kind` edit: one line, the new text. `kind` comment: the comment, with slash codes. */
+  function openBox(kind: "edit" | "comment", s: Sel, initial: string, existing: Mark | null): void {
+    closePopover();
+    const back = () => {
+      closePopover();
+      paraFocus(s.paragraph);
+    };
+    const what = s.start === s.end ? "at this point" : `“${shorten(s.quote, 40)}”`;
+    const label = kind === "edit" ? (s.start === s.end ? "Insert at this point" : `Replace ${what} with`) : `Comment on ${what}`;
+    const input = kind === "edit" ? h("input", { type: "text", id: "paper-input" }) : h("textarea", { rows: 4, id: "paper-input" });
+    input.value = initial;
+    let chosen: number | null = existing?.commentId ?? null;
+    const commit = async () => {
+      try {
+        const m: Mark = existing ? { ...existing } : blank(s);
+        if (kind === "edit") m.replacement = input.value.replace(/[\r\n]+/g, " ");
+        else {
+          m.note = input.value;
+          m.commentId = chosen;
+        }
+        const saved = await save(m, !existing);
+        status(kind === "edit" ? (saved.replacement === "" ? "Deleted, as a tracked change." : "Changed, as a tracked change.") : "Comment added to the paper.");
+        back();
+      } catch (e) {
+        problem.textContent = `Not saved: ${String(e)}`;
+        problem.hidden = false;
+        input.focus();
+      }
+    };
+    const problem = h("p", { class: "dlg-error", role: "alert", hidden: true });
+    input.addEventListener("keydown", (e) => {
+      const ev = e as KeyboardEvent;
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        back();
+      } else if (ev.key === "Enter" && (kind === "edit" || ev.ctrlKey)) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void commit();
+      } else if (kind === "comment" && (ev.key === " " || ev.key === "Tab" || ev.key === "Enter") && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
+        const box = input as HTMLTextAreaElement;
+        const hit = codeBeforeCaret(box.value, box.selectionStart ?? 0);
+        const lib = hit ? o.findCode(hit.code.toLowerCase()) : null;
+        if (!hit || !lib) return;
+        ev.preventDefault();
+        const r = splice(box.value, hit.start, hit.end, lib.text);
+        box.value = r.text;
+        box.setSelectionRange(r.caret, r.caret);
+        chosen = lib.id;
+      }
+    });
+    const box = h("div", { class: "popover", role: "dialog", "aria-label": label },
+      h("label", { for: "paper-input" }, label),
+      input,
+      problem,
+      h("div", { class: "button-row" },
+        h("button", { type: "button", class: "primary small", onclick: () => void commit() }, kind === "edit" ? "Save edit" : "Comment"),
+        h("button", { type: "button", class: "small", onclick: back }, "Cancel"),
+        h("span", { class: "hint" }, kind === "edit" ? "Enter saves. Leave it empty to delete." : "Ctrl+Enter posts. Type a slash and a code for a library comment."),
+      ),
+    );
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        back();
+      }
+    });
+    o.viewer.append(box);
+    popover = box;
+    place(box, s);
+    input.focus();
+    if (kind === "edit") (input as HTMLInputElement).setSelectionRange(input.value.length, input.value.length);
+    box.scrollIntoView({ block: "nearest" });
+  }
+  function changeMark(m: Mark): void {
+    const s = { paragraph: m.paragraph, start: m.start, end: m.end, quote: m.quote };
+    if (isEdit(m)) openBox("edit", s, m.replacement ?? "", m);
+    else openBox("comment", s, m.note, m);
+  }
+
+  /** Without a selection (keyboard use), asks which paragraph and which words. */
+  async function askPassage(): Promise<Sel | null> {
+    const pick = h("select", { id: "passage-para" }, o.paragraphs.map((p, i) => h("option", { value: String(i) }, `${i + 1}. ${shorten(p.text, 70)}`)));
+    const words = h("input", { type: "text", id: "passage-words" });
+    let found: Sel | null = null;
+    await dialog("Which words?", h("div", {},
+      h("label", { for: "passage-para" }, "Paragraph"), pick,
+      h("label", { for: "passage-words" }, "Words in it (leave empty for the start of the paragraph)"), words,
+    ), [
+      { label: "Choose", primary: true, run: () => {
+        const i = Number(pick.value);
+        const text = o.paragraphs[i].text;
+        const at = words.value ? text.indexOf(words.value) : 0;
+        if (at < 0) throw new Error("Those words are not in that paragraph. Check the spelling and the paragraph.");
+        const start = chars(text.slice(0, at)).length;
+        found = { paragraph: i, start, end: start + chars(words.value).length, quote: words.value };
+      } },
+      { label: "Cancel", run: () => undefined },
+    ]);
+    return found;
+  }
+  async function passage(): Promise<Sel | null> {
+    return last ?? (await askPassage());
+  }
+
+  // ---------------------------------------------------------------- keys and clicks on the paper
+  o.viewer.addEventListener("keydown", (e) => {
+    if (!root.isConnected || popover?.contains(e.target as Node) || (e.target as HTMLElement).closest?.("input, textarea, select, button")) return;
+    const s = current();
+    if (e.ctrlKey && e.altKey && (e.key === "m" || e.key === "M")) {
+      e.preventDefault();
+      openComment();
+      return;
+    }
+    if (e.ctrlKey && !e.altKey && (e.key === "z" || e.key === "Z")) {
+      const id = made.pop();
+      const m = marks.find((x) => x.id === id);
+      if (!m) return;
+      e.preventDefault();
+      void remove(m);
+      return;
+    }
+    if (!s || e.ctrlKey || e.altKey || e.metaKey) return;
+    if ((e.key === "Delete" || e.key === "Backspace") && s.end > s.start) {
+      e.preventDefault();
+      save({ ...blank(s), replacement: "" }, true).then(() => status(`Deleted “${shorten(s.quote)}”, as a tracked change. Ctrl+Z takes it back.`), fail);
+      return;
+    }
+    // A typed character starts an edit: it replaces the selected words, or is inserted at the point clicked. Space only with words selected.
+    if (e.key.length === 1 && (e.key !== " " || s.end > s.start)) {
+      e.preventDefault();
+      openBox("edit", s, e.key, null);
+    }
+  });
+  root.addEventListener("click", (e) => {
+    const hit = (e.target as HTMLElement).closest<HTMLElement>("[data-marks]");
+    if (!hit || getSelection()?.toString()) return;
+    const id = hit.dataset.marks!.split(" ")[0];
+    const b = root.querySelector<HTMLElement>(`#bubble-${id}`);
+    b?.focus();
+    b?.scrollIntoView({ block: "nearest" });
+  });
+
+  function openComment(): void {
+    void passage().then((s) => s && openBox("comment", s, "", null));
+  }
+  function openEdit(): void {
+    void passage().then((s) => s && openBox("edit", s, s.quote, null));
+  }
+
+  draw();
+  return {
+    el: root,
+    selection: () => last,
+    async commentWith(c: Comment) {
+      const s = last ?? (await askPassage());
+      if (!s) return false;
+      try {
+        await save({ ...blank(s), note: c.text, commentId: c.id }, true);
+        status(`Put ${c.code ? "/" + c.code : c.title ? `“${c.title}”` : "the comment"} on “${shorten(s.quote || "the paper")}”.`);
+        return true;
+      } catch (e) {
+        fail(e);
+        return false;
+      }
+    },
+    show(paragraph, start, end) {
+      const para = root.querySelector<HTMLElement>(`[data-para="${paragraph}"]`);
+      if (!para) return;
+      const r = start !== null && end !== null ? rangeFor(para, start, end) : rangeFor(para, 0, 0);
+      const sel = getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(r);
+      para.scrollIntoView({ block: "center" });
+    },
+    openComment,
+    openEdit,
+    count: () => marks.length,
+  };
+}

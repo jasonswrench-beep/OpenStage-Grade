@@ -163,7 +163,7 @@ async function js(body) {
 const invoke = (cmd, args = {}) => js(`return await window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)}, ${JSON.stringify(args)})`);
 async function key(k, ...mods) {
   const m = (mods.includes("alt") ? 1 : 0) | (mods.includes("ctrl") ? 2 : 0) | (mods.includes("shift") ? 8 : 0);
-  const named = { Escape: 27, Enter: 13, Tab: 9, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, " ": 32 };
+  const named = { Escape: 27, Enter: 13, Tab: 9, Backspace: 8, Delete: 46, ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39, " ": 32 };
   const vk = named[k] ?? k.toUpperCase().charCodeAt(0);
   const code = k === " " ? "Space" : named[k] ? k : /^\d$/.test(k) ? `Digit${k}` : `Key${k.toUpperCase()}`;
   for (const type of ["rawKeyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: k, code, modifiers: m, windowsVirtualKeyCode: vk });
@@ -288,12 +288,73 @@ async function run() {
   check("The APA 7 panel names the Citations count above its list", await js("const p=document.querySelector('#evaluation-panel'); const hint=[...p.querySelectorAll('.hint')].find(h=>h.textContent.includes('more in Citations')); const list=p.querySelector('.findings'); return !!hint && !!list && !!(hint.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)"));
   await js("document.querySelector('#evaluation-panel .findings button.link').click(), 1");
   await wait(300);
-  check("Choosing a finding marks the passage and says where", (await statusText()).startsWith("Shown in paragraph") && (await js("document.querySelector('.doc mark, .flagged') !== null")), await statusText());
+  check("Choosing a finding selects its passage on the paper and says where", (await statusText()).startsWith("Selected in paragraph") && (await js("getSelection().toString().length > 0")), await statusText());
   await railOpen("Citations");
   check("Citations lists the 3 citation findings", await js("document.querySelector('#evaluation-panel').innerText.includes('3 items to review')"));
   await key("Escape");
   check("Escape closes the panel and returns focus to its toolbar button", await js("document.querySelector('#evaluation-panel').hidden && document.activeElement.closest('.evaluation-rail') !== null"));
   check("Nothing marked hidden is showing (Ada's screen)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+
+  // Comments and edits on the paper itself, as in Word.
+  check("A Word paper shows with a comment margin and Comment and Edit buttons", await js("document.querySelector('.paper .bubbles') !== null && !document.querySelector('.paper-tools').hidden"));
+  /** Selects characters start..end of the first long body paragraph, with focus on the paper, and returns that paragraph's index. */
+  const selectIn = (start, end) => js(`
+    const v=document.querySelector('.viewer'); v.focus();
+    const p=[...document.querySelectorAll('.paper [data-para]')].find(e=>e.textContent.length>120 && e.tagName==='P');
+    const w=document.createTreeWalker(p, NodeFilter.SHOW_TEXT); let n, k=0, r=document.createRange(), s=false;
+    while((n=w.nextNode())){ if(n.parentElement.closest('[data-x]')) continue; const L=n.textContent.length;
+      if(!s && ${start}<=k+L){ r.setStart(n, ${start}-k); s=true; } if(s && ${end}<=k+L){ r.setEnd(n, ${end}-k); break; } k+=L; }
+    getSelection().removeAllRanges(); getSelection().addRange(r); await new Promise(x=>setTimeout(x,150)); return Number(p.dataset.para)`);
+  const paraText = await js("[...document.querySelectorAll('.paper [data-para]')].find(e=>e.textContent.length>120 && e.tagName==='P').textContent");
+  const firstWord = paraText.split(" ")[0];
+  const para = await selectIn(0, firstWord.length);
+  await key("Z");
+  check("Typing over selected words opens a box to replace them, holding what was typed", await js(`document.activeElement.id === 'paper-input' && document.activeElement.value === 'Z' && document.querySelector('.popover label').textContent.startsWith('Replace')`), await js("document.activeElement.outerHTML"));
+  await key("Backspace");
+  await type("Overall");
+  await key("Enter");
+  await wait(700);
+  let marks = await invoke("mark_list", { workId: (await invoke("work_list", { assignmentId: a.id })).find((w) => w.studentId === id.Ada).id });
+  const adaWork = marks[0]?.workFileId;
+  check("Enter saves the change as a tracked edit of exactly the selected words", marks.length === 1 && marks[0].quote === firstWord && marks[0].replacement === "Overall" && marks[0].paragraph === para, JSON.stringify(marks));
+  check("The paper shows the old words struck through and the new ones underlined, and a Changed bubble", await js(`const p=document.querySelector('.paper [data-para="${para}"]'); return p.querySelector('del.t-del')?.textContent.includes(${JSON.stringify(firstWord)}) && p.querySelector('ins.t-ins')?.textContent.includes('Overall') && document.querySelector('.bubble.edit .bubble-head').textContent === 'Changed'`));
+  check("Focus returns to the paper after saving", await js("document.activeElement.classList.contains('viewer')"));
+  // Delete, then take it back.
+  const words = paraText.split(" ");
+  const s2 = words[0].length + 1 + words[1].length + 1;
+  await selectIn(s2, s2 + words[2].length);
+  await key("Delete");
+  await wait(700);
+  marks = await invoke("mark_list", { workId: adaWork });
+  check("Delete with words selected deletes them as a tracked change", marks.length === 2 && marks.some((m) => m.replacement === "" && m.quote === words[2]) && (await js("[...document.querySelectorAll('.bubble-head')].some(b=>b.textContent==='Deleted')")), JSON.stringify(marks));
+  await key("z", "ctrl");
+  await wait(700);
+  check("Ctrl+Z takes back the last edit", (await invoke("mark_list", { workId: adaWork })).length === 1);
+  // A library comment goes on the selected words.
+  await selectIn(s2, s2 + words[2].length);
+  await railOpen("Comments");
+  check("With words selected on the paper, the Comments panel says comments go there", (await js("document.querySelector('.target-line').innerText")).includes(`Goes on the paper: the selected words “${words[2]}”`), await js("document.querySelector('.target-line').innerText"));
+  await click("#evaluation-panel button", "/evid");
+  await wait(800);
+  marks = await invoke("mark_list", { workId: adaWork });
+  const onPaper = marks.find((m) => m.replacement === null);
+  check("A library comment goes on the selected words, byte for byte, as a numbered bubble", onPaper?.note === evid && onPaper.quote === words[2] && (await js(`[...document.querySelectorAll('.bubble .note')].some(n=>n.textContent===${JSON.stringify(evid)}) && [...document.querySelectorAll('.bubble-head')].some(b=>b.textContent==='Comment 1')`)), JSON.stringify(marks));
+  check("The Comments panel confirms where the comment went", await js("document.querySelector('#evaluation-panel .added')?.textContent.startsWith('Put on the paper')"));
+  await key("Escape");
+  // Ctrl+Alt+M comments on the selection; a slash code expands; Ctrl+Enter posts and stays on this student.
+  const s3 = paraText.length - 12;
+  await selectIn(s3, s3 + 5);
+  await key("m", "ctrl", "alt");
+  check("Ctrl+Alt+M opens a comment box on the selected words", await js("document.activeElement.id === 'paper-input' && document.activeElement.tagName === 'TEXTAREA'"));
+  await type("Good point. /thesis");
+  await key(" ");
+  await key("Enter", "ctrl");
+  await wait(800);
+  marks = await invoke("mark_list", { workId: adaWork });
+  check("A slash code in a paper comment becomes the library comment, and Ctrl+Enter posts it", marks.some((m) => m.note === `Good point. ${thesis}`), JSON.stringify(marks.map((m) => m.note)));
+  check("Ctrl+Enter in a paper comment does not move to the next student", await js("document.querySelector('h1').textContent === 'Grading: Ada Lovelace'"));
+  check("Clicking a highlighted passage focuses its bubble", await js("document.querySelector('.paper .c-span').click(); return document.activeElement.classList.contains('bubble')"));
+  check("Nothing marked hidden is showing (Ada's paper)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
 
   // Audio, timed comments and slash codes.
   await key("ArrowRight", "alt");

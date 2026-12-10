@@ -9,6 +9,7 @@ import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseM
 import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
+import { createPaper, type Paper, type Sel } from "./paper.ts";
 
 interface Row {
   key: string;
@@ -73,6 +74,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const mine = files.filter((f) => f.studentId === studentId);
   /** The comment box the instructor last worked in; library comments go there. */
   let target: HTMLTextAreaElement | null = null;
+  /** A Word paper shown with its comments and edits, and the words last selected on it: library comments go there instead. */
+  let paper: Paper | null = null;
+  let toPaper: Sel | null = null;
   let activeRow: Row | null = rows[0] ?? null;
 
   const moveTo = async (delta: number) => {
@@ -255,6 +259,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     };
     box.addEventListener("focus", () => {
       target = box;
+      toPaper = null;
       onFocus();
     });
     for (const c of [select, scoreIn, libSelect, libIn]) c.addEventListener("focus", onFocus);
@@ -289,6 +294,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   wireCommentBox(additional, (text) => api.gradeSetAdditional(assignmentId, studentId, text));
   additional.addEventListener("focus", () => {
     target = additional;
+    toPaper = null;
     activeRow = null;
     drawComments();
   });
@@ -340,6 +346,16 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       h("button", { type: "button", class: "small link", onclick: () => reveal(box) }, "Show it")));
   }
   function insertComment(lib: Comment, item: HTMLElement | null = null): void {
+    if (toPaper && paper) {
+      const on = toPaper.quote;
+      void paper.commentWith(lib).then((ok) => {
+        drawTarget();
+        if (!ok) return;
+        list.querySelectorAll(".added").forEach((x) => x.remove());
+        item?.after(h("p", { class: "added", role: "status" }, `Put on the paper, beside “${on.length > 50 ? on.slice(0, 50) + "…" : on}”.`));
+      });
+      return;
+    }
     const box = target ?? additional;
     const at = box.selectionStart ?? box.value.length;
     const atEnd = box.selectionEnd ?? at;
@@ -368,7 +384,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const list = h("ul", { class: "comment-list", "aria-label": "Comments" });
   const targetName = h("strong", {});
   const targetLine = h("p", { class: "hint target-line" }, "Inserts into: ", targetName, " ",
-    h("button", { type: "button", class: "small link", onclick: () => reveal(target ?? additional) }, "Show it"));
+    h("button", { type: "button", class: "small link", onclick: () => (toPaper && paper ? paper.show(toPaper.paragraph, toPaper.start, toPaper.end) : reveal(target ?? additional)) }, "Show it"));
   const catalogPos = new Map(catalog.flatMap((x) => x.sections.flatMap((y) => y.ids)).map((id, i) => [id, i]));
   const chosenSubject = () => (source.value.startsWith("s:") ? catalog.find((x) => x.name === source.value.slice(2)) ?? null : null);
   function drawSections(): void {
@@ -376,8 +392,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     section.hidden = !sub || !sub.sections.length;
     section.replaceChildren(h("option", { value: "" }, "All sections"), ...(sub?.sections ?? []).map((x) => h("option", { value: x.name }, x.name)));
   }
+  /** Says where a chosen comment will go: the selected words on the paper, or a comment box. */
+  function drawTarget(): void {
+    targetLine.firstChild!.textContent = toPaper ? "Goes on the paper: " : "Inserts into: ";
+    targetName.textContent = toPaper ? `the selected words “${toPaper.quote.length > 50 ? toPaper.quote.slice(0, 50) + "…" : toPaper.quote}”` : boxName(target ?? additional);
+  }
   function drawComments(): void {
-    targetName.textContent = boxName(target ?? additional);
+    drawTarget();
     const q = search.value;
     const sub = chosenSubject();
     if (sub?.pending) {
@@ -463,6 +484,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
     player = null;
+    paper = null;
+    toPaper = null;
+    paperTools.hidden = true;
     findings = null;
     apaOut.replaceChildren();
     citeOut.replaceChildren();
@@ -479,7 +503,23 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     try {
       currentView = await api.workView(w.id);
       const v = currentView;
-      if (v.kind === "text") {
+      if (v.kind === "text" && /\.docx$/i.test(w.originalName)) {
+        // A Word paper: comments and edits go on the paper itself, and into the annotated Word copy.
+        const marks = await api.markList(w.id);
+        paper = createPaper({
+          workId: w.id,
+          paragraphs: v.paragraphs,
+          marks,
+          viewer,
+          findCode: (code) => library.find((c) => c.code.toLowerCase() === code) ?? byCatalogId(code) ?? forFinding(code),
+          onSelect: (sel) => {
+            toPaper = sel;
+            drawTarget();
+          },
+        });
+        viewer.replaceChildren(paper.el);
+        paperTools.hidden = false;
+      } else if (v.kind === "text") {
         viewer.replaceChildren(h("article", { class: "doc" }, v.paragraphs.map((p, i) => {
           const lvl = p.headingLevel && p.headingLevel <= 5 ? p.headingLevel + 1 : 0;
           const el = lvl ? h(`h${Math.min(6, lvl)}` as "h2", { "data-para": String(i) }) : h("p", { "data-para": String(i) });
@@ -528,6 +568,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   }
 
   function highlight(f: Finding): void {
+    if (paper) {
+      // On a Word paper the passage is selected, so a comment chosen next goes on it.
+      if (f.paragraph === null) return;
+      paper.show(f.paragraph, f.start, f.end);
+      status(`Selected in paragraph ${f.paragraph + 1}. Choose a comment to put on it, or type to change it.`);
+      return;
+    }
     viewer.querySelectorAll("mark").forEach((m) => m.replaceWith(document.createTextNode(m.textContent ?? "")));
     viewer.querySelectorAll(".flagged").forEach((x) => x.classList.remove("flagged"));
     if (f.paragraph === null) return;
@@ -736,6 +783,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     return "file-text";
   }
   const fileName = h("span", { class: "filename" });
+  const paperTools = h("span", { class: "paper-tools", hidden: true },
+    h("button", { type: "button", class: "small with-icon", title: "Ctrl+Alt+M", onclick: () => paper?.openComment() }, icon("nav-comments"), "Comment"),
+    h("button", { type: "button", class: "small with-icon", title: "Select words and type, or press Delete", onclick: () => paper?.openEdit() }, icon("edit"), "Edit"),
+  );
   const fileTabs = mine.length > 1
     ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", "data-work": String(w.id), "aria-pressed": "false", onclick: () => showWork(w) }, fileLabel(w, i))))
     : null;
@@ -745,7 +796,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     viewer.style.setProperty("--reading-scale", sizePick.value);
   });
   const workArea = h("section", { class: "work-viewer", "aria-label": "Student work" },
-    h("div", { class: "reader-toolbar" }, fileName, fileTabs, h("span", { class: "reader-end" }, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
+    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, h("span", { class: "reader-end" }, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
     viewer,
   );
 

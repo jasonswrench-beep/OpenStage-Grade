@@ -89,9 +89,9 @@ h3 { font-size: 1.05rem; margin: 0.75rem 0 0.4rem; }
 .hint { color: var(--muted); font-size: 0.9rem; margin: 0.2rem 0 0.4rem; }
 .notice { border-left: 4px solid var(--warn); padding: 0.5rem 0.75rem; background: var(--bg-alt); }
 .dlg-error { border-left: 4px solid var(--danger); padding: 0.5rem 0.75rem; background: var(--bg-alt); font-weight: 600; }
-.dlg-error::before { content: "A0  "; }
+.dlg-error::before { content: "\26A0  "; }
 .added { margin: 0.25rem 0 0.5rem; padding: 0.35rem 0.6rem; border-left: 4px solid var(--ok); background: var(--bg-alt); }
-.added::before { content: "¹3  "; }
+.added::before { content: "\2713  "; }
 
 :focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
 
@@ -341,3 +341,49 @@ html.large-text .grade-score { margin-left: 0; }
 .ai-suggestion .used { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--ok); font-weight: 600; }
 .ai-suggestion p { margin: 0.15rem 0; }
 .ai-draft textarea { width: 100%; }
+
+/* A Word paper with comments and edits on it: the page on the left, a margin of comment bubbles on the right, row by row so each
+   bubble sits beside its paragraph. Deletions are struck through and insertions underlined, and each bubble says Comment, Changed,
+   Deleted or Inserted in words, so nothing depends on colour. */
+.viewer { position: relative; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+.paper { max-width: 76rem; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 52rem) minmax(15rem, 22rem); border: 1px solid var(--divider);
+  box-shadow: 0 2px 8px #0000000d; font-size: calc(1.1rem * var(--reading-scale, 1)); line-height: 1.65; }
+.paper .prow { display: contents; }
+.paper .ptext { margin: 0; padding: 0 2.5rem 0.85em 3.5rem; background: var(--paper); font-family: Georgia, "Times New Roman", serif; }
+.paper .prow:first-child > * { padding-top: 2.5rem; }
+.paper .prow:last-child > * { padding-bottom: 2.5rem; }
+.paper .indent { text-indent: 2em; }
+.paper .hanging { padding-left: 5.5rem; text-indent: -2em; }
+.paper .center { text-align: center; }
+.paper .right { text-align: right; }
+.paper .bold { font-weight: 700; }
+.paper .bubbles { background: var(--bg-alt); border-left: 1px solid var(--divider); padding: 0 0.75rem 0.4rem; display: flex; flex-direction: column; gap: 0.4rem;
+  font-size: 0.85rem; line-height: 1.4; text-indent: 0; }
+.bubble { background: var(--bg); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; padding: 0.35rem 0.6rem; }
+.bubble.edit { border-left-style: double; border-left-width: 5px; border-left-color: var(--danger); }
+.bubble:focus, .bubble:focus-within { outline: 3px solid var(--focus); outline-offset: 1px; }
+.bubble p { margin: 0 0 0.25rem; }
+.bubble .bubble-head { color: var(--muted); }
+.bubble .quote { font-style: italic; color: var(--muted); }
+.bubble .note { white-space: pre-wrap; color: var(--text); }
+.bubble .change del, .t-del { text-decoration: line-through; text-decoration-thickness: 2px; color: var(--danger); }
+.bubble .change ins, .t-ins { text-decoration: underline; text-decoration-thickness: 2px; color: var(--ok); }
+.bubble-actions { display: flex; gap: 0.35rem; }
+.c-span { background: var(--mark); border-bottom: 2px solid var(--accent); cursor: pointer; }
+.c-point { color: var(--accent); font-weight: 700; cursor: pointer; }
+.paper .active { outline: 2px solid var(--accent); outline-offset: 1px; }
+.popover { position: absolute; z-index: 5; width: min(24rem, calc(100% - 1rem)); background: var(--bg); color: var(--text); border: 1px solid var(--border);
+  border-radius: 8px; box-shadow: 0 6px 20px #00000033; padding: 0.6rem 0.75rem; display: flex; flex-direction: column; gap: 0.4rem; }
+.popover input, .popover textarea { width: 100%; }
+.paper-tools { display: inline-flex; gap: 0.4rem; }
+@media (max-width: 900px) {
+  .paper { grid-template-columns: minmax(0, 1fr); }
+  .paper .ptext { padding: 0 1.25rem 0.85em; }
+  .paper .bubbles { border-left: 0; background: var(--paper); padding: 0 1.25rem 0.85em; }
+  .paper .prow:first-child > .bubbles, .paper .prow:last-child > .ptext { padding-top: 0; padding-bottom: 0.85em; }
+}
+html.large-text .paper { grid-template-columns: minmax(0, 1fr); }
+html.large-text .paper .ptext { padding: 0 1.25rem 0.85em; }
+html.large-text .paper .bubbles { border-left: 0; background: var(--paper); padding: 0 1.25rem 0.85em; }
+html.large-text .paper .prow:first-child > .bubbles, html.large-text .paper .prow:last-child > .ptext { padding-top: 0; padding-bottom: 0.85em; }

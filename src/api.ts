@@ -29,6 +29,11 @@ export interface Para {
   firstLineIndentTwips: number | null; hangingIndentTwips: number | null; lineSpacing: number | null;
   font: string | null; fontSizePt: number | null; bold: boolean | null; italic: boolean | null;
 }
+/** A comment or edit on a span of one paragraph of a Word paper. `replacement` null: a comment alone; empty: a deletion. */
+export interface Mark {
+  id: number | null; workFileId: number; paragraph: number; start: number; end: number;
+  quote: string; note: string; replacement: string | null; commentId: number | null;
+}
 export type View =
   | { kind: "text"; paragraphs: Para[]; formatted: boolean }
   | { kind: "file"; path: string; mime: string }
@@ -118,6 +123,9 @@ export const api = {
   /** Quick grade: a course in Documents/OpenStage Grade with one assignment and a student for each paper (no roster needed). */
   quickGrade: (paths: string[]) => invoke<QuickResult>("quick_grade", { paths }),
   workView: (id: number) => invoke<View>("work_view", { id }),
+  markList: (workId: number) => invoke<Mark[]>("mark_list", { workId }),
+  markSave: (mark: Mark) => invoke<Mark>("mark_save", { mark }),
+  markDelete: (id: number) => invoke<void>("mark_delete", { id }),
 
   gradeGet: (assignmentId: number, studentId: number) => invoke<GradeSheet>("grade_get", { assignmentId, studentId }),
   gradeSetScore: (assignmentId: number, studentId: number, criterionId: number, subrowId: number, levelId: number | null, score: Milli | null) =>
