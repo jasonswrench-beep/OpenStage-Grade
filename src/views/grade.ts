@@ -373,7 +373,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     const q = search.value;
     const sub = chosenSubject();
     if (sub?.pending) {
-      list.replaceChildren(h("li", { class: "notice" }, `${sub.name}: ${sub.pending}. These comments will be added when the new edition of the manual is out. None can be inserted yet.`));
+      list.replaceChildren(h("li", { class: "notice" }, `${sub.name}: ${sub.pending}. These comments will be added in an update. None can be inserted yet.`));
       return;
     }
     const levelId = activeRow ? Number(commentBoxes.get(activeRow.key) && rowEls.find((x) => x.r === activeRow)?.select.value) || null : null;

@@ -275,6 +275,8 @@ async function run() {
   check("The former starter comments are built in, under General with their own sections", gen?.code === "gen-001" && gen.section === "Thesis" && gen.title === "Strong thesis", JSON.stringify(gen));
   await pick('select[aria-label="Comments from"]', "s:Turabian");
   check("Turabian reads Awaiting new edition and offers nothing to insert", await js("const p=document.querySelector('#evaluation-panel'); return p.innerText.includes('Awaiting new edition') && p.querySelectorAll('.comment-item').length === 0"));
+  await pick('select[aria-label="Comments from"]', "s:Chicago Style");
+  check("Chicago Style is its own subject, in preparation, with nothing to insert", await js("const p=document.querySelector('#evaluation-panel'); return p.innerText.includes('Comments in preparation') && p.querySelectorAll('.comment-item').length === 0"));
   await pick('select[aria-label="Comments from"]', "all");
   check("All comments lists every built-in and own comment, past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 522);
 

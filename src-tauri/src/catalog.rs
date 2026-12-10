@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The built-in comment catalog: reviewed feedback comments shipped with the app, in subjects (Grammar, Argument, APA Style, MLA Style,
-//! General, Turabian) and sections. Jason's file, `templates/comment-catalog.csv` (columns ID, Subject, Section, Issue, Student comment).
+//! Chicago Style, Turabian, General) and sections. Jason's file, `templates/comment-catalog.csv` (columns ID, Subject, Section, Issue, Student comment).
 //! General holds the shorter all-purpose comments (praise, next steps, course policy, speeches and common problems) that once shipped as
 //! a separate starter file.
 //!
@@ -20,8 +20,9 @@ const SUBJECTS: &[(&str, Option<&str>)] = &[
     ("Argument", None),
     ("APA Style", None),
     ("MLA Style", None),
-    ("General", None),
+    ("Chicago Style", Some("Comments in preparation")),
     ("Turabian", Some("Awaiting new edition")),
+    ("General", None),
 ];
 
 #[derive(Debug, Clone, Serialize)]
@@ -129,13 +130,14 @@ mod tests {
         assert_eq!(e.len(), 520);
         let count = |s: &str| e.iter().filter(|x| x.subject == s).count();
         assert_eq!(
-            (count("Grammar"), count("Argument"), count("APA Style"), count("MLA Style"), count("General"), count("Turabian")),
-            (156, 89, 173, 40, 62, 0)
+            (count("Grammar"), count("Argument"), count("APA Style"), count("MLA Style"), count("Chicago Style"), count("Turabian"), count("General")),
+            (156, 89, 173, 40, 0, 0, 62)
         );
         let ids: HashSet<String> = e.iter().map(|x| x.id.to_uppercase()).collect();
         assert_eq!(ids.len(), e.len(), "catalog IDs are unique");
         let subs = subjects();
-        assert_eq!(subs.iter().map(|s| s.sections.len()).collect::<Vec<_>>(), vec![8, 8, 11, 4, 13, 0]);
+        assert_eq!(subs.iter().map(|s| s.sections.len()).collect::<Vec<_>>(), vec![8, 8, 11, 4, 0, 0, 13]);
+        assert_eq!(subs[4].pending.as_deref(), Some("Comments in preparation"));
         assert_eq!(subs[5].pending.as_deref(), Some("Awaiting new edition"));
         for x in e {
             assert!(!x.id.is_empty() && !x.issue.is_empty() && !x.text.is_empty() && !x.section.is_empty(), "{} is complete", x.id);

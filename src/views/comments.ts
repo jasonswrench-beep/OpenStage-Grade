@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The comment library: the built-in catalog (Grammar, Argument, APA Style, MLA Style, Turabian) and the instructor's own comments, kept
+// The comment library: the built-in catalog (Grammar, Argument, APA Style, MLA Style, Chicago Style, Turabian, General) and the instructor's own comments, kept
 // exactly as written, with shortcut codes, tags, ties to a criterion level, usage counts, near-duplicate flags, version history, and CSV
 // import and export. A course may edit its copy of a built-in comment; the shipped text can always be restored.
 
@@ -113,7 +113,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
   const draw = () => {
     const sub = chosen();
     note.hidden = !sub?.pending;
-    note.textContent = sub?.pending ? `${sub.name}: ${sub.pending}. Its comments will be added when the new edition of the manual is out; until then none can be inserted.` : "";
+    note.textContent = sub?.pending ? `${sub.name}: ${sub.pending}. Its comments will be added in an update; until then none can be inserted.` : "";
     const shown = comments.filter((c) =>
       (show.value === "all" ? true : show.value === "mine" ? !c.catalogId : c.subject === sub?.name && (!section.value || c.section === section.value)) &&
       matches(search.value, c.text, c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? "") &&
@@ -212,7 +212,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
       }, "Export comments…"),
       h("button", { type: "button", onclick: () => saveSampleFile("comments") }, "Get a sample comments file…"),
     ),
-    h("p", { class: "hint" }, "Built-in comments cover Grammar, Argument, APA Style and MLA Style, each with a reading pointer to its manual, and General: shorter comments for praise, next steps, course policy, speeches and common problems. Turabian is awaiting the new edition. Type a slash and a comment's ID as its shortcut, for example /apa-104. Editing a built-in comment changes it for this course only. To import your own, a file needs a Text, Comment or Student comment column; Code or ID, Title or Issue, Section and Tags are optional, and every sheet of an Excel workbook is read."),
+    h("p", { class: "hint" }, "Built-in comments cover Grammar, Argument, APA Style and MLA Style, each with a reading pointer to its manual, and General: shorter comments for praise, next steps, course policy, speeches and common problems. Chicago Style comments are in preparation, and Turabian is awaiting the new edition. Type a slash and a comment's ID as its shortcut, for example /apa-104. Editing a built-in comment changes it for this course only. To import your own, a file needs a Text, Comment or Student comment column; Code or ID, Title or Issue, Section and Tags are optional, and every sheet of an Excel workbook is read."),
     h("div", { class: "lib-filters" }, field("Show", show), field("Section", section), field("Search", search),
       h("label", { class: "check" }, onlyDups, " Only near-duplicates"), h("label", { class: "check" }, onlyEdited, " Only built-in comments edited for this course")),
     note,
