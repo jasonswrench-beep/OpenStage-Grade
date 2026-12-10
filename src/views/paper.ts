@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The student's Word paper with the instructor's comments and edits on it, as in Word: comments as bubbles in a margin beside their
-// paragraph, edits as tracked changes in the text (struck-through deletions, underlined insertions). Nothing here changes the student's
-// file; each comment and edit is stored in the course and written into the annotated Word copy.
+// paragraph, edits as tracked changes in the text only (struck-through deletions, underlined insertions), so a heavily edited paper
+// keeps its shape. Clicking an edit, or Enter on it, opens a box to change it or take it back. Nothing here changes the student's file; each comment and edit is stored in the course and written into the annotated Word copy.
 //
 // Select words and type to replace them, press Delete to delete them, or click between words and type to insert. Ctrl+Alt+M (as in
 // Word) comments on the selection; a slash code in a comment becomes that library comment. Ctrl+Z takes back the last comment or edit
-// made. Without a mouse, the Comment and Edit buttons ask which words to mark.
+// made. Without a mouse, the Comment and Edit buttons ask which words to mark; Tab reaches the edits as one stop, and Left and Right
+// move from edit to edit.
 //
 // Positions are counted in characters (code points) of the paragraph as the file is read, the same count the Rust side uses.
 
@@ -66,14 +67,27 @@ export function createPaper(o: PaperOptions): Paper {
 
   const isEdit = (m: Mark) => m.replacement !== null;
   const hasNote = (m: Mark) => m.note.trim() !== "";
+  const editName = (m: Mark) => (m.start === m.end ? `Inserted “${m.replacement}”` : m.replacement === "" ? `Deleted “${m.quote}”` : `Changed “${m.quote}” to “${m.replacement}”`);
+  /** Makes the first piece of an edit the control that opens it. One edit at a time is in the Tab order. */
+  function control(el: HTMLElement, m: Mark): HTMLElement {
+    el.dataset.edit = String(m.id);
+    el.tabIndex = -1;
+    el.setAttribute("role", "button");
+    el.setAttribute("aria-haspopup", "dialog");
+    el.setAttribute("aria-label", editName(m));
+    return el;
+  }
 
   /** The paragraph's text with its marks: comment highlights, deletions struck through, insertions underlined. */
   function fill(el: HTMLElement, text: string, ms: Mark[]): void {
     const cs = chars(text);
     const pts = [...new Set([0, cs.length, ...ms.flatMap((m) => [m.start, m.end])])].sort((a, b) => a - b);
     const out: Node[] = [];
-    const insEl = (m: Mark) =>
-      h("ins", { class: "t-ins" + (hasNote(m) ? " c-span" : ""), "data-x": "1", "data-marks": String(m.id) }, h("span", { class: "sr-only" }, "[inserted: "), m.replacement ?? "", h("span", { class: "sr-only" }, "]"));
+    const begun = new Set<number>();
+    const insEl = (m: Mark) => {
+      const el = h("ins", { class: "t-ins" + (hasNote(m) ? " c-span" : ""), "data-x": "1", "data-marks": String(m.id) }, h("span", { class: "sr-only" }, "[inserted: "), m.replacement ?? "", h("span", { class: "sr-only" }, "]"));
+      return m.start === m.end ? control(el, m) : el;
+    };
     for (let k = 0; k < pts.length; k++) {
       const pos = pts[k];
       for (const m of ms) if (isEdit(m) && m.end === pos && m.end > m.start && m.replacement) out.push(insEl(m));
@@ -83,7 +97,11 @@ export function createPaper(o: PaperOptions): Paper {
       if (next === undefined || next <= pos) continue;
       let node: Node = document.createTextNode(cs.slice(pos, next).join(""));
       const edit = ms.find((m) => isEdit(m) && m.start <= pos && m.end >= next && m.end > m.start);
-      if (edit) node = h("del", { class: "t-del", "data-marks": String(edit.id) }, h("span", { class: "sr-only", "data-x": "1" }, "[deleted: "), node, h("span", { class: "sr-only", "data-x": "1" }, "]"));
+      if (edit) {
+        const del = h("del", { class: "t-del", "data-marks": String(edit.id) }, h("span", { class: "sr-only", "data-x": "1" }, "[deleted: "), node, h("span", { class: "sr-only", "data-x": "1" }, "]"));
+        node = begun.has(edit.id!) ? del : control(del, edit);
+        begun.add(edit.id!);
+      }
       const cms = ms.filter((m) => hasNote(m) && m.start <= pos && m.end >= next && m.end > m.start);
       if (cms.length) node = h("span", { class: "c-span", "data-marks": cms.map((m) => m.id).join(" ") }, node);
       out.push(node);
@@ -127,8 +145,10 @@ export function createPaper(o: PaperOptions): Paper {
       const el = paraEl(p, i);
       const ms = marks.filter((m) => m.paragraph === i);
       fill(el, p.text, ms);
-      return h("div", { class: "prow" }, el, h("div", { class: "bubbles" }, ms.map((m) => bubble(m, numbers.get(m.id!)))));
+      return h("div", { class: "prow" }, el, h("div", { class: "bubbles" }, ms.filter(hasNote).map((m) => bubble(m, numbers.get(m.id!)))));
     }));
+    const first = root.querySelector<HTMLElement>("[data-edit]");
+    if (first) first.tabIndex = 0;
     o.viewer.scrollTop = keep;
   }
 
@@ -216,6 +236,7 @@ export function createPaper(o: PaperOptions): Paper {
   async function remove(m: Mark): Promise<void> {
     try {
       await api.markDelete(m.id!);
+      if (made.includes(m.id!)) made.splice(made.indexOf(m.id!), 1);
       marks = marks.filter((x) => x.id !== m.id);
       draw();
       status(isEdit(m) ? "Edit taken back." : "Comment deleted.");
@@ -234,9 +255,10 @@ export function createPaper(o: PaperOptions): Paper {
     popover?.remove();
     popover = null;
   }
-  function place(box: HTMLElement, s: Sel): void {
+  function place(box: HTMLElement, s: Sel, existing: Mark | null): void {
     const para = root.querySelector<HTMLElement>(`[data-para="${s.paragraph}"]`);
-    const rect = para ? rangeFor(para, s.start, s.end).getBoundingClientRect() : null;
+    const shown = existing && root.querySelector(`[data-edit="${existing.id}"]`);
+    const rect = shown ? shown.getBoundingClientRect() : para ? rangeFor(para, s.start, s.end).getBoundingClientRect() : null;
     const v = o.viewer.getBoundingClientRect();
     const top = (rect && rect.height ? rect.bottom : (para?.getBoundingClientRect().bottom ?? v.top)) - v.top + o.viewer.scrollTop + 6;
     const left = Math.max(8, Math.min((rect?.left ?? v.left) - v.left + o.viewer.scrollLeft, o.viewer.clientWidth - 360));
@@ -248,7 +270,9 @@ export function createPaper(o: PaperOptions): Paper {
     closePopover();
     const back = () => {
       closePopover();
-      paraFocus(s.paragraph);
+      const from = existing && root.querySelector<HTMLElement>(`[data-edit="${existing.id}"]`);
+      if (from) from.focus({ preventScroll: true });
+      else paraFocus(s.paragraph);
     };
     const what = s.start === s.end ? "at this point" : `“${shorten(s.quote, 40)}”`;
     const label = kind === "edit" ? (s.start === s.end ? "Insert at this point" : `Replace ${what} with`) : `Comment on ${what}`;
@@ -301,6 +325,7 @@ export function createPaper(o: PaperOptions): Paper {
       problem,
       h("div", { class: "button-row" },
         h("button", { type: "button", class: "primary small", onclick: () => void commit() }, kind === "edit" ? "Save edit" : "Comment"),
+        existing && kind === "edit" ? h("button", { type: "button", class: "small", onclick: () => { closePopover(); void remove(existing); } }, "Take back this edit") : null,
         h("button", { type: "button", class: "small", onclick: back }, "Cancel"),
         h("span", { class: "hint" }, kind === "edit" ? "Enter saves. Leave it empty to delete." : "Ctrl+Enter posts. Type a slash and a code for a library comment."),
       ),
@@ -314,7 +339,7 @@ export function createPaper(o: PaperOptions): Paper {
     });
     o.viewer.append(box);
     popover = box;
-    place(box, s);
+    place(box, s, existing);
     input.focus();
     if (kind === "edit") (input as HTMLInputElement).setSelectionRange(input.value.length, input.value.length);
     box.scrollIntoView({ block: "nearest" });
@@ -383,9 +408,35 @@ export function createPaper(o: PaperOptions): Paper {
     const hit = (e.target as HTMLElement).closest<HTMLElement>("[data-marks]");
     if (!hit || getSelection()?.toString()) return;
     const id = hit.dataset.marks!.split(" ")[0];
+    const edit = marks.find((m) => String(m.id) === id && isEdit(m));
+    if (edit) return changeMark(edit);
     const b = root.querySelector<HTMLElement>(`#bubble-${id}`);
     b?.focus();
     b?.scrollIntoView({ block: "nearest" });
+  });
+
+  root.addEventListener("focusin", (e) => {
+    const on = (e.target as HTMLElement).closest<HTMLElement>("[data-edit]");
+    if (!on) return;
+    root.querySelectorAll<HTMLElement>('[data-edit][tabindex="0"]').forEach((x) => (x.tabIndex = -1));
+    on.tabIndex = 0;
+  });
+  root.addEventListener("keydown", (e) => {
+    const on = (e.target as HTMLElement).closest<HTMLElement>("[data-edit]");
+    if (!on || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+    if (e.key === "Enter" || e.key === " ") {
+      const m = marks.find((x) => String(x.id) === on.dataset.edit);
+      if (m) changeMark(m);
+    } else if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+      const all = [...root.querySelectorAll<HTMLElement>("[data-edit]")];
+      const next = all[all.indexOf(on) + (e.key === "ArrowRight" ? 1 : -1)];
+      if (next) {
+        next.focus({ preventScroll: true });
+        next.scrollIntoView({ block: "nearest" });
+      } else status(e.key === "ArrowRight" ? "This is the last edit." : "This is the first edit.");
+    } else return;
+    e.preventDefault();
+    e.stopPropagation();
   });
 
   function openComment(): void {

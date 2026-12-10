@@ -37,7 +37,9 @@ Phase 1:
 - Grade CSV for Canvas, D2L Brightspace, Blackboard and Moodle, from profile files (`profiles/`).
 - Class summary as CSV or tagged PDF.
 - Comment library import and export as CSV, Excel or Word.
-- APA 7 review (`crates/apa7`).
+- Style check: each assignment has a style (APA 7, MLA 9, Chicago 18, Turabian 10 or None). APA 7 has an automatic review
+  (`crates/apa7`); the others offer their built-in comments for now. Comments for the other styles are hidden while grading.
+- Comments and tracked edits on Word papers, right on the page: comments in a margin, edits in the text.
 
 From Phase 2, already in:
 
@@ -85,8 +87,8 @@ Tests: `npm test` (interface logic) and `cargo test` in `src-tauri` and in `crat
 holds the specification's acceptance tests, or says which test covers each one: among them a real process killed mid-grading,
 and a check that the app has no network code.
 
-`npm run e2e` runs the real Windows app through a grading session with synthetic students (36 checks: keyboard grading, comments
-byte for byte, APA 7 and Citations, audio, exports, force-quit, a locked course and purge). Build the debug app first with
+`npm run e2e` runs the real Windows app through a grading session with synthetic students (keyboard grading, comments byte for
+byte, comments and edits on the paper, Style check and Citations, audio, exports, force-quit, a locked course and purge). Build the debug app first with
 `cargo build` in `src-tauri` from PowerShell. It opens the app on a second screen when there is one and deletes its course after.
 
 The local AI engine (llama.cpp) is compiled from source, which also needs CMake, LLVM (for libclang) and the Visual Studio C++

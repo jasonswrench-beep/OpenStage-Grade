@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Assignments: the list, and one assignment's page with who is graded, who is missing, running totals, student files and exports.
 
-import { api, type Assignment, type OverviewRow, type Profile, type RubricSummary, type WorkFile } from "../api.ts";
+import { api, STYLES, type Assignment, type OverviewRow, type Profile, type RubricSummary, type WorkFile } from "../api.ts";
 import { formatFixed, formatMilli, gradingStatus } from "../logic.ts";
 import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
@@ -14,6 +14,7 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
   const [list, rubrics] = await Promise.all([api.assignmentList(), api.rubricList()]);
   const name = h("input", { type: "text", autocomplete: "off" });
   const rubric = rubricSelect(rubrics, null);
+  const style = styleSelect("apa7");
   const form = h(
     "form",
     {
@@ -23,6 +24,7 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
         if (!name.value.trim()) return status("Type a name for the assignment.", "error");
         try {
           const a = await api.assignmentCreate(name.value, rubric.value ? Number(rubric.value) : null);
+          if (style.value !== a.style) await api.assignmentUpdate({ ...a, style: style.value });
           status(`Added ${a.name}.`);
           go({ view: "assignment", id: a.id });
         } catch (err) {
@@ -32,6 +34,7 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
     },
     field("New assignment", name),
     field("Rubric", rubric),
+    field("Style", style),
     h("button", { type: "submit", class: "primary" }, "Add assignment"),
   );
   main.append(
@@ -54,6 +57,10 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
       : h("div", {}, courseIntro(), empty("empty-students", "No assignments yet. Add one below; you can choose its rubric now or later.")),
     form,
   );
+}
+
+function styleSelect(current: string): HTMLSelectElement {
+  return h("select", {}, STYLES.map((s) => h("option", { value: s.id, selected: s.id === current }, s.label)));
 }
 
 function rubricSelect(rubrics: RubricSummary[], current: number | null): HTMLSelectElement {
@@ -93,6 +100,7 @@ export async function assignmentView(main: HTMLElement, id: number): Promise<voi
 function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
   const name = h("input", { type: "text", value: a.name });
   const rubric = rubricSelect(rubrics, a.rubricId);
+  const style = styleSelect(a.style);
   const rounding = h(
     "select",
     {},
@@ -104,14 +112,14 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
   const dualUse = h("select", {}, [["strict", "Strict read"], ["liberal", "Liberal read"]].map(([v, l]) => h("option", { value: v, selected: a.dualUse === v }, l)));
   const saveIt = async () => {
     try {
-      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked, dual: dual.checked, dualUse: dualUse.value });
+      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked, dual: dual.checked, dualUse: dualUse.value, style: style.value });
       status("Assignment settings saved.");
-      if (blind.checked !== a.blind || dual.checked !== a.dual) go({ view: "assignment", id: a.id });
+      if (blind.checked !== a.blind || dual.checked !== a.dual || style.value !== a.style) go({ view: "assignment", id: a.id });
     } catch (e) {
       fail(e);
     }
   };
-  for (const c of [name, rubric, rounding, decimals, blind, dual, dualUse]) c.addEventListener("change", saveIt);
+  for (const c of [name, rubric, style, rounding, decimals, blind, dual, dualUse]) c.addEventListener("change", saveIt);
   return h(
     "details",
     { class: "panel" },
@@ -119,6 +127,7 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
     h("div", { class: "grid-form" },
       field("Name", name),
       field("Rubric", rubric, "Changing the rubric keeps scores for criteria the two rubrics share only if they are the same rubric."),
+      field("Style", style, "The style manual the papers follow. Style check follows it while grading, and comments for the other styles are hidden. Only APA 7 has an automatic check so far."),
       field("Rounding of totals", rounding),
       field("Decimals shown", decimals),
     ),
@@ -263,13 +272,13 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
 }
 
 function annotatedPanel(a: Assignment): HTMLElement {
-  const apa = h("input", { type: "checkbox", checked: true });
+  const apa = h("input", { type: "checkbox", checked: a.style === "apa7" });
   return h(
     "div",
     { class: "panel" },
     h("h3", {}, "Annotated Word copies"),
     h("p", {}, "A copy of each scored student's Word file with the rubric feedback as comments. The students' own files are not changed."),
-    h("label", { class: "check" }, apa, " Include APA 7 review comments and suggested fixes (as tracked changes)"),
+    a.style === "apa7" ? h("label", { class: "check" }, apa, " Include APA 7 review comments and suggested fixes (as tracked changes)") : null,
     h("button", {
       type: "button",
       onclick: async () => {
@@ -297,7 +306,7 @@ function annotatedPanel(a: Assignment): HTMLElement {
             const body = h("div", {});
             if (r.skipped.length) body.append(h("p", {}, "Left out:"), h("ul", {}, r.skipped.map((s) => h("li", {}, s))));
             if (r.fixesSkipped) body.append(h("p", {}, `${r.fixesSkipped} suggested fix(es) were added as comments only, because the text spans formatting or a link.`));
-            if (r.apaHeld) body.append(h("p", {}, `${r.apaHeld} APA 7 finding(s) were kept out of the students' copies because no checked comment for students matches them yet. They are still listed in the APA 7 panel for you.`));
+            if (r.apaHeld) body.append(h("p", {}, `${r.apaHeld} APA 7 finding(s) were kept out of the students' copies because no checked comment for students matches them yet. They are still listed in the Style check panel for you.`));
             await dialog("Annotated copies written, with notes", body, [{ label: "OK", primary: true, run: () => undefined }]);
           }
         } catch (e) {

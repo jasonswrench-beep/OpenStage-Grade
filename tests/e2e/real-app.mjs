@@ -253,10 +253,18 @@ async function run() {
   // Library comments, byte for byte.
   await key("k", "ctrl");
   check("Ctrl+K opens comment search", await js("document.activeElement.id === 'comment-search'"));
+  const from = () => js("return document.querySelector('#evaluation-panel select[aria-label=\"Comments from\"]').value");
+  const searchFor = (q) => js(`const s=document.querySelector('#comment-search'); s.value=${JSON.stringify(q)}; s.dispatchEvent(new Event('input')); return 1`);
+  check("The Comments panel opens on the assignment's style", (await from()) === "s:APA Style" && (await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].every(b=>b.textContent.startsWith('APA Style'))")));
+  await type("one clear, arguable claim");
+  check("A search looks through every comment, and the menu says so", (await from()) === "all");
   await click("#evaluation-panel button", "/thesis");
   await wait(300);
+  await searchFor("explain how it supports");
   await click("#evaluation-panel button", "/evid");
   await wait(800);
+  await searchFor("");
+  check("Clearing the search goes back to the style's comments", (await from()) === "s:APA Style");
   const add1 = (await invoke("grade_get", { assignmentId: a.id, studentId: id.Ada })).additional;
   check("Comments chosen from the library are inserted byte for byte", add1.includes(thesis) && add1.includes(evid), JSON.stringify(add1));
   const uses = (await invoke("comment_list")).filter((c) => c.code === "thesis" || c.code === "evid").map((c) => c.uses);
@@ -273,19 +281,18 @@ async function run() {
   check("Comments, General, Praise lists the built-in praise comments", genList.length === 3 && genList.every((t) => t.startsWith("General › Praise")), JSON.stringify(genList));
   const gen = (await invoke("comment_list")).find((c) => c.catalogId === "GEN-001");
   check("The former starter comments are built in, under General with their own sections", gen?.code === "gen-001" && gen.section === "Thesis" && gen.title === "Strong thesis", JSON.stringify(gen));
-  await pick('select[aria-label="Comments from"]', "s:Turabian");
-  check("Turabian lists its 31 comments, 10th edition", await js("const p=document.querySelector('#evaluation-panel'); const i=[...p.querySelectorAll('.comment-item')]; return i.length === 31 && i.every(b=>b.textContent.startsWith('Turabian'))"));
-  await pick('select[aria-label="Comments from"]', "s:Chicago Style");
-  check("Chicago Style is its own subject with its 100 comments", await js("const p=document.querySelector('#evaluation-panel'); const i=[...p.querySelectorAll('.comment-item')]; return i.length === 100 && i.every(b=>b.textContent.startsWith('Chicago Style'))"));
+  check("An APA 7 assignment does not offer the other styles' comments", await js("return ![...document.querySelectorAll('#evaluation-panel select[aria-label=\"Comments from\"] option')].some(o=>/MLA|Chicago|Turabian/.test(o.textContent))"));
   await pick('select[aria-label="Comments from"]', "all");
-  check("All comments lists every built-in and own comment, past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 653);
+  // 651 built in and 2 of the course's own, less MLA's 40, Chicago's 100 and Turabian's 31.
+  check("All comments lists every comment but the other styles', past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 482);
 
-  // APA 7 and Citations.
-  await railOpen("APA 7");
+  // Style check and Citations.
+  await railOpen("Style check");
+  check("Style check names the assignment's style", await js("document.querySelector('#tool-heading').textContent === 'Style check: APA 7'"));
   await settle("/APA 7 review:/.test(document.querySelector('[role=status]').innerText)", 10000);
   const apaStatus = await statusText();
-  check("The APA 7 status gives the APA 7 and Citations counts separately", /\d+ items? in APA 7 and 3 items in Citations/.test(apaStatus), apaStatus);
-  check("The APA 7 panel names the Citations count above its list", await js("const p=document.querySelector('#evaluation-panel'); const hint=[...p.querySelectorAll('.hint')].find(h=>h.textContent.includes('more in Citations')); const list=p.querySelector('.findings'); return !!hint && !!list && !!(hint.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)"));
+  check("The status gives the Style check and Citations counts separately", /\d+ items? in Style check and 3 items in Citations/.test(apaStatus), apaStatus);
+  check("The Style check panel names the Citations count above its list", await js("const p=document.querySelector('#evaluation-panel'); const hint=[...p.querySelectorAll('.hint')].find(h=>h.textContent.includes('more in Citations')); const list=p.querySelector('.findings'); return !!hint && !!list && !!(hint.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING)"));
   await js("document.querySelector('#evaluation-panel .findings button.link').click(), 1");
   await wait(300);
   check("Choosing a finding selects its passage on the paper and says where", (await statusText()).startsWith("Selected in paragraph") && (await js("getSelection().toString().length > 0")), await statusText());
@@ -317,7 +324,7 @@ async function run() {
   let marks = await invoke("mark_list", { workId: (await invoke("work_list", { assignmentId: a.id })).find((w) => w.studentId === id.Ada).id });
   const adaWork = marks[0]?.workFileId;
   check("Enter saves the change as a tracked edit of exactly the selected words", marks.length === 1 && marks[0].quote === firstWord && marks[0].replacement === "Overall" && marks[0].paragraph === para, JSON.stringify(marks));
-  check("The paper shows the old words struck through and the new ones underlined, and a Changed bubble", await js(`const p=document.querySelector('.paper [data-para="${para}"]'); return p.querySelector('del.t-del')?.textContent.includes(${JSON.stringify(firstWord)}) && p.querySelector('ins.t-ins')?.textContent.includes('Overall') && document.querySelector('.bubble.edit .bubble-head').textContent === 'Changed'`));
+  check("The paper shows the old words struck through and the new ones underlined, with nothing in the margin", await js(`const p=document.querySelector('.paper [data-para="${para}"]'); return p.querySelector('del.t-del')?.textContent.includes(${JSON.stringify(firstWord)}) && p.querySelector('ins.t-ins')?.textContent.includes('Overall') && document.querySelectorAll('.bubble').length === 0`));
   check("Focus returns to the paper after saving", await js("document.activeElement.classList.contains('viewer')"));
   // Delete, then take it back.
   const words = paraText.split(" ");
@@ -326,13 +333,34 @@ async function run() {
   await key("Delete");
   await wait(700);
   marks = await invoke("mark_list", { workId: adaWork });
-  check("Delete with words selected deletes them as a tracked change", marks.length === 2 && marks.some((m) => m.replacement === "" && m.quote === words[2]) && (await js("[...document.querySelectorAll('.bubble-head')].some(b=>b.textContent==='Deleted')")), JSON.stringify(marks));
+  check("Delete with words selected deletes them as a tracked change", marks.length === 2 && marks.some((m) => m.replacement === "" && m.quote === words[2]) && (await js(`document.querySelectorAll('.bubble').length === 0 && [...document.querySelectorAll('[data-edit]')].some(e=>e.getAttribute('aria-label')===${JSON.stringify(`Deleted “${words[2]}”`)})`)), JSON.stringify(marks));
   await key("z", "ctrl");
   await wait(700);
   check("Ctrl+Z takes back the last edit", (await invoke("mark_list", { workId: adaWork })).length === 1);
+  // An insertion, then the edits by keyboard: one Tab stop, Left and Right between them, Enter to open, Escape back to the edit.
+  await selectIn(s2, s2);
+  await key("q");
+  await type("uite ");
+  await key("Enter");
+  await wait(700);
+  marks = await invoke("mark_list", { workId: adaWork });
+  check("Typing at a point inserts there as a tracked change", marks.length === 2 && marks.some((m) => m.quote === "" && m.start === s2 && m.replacement === "quite "), JSON.stringify(marks));
+  check("The edits are one Tab stop", await js("document.querySelectorAll('[data-edit]').length === 2 && document.querySelectorAll('[data-edit][tabindex=\"0\"]').length === 1"));
+  await js("document.querySelector('[data-edit][tabindex=\"0\"]').focus(), 1");
+  await key("ArrowRight");
+  check("Right moves to the next edit, which says what it did", await js("document.activeElement.getAttribute('aria-label') === 'Inserted “quite ”'"), await js("document.activeElement.outerHTML"));
+  await key("Enter");
+  check("Enter on an edit opens it to change or take back", await js("document.activeElement.id === 'paper-input' && document.activeElement.value === 'quite ' && document.querySelector('.popover').innerText.includes('Take back this edit')"));
+  await key("Escape");
+  check("Escape returns to the edit", await js("document.activeElement.dataset.edit !== undefined && !document.querySelector('.popover')"));
+  await js("getSelection().removeAllRanges(); document.activeElement.click(); return 1");
+  await click(".popover button", "Take back this edit");
+  await wait(700);
+  check("Clicking an edit and choosing Take back this edit removes it", (await invoke("mark_list", { workId: adaWork })).length === 1 && (await js("!document.querySelector('.popover')")));
   // A library comment goes on the selected words.
   await selectIn(s2, s2 + words[2].length);
   await railOpen("Comments");
+  await pick('select[aria-label="Comments from"]', "mine");
   check("With words selected on the paper, the Comments panel says comments go there", (await js("document.querySelector('.target-line').innerText")).includes(`Goes on the paper: the selected words “${words[2]}”`), await js("document.querySelector('.target-line').innerText"));
   await click("#evaluation-panel button", "/evid");
   await wait(800);
@@ -405,7 +433,7 @@ async function run() {
   await openGrading("Dee Evans");
   await railOpen("Citations");
   await settle("/APA 7 review:/.test(document.querySelector('[role=status]').innerText)", 10000);
-  check("A clean paper typed one paragraph per line has no findings", /0 items in APA 7 and 0 items in Citations/.test(await statusText()), await statusText());
+  check("A clean paper typed one paragraph per line has no findings", /0 items in Style check and 0 items in Citations/.test(await statusText()), await statusText());
   check("The clean paper keeps its paragraphs", (await js("document.querySelectorAll('.doc [data-para]').length")) > 15);
   await key("Escape");
   for (const k of ["1", "1", "2", "1"]) { await key("ArrowDown", "alt"); await key(k); }
@@ -415,6 +443,32 @@ async function run() {
   // Cy has no work.
   await openGrading("Cy Diaz");
   check("A student with no work file says so", await js("document.querySelector('.work-viewer').innerText.includes('No work file for this student yet')"));
+
+  // An MLA assignment: its own button and comments, no APA review on screen or in the Word copy.
+  const asMla = { ...(await invoke("assignment_list")).find((x) => x.id === a.id), style: "mla9" };
+  await invoke("assignment_update", { assignment: asMla });
+  await openGrading("Ada Lovelace");
+  const railNames = () => js("return [...document.querySelectorAll('.evaluation-rail button')].map(b=>b.textContent.trim())");
+  const mlaRail = await railNames();
+  check("An MLA 9 assignment keeps Style check and leaves out the APA citation matching", mlaRail.includes("Style check") && !mlaRail.includes("Citations"), JSON.stringify(mlaRail));
+  await railOpen("Style check");
+  check("Style check for MLA 9 says there is no automatic check yet and lists the 40 MLA comments", await js("const b=[...document.querySelectorAll('#evaluation-panel .comment-item')].filter(x=>x.offsetParent); return b.length === 40 && b.every(x=>x.textContent.startsWith('MLA Style')) && document.querySelector('#tool-heading').textContent === 'Style check: MLA 9' && document.querySelector('#evaluation-panel').innerText.includes('no automatic MLA 9 check yet')"));
+  fs.mkdirSync(path.join(exports, "mla"), { recursive: true });
+  const mlaWord = await invoke("export_annotated", { assignmentId: a.id, folder: fwd(path.join(exports, "mla")), author: "E2E Grader", includeApa: true, studentIds: null });
+  check("The Word copy of an MLA paper has the one edit made on it and no APA fixes", mlaWord.files.length === 1 && mlaWord.changes === 1 && mlaWord.apaHeld === 0, JSON.stringify(mlaWord));
+  for (const [sid, subject, count] of [["chicago18", "Chicago Style", 100], ["turabian10", "Turabian", 31]]) {
+    await invoke("assignment_update", { assignment: { ...asMla, style: sid } });
+    await openGrading("Ada Lovelace");
+    await js("const b=[...document.querySelectorAll('.evaluation-rail button')].find(x=>x.textContent.includes('Style check')); if(b.getAttribute('aria-expanded')!=='true') b.click(); return 1");
+    await wait(400);
+    const got = await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].filter(x=>x.offsetParent).map(x=>x.textContent)");
+    check(`Style check for ${subject} lists its ${count} comments`, got.length === count && got.every((t) => t.startsWith(subject)), String(got.length));
+  }
+  await invoke("assignment_update", { assignment: { ...asMla, style: "none" } });
+  await openGrading("Ada Lovelace");
+  const noRail = await railNames();
+  check("An assignment with no style has no style button", noRail.length === 3, JSON.stringify(noRail));
+  await invoke("assignment_update", { assignment: { ...asMla, style: "apa7" } });
 
   // Exports.
   for (const d of ["forms", "combined", "word"]) fs.mkdirSync(path.join(exports, d), { recursive: true });

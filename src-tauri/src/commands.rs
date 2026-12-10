@@ -1202,6 +1202,8 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
     let date = crate::annotate::now_iso();
     {
         let a = p.assignment_get(assignment_id)?;
+        // The APA 7 review never reaches a paper written in another style.
+        let include_apa = include_apa && a.style == "apa7";
         let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
         let files = p.work_list(a.id)?;
         let mut rep = AnnotatedReport::default();

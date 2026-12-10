@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 6;
+pub const FORMAT_VERSION: i32 = 7;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -133,9 +133,15 @@ CREATE TABLE marks (
 CREATE INDEX marks_work ON marks(work_file_id);
 "#;
 
+/// Format 7: the style manual an assignment's papers follow. Assignments made before this were reviewed as APA 7, so they stay that way.
+const MIGRATE_7: &str = "ALTER TABLE assignments ADD COLUMN style TEXT NOT NULL DEFAULT 'apa7';";
+
+/// The styles an assignment can have. Only APA 7 has an automatic review so far; "none" is for work that follows no manual.
+pub const STYLES: [&str; 5] = ["apa7", "mla9", "chicago18", "turabian10", "none"];
+
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -766,6 +772,13 @@ pub struct Assignment {
     /// Which read goes to the gradebook unless a student's sheet says otherwise: "strict" or "liberal".
     #[serde(default = "strict")]
     pub dual_use: String,
+    /// One of STYLES.
+    #[serde(default = "apa7")]
+    pub style: String,
+}
+
+fn apa7() -> String {
+    "apa7".into()
 }
 
 fn strict() -> String {
@@ -785,13 +798,14 @@ impl Project {
     pub fn assignment_list(&self) -> Result<Vec<Assignment>> {
         let mut st = self
             .conn
-            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind, dual, dual_use FROM assignments ORDER BY position, id")
+            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind, dual, dual_use, style FROM assignments ORDER BY position, id")
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
                 Ok(Assignment { id: r.get(0)?, name: r.get(1)?, rubric_id: r.get(2)?, rounding: r.get(3)?, decimals: r.get(4)?, lms_column: r.get(5)?, blind: r.get::<_, i64>(6)? != 0,
                     dual: r.get::<_, i64>(7)? != 0,
                     dual_use: r.get(8)?,
+                    style: r.get(9)?,
                 })
             })
             .map_err(err)?;
@@ -811,11 +825,14 @@ impl Project {
     }
 
     pub fn assignment_update(&self, a: &Assignment) -> Result<Assignment> {
+        if !STYLES.contains(&a.style.as_str()) {
+            return Err("That style is not one Grade knows.".into());
+        }
         let rounding = Rounding::parse(&a.rounding).as_str();
         self.conn
             .execute(
-                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6, dual = ?7, dual_use = ?8 WHERE id = ?9",
-                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.dual as i64, read_name(&a.dual_use, false), a.id],
+                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6, dual = ?7, dual_use = ?8, style = ?9 WHERE id = ?10",
+                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.dual as i64, read_name(&a.dual_use, false), a.style, a.id],
             )
             .map_err(err)?;
         self.assignment_get(a.id)
@@ -2228,6 +2245,13 @@ mod tests {
         assert!(!a.blind);
         a.blind = true;
         assert!(p.assignment_update(&a).unwrap().blind);
+        // An assignment from before styles stays APA 7; a style is kept, and an unknown one is refused.
+        assert_eq!(a.style, "apa7");
+        a.style = "mla9".into();
+        assert_eq!(p.assignment_update(&a).unwrap().style, "mla9");
+        a.style = "vancouver".into();
+        assert!(p.assignment_update(&a).is_err());
+        assert_eq!(p.assignment_get(a.id).unwrap().style, "mla9");
         for i in 0..30 {
             p.student_save(&Student { name: format!("Student {i}"), ..Default::default() }).unwrap();
         }

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // The grading screen: the student's work fills the window, and a toolbar on the right opens one evaluation panel at a time
-// (Rubric, Comments, APA 7, Citations, Feedback, AI assist). Every panel works from the keyboard; Escape closes the open one and
+// (Rubric, Comments, Style check, Citations, Feedback, AI assist). Every panel works from the keyboard; Escape closes the open one and
 // returns focus to its toolbar button. Every pick and keystroke is saved at once.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { api, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
+import { api, STYLES, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type View, type WorkFile } from "../api.ts";
 import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
@@ -29,7 +29,7 @@ function flatten(r: Rubric): Row[] {
   return rows;
 }
 
-type ToolId = "rubric" | "comments" | "apa" | "citations" | "feedback" | "ai";
+type ToolId = "rubric" | "comments" | "apa" | "style" | "citations" | "feedback" | "ai";
 /** The panel left open, kept while moving between students in this session; the grading screen first opens with none. */
 let openTool: ToolId | null = null;
 /** Reading size of the student's work, as a share of the text size. */
@@ -67,6 +67,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const byCatalogId = (id: string) => library.find((c) => c.catalogId?.toLowerCase() === id.toLowerCase()) ?? null;
   /** The reviewed comment an APA 7 finding resolves to; null when there is none yet (the finding is for the instructor only). */
   const forFinding = (paletteCode: string | null) => (paletteCode && paletteMap[paletteCode] ? byCatalogId(paletteMap[paletteCode]) : null);
+  /** The assignment's style. APA 7 has an automatic review; the others offer their comments only. */
+  const style = STYLES.find((s) => s.id === a.style) ?? STYLES[0];
+  /** Comments for a style these papers do not follow are left out of the menus, lists and searches. */
+  const otherStyles = new Set(STYLES.filter((s) => s.subject && s.id !== style.id).map((s) => s.subject));
+  const fits = (subject: string | null | undefined) => !subject || !otherStyles.has(subject);
   let sheet: GradeSheet = sheet0;
   const student = students.find((s) => s.id === studentId) as Student;
   const index = students.findIndex((s) => s.id === studentId);
@@ -340,7 +345,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const boxName = (box: HTMLTextAreaElement) => box.getAttribute("aria-label") ?? "Note to the student";
   /** Says, under the comment just chosen, where it went, with a way to see it there. */
   function confirmAdded(item: HTMLElement | null, box: HTMLTextAreaElement): void {
-    list.querySelectorAll(".added").forEach((x) => x.remove());
+    panel.querySelectorAll(".added").forEach((x) => x.remove());
     if (!item) return;
     item.after(h("p", { class: "added", role: "status" }, `Added to ${boxName(box)}. `,
       h("button", { type: "button", class: "small link", onclick: () => reveal(box) }, "Show it")));
@@ -351,7 +356,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       void paper.commentWith(lib).then((ok) => {
         drawTarget();
         if (!ok) return;
-        list.querySelectorAll(".added").forEach((x) => x.remove());
+        panel.querySelectorAll(".added").forEach((x) => x.remove());
         item?.after(h("p", { class: "added", role: "status" }, `Put on the paper, beside “${on.length > 50 ? on.slice(0, 50) + "…" : on}”.`));
       });
       return;
@@ -378,13 +383,22 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const source = h("select", { "aria-label": "Comments from" },
     h("option", { value: "all" }, "All comments"),
     h("option", { value: "mine" }, "My library"),
-    catalog.map((sub: CatalogSubject) => h("option", { value: "s:" + sub.name }, sub.pending ? `${sub.name} (${sub.pending.toLowerCase()})` : sub.name)),
+    catalog.filter((sub) => fits(sub.name)).map((sub: CatalogSubject) => h("option", { value: "s:" + sub.name }, sub.pending ? `${sub.name} (${sub.pending.toLowerCase()})` : sub.name)),
   );
   const section = h("select", { "aria-label": "Section", hidden: true });
   const list = h("ul", { class: "comment-list", "aria-label": "Comments" });
-  const targetName = h("strong", {});
-  const targetLine = h("p", { class: "hint target-line" }, "Inserts into: ", targetName, " ",
-    h("button", { type: "button", class: "small link", onclick: () => (toPaper && paper ? paper.show(toPaper.paragraph, toPaper.start, toPaper.end) : reveal(target ?? additional)) }, "Show it"));
+  // The assignment's style comes first. Until a subject is picked by hand, a search looks through every comment, and the menu says so.
+  let picked = false;
+  const firstSource = style.subject ? "s:" + style.subject : "all";
+  source.value = firstSource;
+  const targetLines: HTMLElement[] = [];
+  const makeTargetLine = () => {
+    const line = h("p", { class: "hint target-line" }, "Inserts into: ", h("strong", {}), " ",
+      h("button", { type: "button", class: "small link", onclick: () => (toPaper && paper ? paper.show(toPaper.paragraph, toPaper.start, toPaper.end) : reveal(target ?? additional)) }, "Show it"));
+    targetLines.push(line);
+    return line;
+  };
+  const targetLine = makeTargetLine();
   const catalogPos = new Map(catalog.flatMap((x) => x.sections.flatMap((y) => y.ids)).map((id, i) => [id, i]));
   const chosenSubject = () => (source.value.startsWith("s:") ? catalog.find((x) => x.name === source.value.slice(2)) ?? null : null);
   function drawSections(): void {
@@ -392,10 +406,27 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     section.hidden = !sub || !sub.sections.length;
     section.replaceChildren(h("option", { value: "" }, "All sections"), ...(sub?.sections ?? []).map((x) => h("option", { value: x.name }, x.name)));
   }
+  const commentItem = (c: Comment, fit: boolean) =>
+    h("li", {},
+      h("button", {
+        type: "button", class: "comment-item",
+        "aria-label": `Insert${c.code ? " /" + c.code : ""}: ${c.title || c.text.slice(0, 80)}${c.subject ? `, ${c.subject}, ${c.section}` : ""}`,
+        onclick: (ev: Event) => insertComment(c, ev.currentTarget as HTMLElement),
+      },
+        fit ? h("span", { class: "fit" }, "Matches this row") : null,
+        c.subject ? h("span", { class: "where" }, `${c.subject} \u203a ${c.section}`) : null,
+        c.code ? h("code", {}, "/" + c.code) : null,
+        c.title ? h("strong", {}, " " + c.title) : null,
+        h("span", { class: "comment-text" }, c.text),
+      ),
+    );
   /** Says where a chosen comment will go: the selected words on the paper, or a comment box. */
   function drawTarget(): void {
-    targetLine.firstChild!.textContent = toPaper ? "Goes on the paper: " : "Inserts into: ";
-    targetName.textContent = toPaper ? `the selected words “${toPaper.quote.length > 50 ? toPaper.quote.slice(0, 50) + "…" : toPaper.quote}”` : boxName(target ?? additional);
+    const where = toPaper ? `the selected words “${toPaper.quote.length > 50 ? toPaper.quote.slice(0, 50) + "…" : toPaper.quote}”` : boxName(target ?? additional);
+    for (const line of targetLines) {
+      line.firstChild!.textContent = toPaper ? "Goes on the paper: " : "Inserts into: ";
+      line.querySelector("strong")!.textContent = where;
+    }
   }
   function drawComments(): void {
     drawTarget();
@@ -407,41 +438,40 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }
     const levelId = activeRow ? Number(commentBoxes.get(activeRow.key) && rowEls.find((x) => x.r === activeRow)?.select.value) || null : null;
     const items = library
+      .filter((c) => fits(c.subject))
       .filter((c) => (source.value === "all" ? true : source.value === "mine" ? !c.catalogId : c.subject === sub?.name && (!section.value || c.section === section.value)))
       .filter((c) => matches(q, c.text, c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? ""))
       .map((c) => ({ c, fit: (levelId !== null && c.levelId === levelId) || (activeRow !== null && c.criterionId === activeRow.criterion.id) }))
       // Within a subject, the catalog's own order (section by section); otherwise the most used first.
       .sort((x, y) => Number(y.fit) - Number(x.fit) || (sub ? (catalogPos.get(x.c.catalogId ?? "") ?? 0) - (catalogPos.get(y.c.catalogId ?? "") ?? 0) : 0));
-    list.replaceChildren(...items.map(({ c, fit }) =>
-      h("li", {},
-        h("button", {
-          type: "button", class: "comment-item",
-          "aria-label": `Insert${c.code ? " /" + c.code : ""}: ${c.title || c.text.slice(0, 80)}${c.subject ? `, ${c.subject}, ${c.section}` : ""}`,
-          onclick: (ev: Event) => insertComment(c, ev.currentTarget as HTMLElement),
-        },
-          fit ? h("span", { class: "fit" }, "Matches this row") : null,
-          c.subject ? h("span", { class: "where" }, `${c.subject} \u203a ${c.section}`) : null,
-          c.code ? h("code", {}, "/" + c.code) : null,
-          c.title ? h("strong", {}, " " + c.title) : null,
-          h("span", { class: "comment-text" }, c.text),
-        ),
-      ),
-    ));
+    list.replaceChildren(...items.map(({ c, fit }) => commentItem(c, fit)));
     if (!items.length) list.append(h("li", { class: "hint" }, source.value === "mine" && !q ? "No comments of your own yet. Add some in the Comment library, or save one from a row." : "No comments match."));
   }
-  search.addEventListener("input", drawComments);
+  search.addEventListener("input", () => {
+    const want = search.value.trim() ? "all" : firstSource;
+    if (!picked && source.value !== want) {
+      source.value = want;
+      drawSections();
+    }
+    drawComments();
+  });
   source.addEventListener("change", () => {
+    picked = true;
     drawSections();
     drawComments();
   });
-  section.addEventListener("change", drawComments);
+  section.addEventListener("change", () => {
+    picked = true;
+    drawComments();
+  });
+  drawSections();
 
   // ------------------------------------------------------------------ viewer
   const viewer = h("div", { class: "viewer", tabindex: "0", role: "region", "aria-label": `Work by ${student.name}, scroll to read` });
   viewer.style.setProperty("--reading-scale", String(readingScale));
   const apaOut = h("div", { class: "apa-findings" });
   const citeOut = h("div", { class: "apa-findings" });
-  /** The APA review of the file shown, run once when the APA 7 or Citations panel first needs it. */
+  /** The APA review of the file shown, run once when the Style check or Citations panel first needs it. */
   let findings: Finding[] | null = null;
   let currentWork: WorkFile | null = mine[0] ?? null;
   let currentView: View | null = null;
@@ -610,7 +640,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }));
   }
 
-  /** Runs the APA 7 review once for the file shown and fills both the APA 7 and the Citations panels. */
+  /** Runs the APA 7 review once for the file shown and fills both the Style check and the Citations panels. */
   async function runApa(again = false): Promise<void> {
     if (findings && !again) return;
     const why = !currentWork ? "There is no work file to review." : currentView?.kind !== "text" ? "APA review reads .docx, .txt and .md files. This work file is another kind." : null;
@@ -636,7 +666,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         cites.length ? findingList(cites) : h("p", {}, "Every in-text citation found has a reference entry, and every reference entry is cited."),
       );
       const n = (k: number) => `${k} item${k === 1 ? "" : "s"}`;
-      status(`APA 7 review: ${n(style.length)} in APA 7 and ${n(cites.length)} in Citations. These are suggestions; you decide.`);
+      status(`APA 7 review: ${n(style.length)} in Style check and ${n(cites.length)} in Citations. These are suggestions; you decide.`);
     } catch (e) {
       apaOut.replaceChildren();
       citeOut.replaceChildren();
@@ -822,6 +852,19 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     h("p", { class: "hint" }, "Matches in-text citations and reference entries in both directions. Choose a finding to see its passage."),
     citeOut,
   );
+  /** A style without an automatic review yet: says so, and lists that style's comments. */
+  const styleList = h("ul", { class: "comment-list", "aria-label": `${style.label} comments` });
+  const styleBody = h("div", {},
+    h("p", { class: "notice" }, `Grade has no automatic ${style.label} check yet. These are the built-in ${style.label} comments; select words on a Word paper, then choose one to put it there.`),
+    makeTargetLine(),
+    styleList,
+  );
+  const drawStyle = () => {
+    drawTarget();
+    styleList.replaceChildren(...library.filter((c) => c.subject === style.subject)
+      .sort((x, y) => (catalogPos.get(x.catalogId ?? "") ?? 0) - (catalogPos.get(y.catalogId ?? "") ?? 0))
+      .map((c) => commentItem(c, false)));
+  };
   const feedbackBody = h("div", {},
     field("Note to the student", additional, "Your overall message to the student. It is printed as the last page of the PDF form and added to the annotated Word copy. Timed comments from audio and video go here too."),
     h("button", {
@@ -844,8 +887,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const tools: { id: ToolId; label: string; icon: string; body: HTMLElement }[] = [
     { id: "rubric", label: "Rubric", icon: "nav-rubrics", body: rubricBody },
     { id: "comments", label: "Comments", icon: "nav-comments", body: commentsBody },
-    { id: "apa", label: "APA 7", icon: "apa-review", body: apaBody },
-    { id: "citations", label: "Citations", icon: "file-text", body: citationsBody },
+    // Matching citations to references is part of the APA 7 review, so it is offered with that style only.
+    ...(style.id === "apa7"
+      ? [{ id: "apa" as const, label: "Style check", icon: "apa-review", body: apaBody }, { id: "citations" as const, label: "Citations", icon: "file-text", body: citationsBody }]
+      : style.subject ? [{ id: "style" as const, label: "Style check", icon: "apa-review", body: styleBody }] : []),
     { id: "feedback", label: "Note to student", icon: "edit", body: feedbackBody },
   ];
   if (aiPanel) tools.push({ id: "ai", label: "AI assist", icon: "ai-suggest", body: aiPanel });
@@ -878,10 +923,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       t.body.hidden = t.id !== id;
       railButtons.get(t.id)!.setAttribute("aria-expanded", String(t.id === id));
     }
-    toolHeading.textContent = tools.find((t) => t.id === id)?.label ?? "";
+    toolHeading.textContent = (tools.find((t) => t.id === id)?.label ?? "") + (id === "apa" || id === "style" ? `: ${style.label}` : "");
     if (keep) viewer.scrollTop += keep.el.getBoundingClientRect().top - viewer.getBoundingClientRect().top - keep.offset;
     if (id === "apa" || id === "citations") void runApa();
     if (id === "comments") drawComments();
+    if (id === "style") drawStyle();
     if (id && focusHeading) {
       toolHeading.focus({ preventScroll: true });
       // With large text the panel sits under the work; bring it into view.
