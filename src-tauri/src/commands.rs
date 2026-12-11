@@ -100,6 +100,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         privacy_status,
         apa_review,
         grammar_check,
+        patterns_check,
         check_list,
         check_save,
         check_delete,
@@ -1456,6 +1457,23 @@ async fn grammar_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::gramma
     let found = tauri::async_runtime::spawn_blocking(move || crate::grammar::check(&paragraphs, style != "none", &checks))
         .await
         .map_err(|_| "The grammar check could not finish reading this paper. Nothing was changed.".to_string())?;
+    with(&state, |p| p.undecided(work_id, found))
+}
+
+/// Writing patterns commonly associated with AI writing and AI editing, for one work file the instructor has not decided on yet. This is
+/// not an AI detector: a pattern can suggest possible AI use but never shows it, and there is no score. Nothing is changed.
+#[tauri::command]
+async fn patterns_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::grammar::Suggested>> {
+    let state = app.state::<AppState>();
+    let paragraphs = with(&state, |p| {
+        let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
+            return Err("Writing patterns reads Word, text and Markdown files.".into());
+        };
+        Ok(paragraphs)
+    })?;
+    let found = tauri::async_runtime::spawn_blocking(move || crate::patterns::check(&paragraphs))
+        .await
+        .map_err(|_| "Writing patterns could not finish reading this paper. Nothing was changed.".to_string())?;
     with(&state, |p| p.undecided(work_id, found))
 }
 

@@ -42,6 +42,8 @@ pub struct Suggested {
     pub catalog_id: Option<String>,
     /// For a check of the course's own: the comment in the course's library it goes with.
     pub comment_id: Option<i64>,
+    /// For a writing pattern: the comment for the student, written by Grade (not a library comment).
+    pub note: Option<String>,
 }
 
 /// A check the instructor can switch on or off: words to look for in each sentence, and the library comment that goes with them.
@@ -183,7 +185,7 @@ pub fn rules() -> &'static HashMap<String, Option<String>> {
 }
 
 /// The passages inside quotation marks. A mark that is never closed quotes nothing.
-fn quoted(cs: &[char]) -> Vec<(usize, usize)> {
+pub(crate) fn quoted(cs: &[char]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut open: Option<(usize, char)> = None;
     for (i, c) in cs.iter().enumerate() {
@@ -200,7 +202,7 @@ fn quoted(cs: &[char]) -> Vec<(usize, usize)> {
     out
 }
 
-fn is_reference_heading(text: &str) -> bool {
+pub(crate) fn is_reference_heading(text: &str) -> bool {
     matches!(text.trim().trim_end_matches(':').to_lowercase().as_str(), "references" | "reference" | "reference list" | "works cited" | "bibliography")
 }
 
@@ -301,7 +303,7 @@ pub fn check(paras: &[Para], serial_comma: bool, checks: &[Check]) -> Vec<Sugges
                 let fix = l.suggestions.first().and_then(|s| fix_for(&cs, start, end, s));
                 // The most particular rule wins where two see the same words, and spelling comes last.
                 let rank = if rule == SPELLING { u8::MAX } else { l.priority.min(u8::MAX - 1) };
-                found.push((rank, Suggested { rule: rule.clone(), paragraph: i, start, end, quote, message: plain(&l.message), fix, catalog_id, comment_id: None }));
+                found.push((rank, Suggested { rule: rule.clone(), paragraph: i, start, end, quote, message: plain(&l.message), fix, catalog_id, comment_id: None, note: None }));
             }
         }
         if sentence {
@@ -311,7 +313,7 @@ pub fn check(paras: &[Para], serial_comma: bool, checks: &[Check]) -> Vec<Sugges
                 }
                 let quote: String = cs[start..end].iter().collect();
                 let message = own_message(c, &quote);
-                found.push((u8::MAX - 1, Suggested { rule: format!("check-{}", c.id.unwrap_or(0)), paragraph: i, start, end, quote, message, fix: None, catalog_id: None, comment_id: c.comment_id }));
+                found.push((u8::MAX - 1, Suggested { rule: format!("check-{}", c.id.unwrap_or(0)), paragraph: i, start, end, quote, message, fix: None, catalog_id: None, comment_id: c.comment_id, note: None }));
             }
         }
         found.sort_by_key(|(rank, s)| (*rank, s.start));

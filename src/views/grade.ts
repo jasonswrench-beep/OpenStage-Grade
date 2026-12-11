@@ -29,7 +29,7 @@ function flatten(r: Rubric): Row[] {
   return rows;
 }
 
-type ToolId = "rubric" | "comments" | "grammar" | "apa" | "style" | "citations" | "feedback" | "ai";
+type ToolId = "rubric" | "comments" | "grammar" | "patterns" | "apa" | "style" | "citations" | "feedback" | "ai";
 /** The panel left open, kept while moving between students in this session; the grading screen first opens with none. */
 let openTool: ToolId | null = null;
 /** Reading size of the student's work, as a share of the text size. */
@@ -476,6 +476,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const grammarOut = h("div", { class: "grammar-findings" });
   /** The file the grammar suggestions shown are for. */
   let grammarFor: number | null = null;
+  const patternsOut = h("div", { class: "grammar-findings patterns-findings" });
+  /** The file the writing patterns shown are for. */
+  let patternsFor: number | null = null;
   let currentWork: WorkFile | null = mine[0] ?? null;
   let currentView: View | null = null;
   /** A locked course's PDF or image, held in memory only; released when another file is shown. */
@@ -523,6 +526,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     findings = null;
     grammarFor = null;
     grammarOut.replaceChildren();
+    patternsFor = null;
+    patternsOut.replaceChildren();
     apaOut.replaceChildren();
     citeOut.replaceChildren();
     fileName.replaceChildren(icon(fileIcon(w)), w ? fileLabel(w, mine.indexOf(w)) : "No work file");
@@ -703,12 +708,37 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       fail(e);
     }
   }
-  function drawGrammar(workId: number, items: Suggested[]): void {
+  // ------------------------------------------------------------------ writing patterns (not an AI detector; runs on this computer)
+  async function runPatterns(again = false): Promise<void> {
+    const w = currentWork;
+    if (!w || currentView?.kind !== "text") {
+      patternsOut.replaceChildren(h("p", { class: "hint" }, w ? "Writing patterns reads .docx, .txt and .md files. This work file is another kind." : "There is no work file to read."));
+      return;
+    }
+    if (patternsFor === w.id && !again) return;
+    patternsFor = w.id;
+    patternsOut.replaceChildren(h("p", { class: "hint" }, "Reading…"));
+    try {
+      const items = await api.patternsCheck(w.id);
+      if (currentWork?.id !== w.id) return;
+      drawGrammar(w.id, items, patternsOut, true);
+      status(`Writing patterns: ${items.length} passage${items.length === 1 ? "" : "s"} to weigh. This is not an AI detector; patterns do not show that AI was used.`);
+    } catch (e) {
+      if (currentWork?.id !== w.id) return;
+      patternsFor = null;
+      patternsOut.replaceChildren();
+      fail(e);
+    }
+  }
+  /** Lists suggestions to decide on one by one: grammar suggestions, or with `patterns`, writing patterns. */
+  function drawGrammar(workId: number, items: Suggested[], out: HTMLElement = grammarOut, patterns = false): void {
     let left = items.length;
     const heading = h("h3", { tabindex: "-1" });
-    const none = h("p", { hidden: true }, "No suggestions left. The check does not find every problem, so your own reading still matters.");
+    const none = h("p", { hidden: true }, patterns
+      ? "No patterns left to weigh. Finding none says nothing either way about AI use."
+      : "No suggestions left. The check does not find every problem, so your own reading still matters.");
     const count = () => {
-      heading.textContent = `${left} suggestion${left === 1 ? "" : "s"}`;
+      heading.textContent = patterns ? `${left} passage${left === 1 ? "" : "s"} to weigh` : `${left} suggestion${left === 1 ? "" : "s"}`;
       none.hidden = left > 0;
     };
     const short = (t: string) => (Array.from(t).length > 60 ? Array.from(t).slice(0, 60).join("") + "…" : t);
@@ -762,6 +792,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
             : lib
               ? h("button", { type: "button", class: "small", title: lib.title, "aria-label": `Insert the comment ${lib.title || name} for “${about}”`, onclick: () => insertComment(lib) }, name ? `Insert ${name}` : "Insert comment")
               : "",
+          // A writing pattern's own comment, which says the pattern does not show AI use.
+          !lib && s.note && paper
+            ? h("button", { type: "button", class: "small", title: s.note, "aria-label": `Comment on “${about}”: ${s.note}`, onclick: act(async () => {
+                await paper!.place(s, { note: s.note! });
+                return `Put a comment beside “${about}”.`;
+              }) }, "Comment")
+            : "",
           h("button", { type: "button", class: "small", "aria-label": `Dismiss the suggestion for “${about}”`, onclick: act(async () => {
             await api.grammarDismiss(workId, s, true);
             return `Dismissed the suggestion for “${about}”.`;
@@ -771,7 +808,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       return li;
     };
     count();
-    grammarOut.replaceChildren(heading, none, h("ol", { class: "findings" }, items.map(item)));
+    out.replaceChildren(heading, none, h("ol", { class: "findings" }, items.map(item)));
   }
 
   // ------------------------------------------------------------------ local AI assist (only when turned on and the model is added)
@@ -953,6 +990,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     h("button", { type: "button", class: "small", onclick: () => runGrammar(true) }, "Check again"),
     grammarOut,
   );
+  const patternsBody = h("div", {},
+    h("p", { class: "notice" }, h("strong", {}, "This is not an AI detector. "),
+      "It points out writing patterns commonly associated with AI writing and AI editing. A pattern can suggest possible AI use; it never shows that a student used AI, and students write this way on their own too. Do not use it as evidence of academic dishonesty."),
+    h("p", { class: "hint" }, "Each passage comes with writing advice you can put on the paper as a comment. There is no score. Choose a passage to see it."),
+    h("button", { type: "button", class: "small", onclick: () => runPatterns(true) }, "Read again"),
+    patternsOut,
+  );
   const citationsBody = h("div", {},
     h("p", { class: "hint" }, "Matches in-text citations and reference entries in both directions. Choose a finding to see its passage."),
     citeOut,
@@ -997,6 +1041,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       ? [{ id: "apa" as const, label: "Style check", icon: "apa-review", body: apaBody }, { id: "citations" as const, label: "Citations", icon: "file-text", body: citationsBody }]
       : style.subject ? [{ id: "style" as const, label: "Style check", icon: "apa-review", body: styleBody }] : []),
     { id: "grammar", label: "Grammar check", icon: "file-text", body: grammarBody },
+    { id: "patterns", label: "Writing patterns", icon: "file-text", body: patternsBody },
     { id: "feedback", label: "Note to student", icon: "edit", body: feedbackBody },
   ];
   if (aiPanel) tools.push({ id: "ai", label: "AI assist", icon: "ai-suggest", body: aiPanel });
@@ -1024,6 +1069,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   function checkShown(): void {
     if (openTool === "apa" || openTool === "citations") void runApa();
     if (openTool === "grammar") void runGrammar();
+    if (openTool === "patterns") void runPatterns();
   }
   function setTool(id: ToolId | null, focusHeading = true): void {
     const keep = anchor();

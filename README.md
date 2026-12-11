@@ -43,6 +43,10 @@ Phase 1:
   `templates/grammar-map.csv` lists the rules it uses and the comment each goes with. It also runs checks of words to look for
   (a sentence that starts with "This" and a verb, or ends with "it", and the course's own), each offering a library comment; they
   are listed on the Comments page and can come from a comments file's Look for and Words columns.
+- Writing patterns (`src-tauri/src/patterns.rs`): passages written in ways commonly associated with AI writing and AI editing, such as
+  chat-tool leftovers, stock phrases, claims about research with no citation, and sentences all the same length. It is not an AI
+  detector: a pattern can suggest possible AI use but never shows it, there is no score, and it must not be used as evidence of
+  academic dishonesty. Each passage comes with writing advice the instructor can put on the paper as a comment.
 - Comments and tracked edits on Word papers, right on the page: comments in a margin, edits in the text.
 
 From Phase 2, already in:

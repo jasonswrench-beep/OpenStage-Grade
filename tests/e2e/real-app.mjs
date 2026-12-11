@@ -88,7 +88,7 @@ function makeInbox() {
     ["word/styles.xml", `${x}<w:styles ${W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style></w:styles>`],
   ]));
   docx("Lovelace_Ada_paper.docx", bodyOf(lines));
-  docx("Lovelace_Ada_grammar.docx", bodyOf(["She could of finished early.", "Most students sleep less then they need.", "The data came from an university in Ohio.", "The teacher recieved an award.", "This shows a clear trend.", "They changed it."]));
+  docx("Lovelace_Ada_grammar.docx", bodyOf(["She could of finished early.", "Most students sleep less then they need.", "The data came from an university in Ohio.", "The teacher recieved an award.", "This shows a clear trend.", "They changed it.", "Studies show that sleep helps memory."]));
   // 20 seconds of a 440 Hz tone.
   const rate = 16000, n = rate * 20, wav = Buffer.alloc(44 + n * 2);
   wav.write("RIFF", 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
@@ -469,7 +469,7 @@ async function run() {
   await invoke("assignment_update", { assignment: { ...asMla, style: "none" } });
   await openGrading("Ada Lovelace");
   const noRail = await railNames();
-  check("An assignment with no style has no style button", noRail.length === 4 && !noRail.includes("Style check"), JSON.stringify(noRail));
+  check("An assignment with no style has no style button", noRail.length === 5 && !noRail.includes("Style check"), JSON.stringify(noRail));
   // A professional APA 7 paper is checked as one.
   await invoke("assignment_update", { assignment: { ...asMla, style: "apa7pro" } });
   const adaFile = (await invoke("work_list", { assignmentId: a.id })).find((w) => w.studentId === id.Ada).id;
@@ -524,6 +524,18 @@ async function run() {
   for (let k = 0; k < 3; k++) await gPress(0, "Dismiss");
   check("After the last suggestion the panel says so and keeps focus", await js("document.querySelector('.grammar-findings').innerText.includes('No suggestions left') && document.activeElement.textContent === '0 suggestions'"));
   check("Nothing marked hidden is showing (Grammar check)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+  // Writing patterns, on the same file: says it is not an AI detector, and offers advice that says a pattern shows nothing.
+  await railOpen("Writing patterns");
+  await settle("document.querySelectorAll('.patterns-findings li').length > 0 || document.querySelector('.patterns-findings')?.innerText.includes('No patterns')", 30000);
+  const p0 = await js("return [...document.querySelectorAll('.patterns-findings li')].map(l=>l.textContent)");
+  check("Writing patterns says plainly that it is not an AI detector", await js("[...document.querySelectorAll('.tool-content .notice')].some(n=>n.offsetParent && n.textContent.startsWith('This is not an AI detector.') && n.textContent.includes('academic dishonesty'))"));
+  check("Writing patterns finds a claim about research with no citation", p0.length === 1 && p0[0].startsWith("“Studies show”") && p0[0].includes("no citation"), JSON.stringify(p0));
+  await js("[...document.querySelector('.patterns-findings li').querySelectorAll('button')].find(x=>x.textContent==='Comment').click(), 1");
+  await wait(700);
+  check("Its comment goes on the paper and says the pattern does not show AI use", (await invoke("mark_list", { workId: gw.id })).some((m) => m.quote === "Studies show" && m.note.startsWith("This type of writing is commonly associated with AI writing and AI editing. That does not show that AI was used.")));
+  check("After the last pattern the panel says finding none proves nothing", await js("document.querySelector('.patterns-findings').innerText.includes('says nothing either way')"));
+  check("Nothing marked hidden is showing (Writing patterns)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+  await railOpen("Grammar check");
   await js("document.querySelector('.file-tabs button').click(), 1");
   await settle("document.querySelectorAll('.grammar-findings li').length > 0", 30000);
   check("Another file opened beside the panel is checked too", (await gItems()).length > 0);

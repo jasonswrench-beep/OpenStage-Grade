@@ -28,6 +28,8 @@ Third-party components built into the program (permissive licences, except the M
   encoding_rs (MIT or Apache 2.0, with WHATWG data under BSD 3-Clause); regex in the app as well as the APA review
 - @tauri-apps/api and @tauri-apps/plugin-dialog (MIT or Apache 2.0)
 
+The word and phrase lists in Writing patterns (src-tauri/src/patterns.rs) draw on the avoid-ai-writing skill by Conor Bronsdon (MIT).
+
 The optional AI model, Qwen3.5 4B by the Qwen team at Alibaba Cloud (Apache License 2.0), in the 4-bit GGUF file made by
 Unsloth, is not shipped with the app. The user
 downloads it from its Hugging Face page and adds it in Settings.

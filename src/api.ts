@@ -87,7 +87,7 @@ export interface AiSuggestion { criterionId: number; subrowId: number; levelId: 
 export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number; apaHeld: number }
 export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
 /** A grammar suggestion: a passage, what may be wrong, and a correction, a Grammar comment or both. Offsets count characters. */
-export interface Suggested { rule: string; paragraph: number; start: number; end: number; quote: string; message: string; fix: { start: number; end: number; quote: string; replacement: string } | null; catalogId: string | null; commentId: number | null }
+export interface Suggested { rule: string; paragraph: number; start: number; end: number; quote: string; message: string; fix: { start: number; end: number; quote: string; replacement: string } | null; catalogId: string | null; commentId: number | null; note: string | null }
 /** A check the grammar check runs: words to look for, and the library comment it suggests. Built-in ones can be switched off, not deleted. */
 export interface Check { id: number | null; kind: string; words: string; commentId: number | null; builtin: string | null; enabled: boolean }
 /** What a check looks for, worded as in the comments template's Look for column. */
@@ -210,6 +210,8 @@ export const api = {
 
   apaReview: (workId: number) => invoke<Finding[]>("apa_review", { workId }),
   grammarCheck: (workId: number) => invoke<Suggested[]>("grammar_check", { workId }),
+  /** Writing patterns commonly associated with AI writing and AI editing. Not an AI detector: patterns suggest, never show, AI use. */
+  patternsCheck: (workId: number) => invoke<Suggested[]>("patterns_check", { workId }),
   grammarDismiss: (workId: number, s: Suggested, on: boolean) => invoke<void>("grammar_dismiss", { workId, rule: s.rule, paragraph: s.paragraph, start: s.start, end: s.end, on }),
   apaPalette: () => invoke<PaletteComment[]>("apa_palette"),
 
