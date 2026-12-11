@@ -175,7 +175,7 @@ mod tests {
         let codes: HashSet<String> = apa7::palette().into_iter().map(|p| p.code).collect();
         for (code, id) in palette_map() {
             assert!(codes.contains(code), "{code} is an APA review code");
-            assert_eq!(get(id).map(|e| e.subject.as_str()), Some("APA Style"), "{code} maps to an APA Style comment");
+            assert!(matches!(get(id).map(|e| e.subject.as_str()), Some("APA Style" | "Grammar")), "{code} maps to an APA Style or Grammar comment");
         }
         assert_eq!(palette_map().get("apa-missing-ref").map(String::as_str), Some("APA-115"));
         assert_eq!(palette_map().get("apa-uncited-ref").map(String::as_str), Some("APA-116"));

@@ -88,7 +88,7 @@ function makeInbox() {
     ["word/styles.xml", `${x}<w:styles ${W}><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style><w:style w:type="paragraph" w:styleId="Heading1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/><w:rPr><w:b/></w:rPr></w:style></w:styles>`],
   ]));
   docx("Lovelace_Ada_paper.docx", bodyOf(lines));
-  docx("Lovelace_Ada_grammar.docx", bodyOf(["She could of finished early.", "Most students sleep less then they need.", "The data came from an university in Ohio.", "The teacher recieved an award."]));
+  docx("Lovelace_Ada_grammar.docx", bodyOf(["She could of finished early.", "Most students sleep less then they need.", "The data came from an university in Ohio.", "The teacher recieved an award.", "This shows a clear trend.", "They changed it."]));
   // 20 seconds of a 440 Hz tone.
   const rate = 16000, n = rate * 20, wav = Buffer.alloc(44 + n * 2);
   wav.write("RIFF", 0); wav.writeUInt32LE(36 + n * 2, 4); wav.write("WAVEfmt ", 8); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20);
@@ -427,8 +427,8 @@ async function run() {
   await js("document.querySelector('h1').textContent = 'reloading', 1");
   await key("4", "alt");
   await settle("document.querySelector('h1')?.textContent === 'Comment library' && document.querySelectorAll('main select').length > 0", 15000);
-  await js("const s=[...document.querySelectorAll('main select')][0]; s.value='s:Argument'; s.dispatchEvent(new Event('change')); return 1");
-  check("A built-in comment edited for the course says so in words and can be restored", await js("const t=document.querySelector('main tbody').innerText; return t.includes('Edited for this course') && t.includes('Restore the built-in text')"));
+  await js("const s=document.querySelector('.lib-filters select'); s.value='s:Argument'; s.dispatchEvent(new Event('change')); return 1");
+  check("A built-in comment edited for the course says so in words and can be restored", await js("const t=[...document.querySelectorAll('main tbody')].at(-1).innerText; return t.includes('Edited for this course') && t.includes('Restore the built-in text')"));
   check("Built-in comments offer no Delete", await js("return ![...document.querySelectorAll('main tbody tr')].some(r=>r.innerText.includes('ARG-001') && [...r.querySelectorAll('button')].some(b=>b.textContent==='Delete'))"));
 
   // A Markdown paper typed one paragraph per line.
@@ -497,8 +497,9 @@ async function run() {
   const gItems = () => js("return [...document.querySelectorAll('.grammar-findings li')].map(l=>l.textContent)");
   await settle("document.querySelectorAll('.grammar-findings li').length > 0", 30000);
   const g0 = await gItems();
-  check("Grammar check lists each slip with a correction, and changes nothing by itself", g0.length === 4 && ["could have", "than", "a", "received"].every((w, i) => g0[i].includes(`Suggested: ${w}`)) && (await invoke("mark_list", { workId: gw.id })).length === 0, JSON.stringify(g0));
+  check("Grammar check lists each slip with a correction, and changes nothing by itself", g0.length === 6 && ["could have", "than", "a", "received"].every((w, i) => g0[i].includes(`Suggested: ${w}`)) && (await invoke("mark_list", { workId: gw.id })).length === 0, JSON.stringify(g0));
   const gPress = async (i, name) => { await js(`const b=[...document.querySelectorAll('.grammar-findings li')][${i}].querySelectorAll('button'); [...b].find(x=>x.textContent.startsWith(${JSON.stringify(name)})).click(); return 1`); await wait(700); };
+  check("The built-in checks find a vague “This” and a sentence ending in “it”, each with its Grammar comment", g0[4].startsWith("“This shows”") && g0[4].includes("Comment GR-017") && g0[5].startsWith("“it”") && g0[5].includes("Comment GR-016"), JSON.stringify(g0.slice(4)));
   await gPress(0, "“could of”");
   check("Choosing a grammar passage selects it on the paper", (await js("getSelection().toString()")) === "could of", await js("getSelection().toString()"));
   await gPress(0, "Make the edit");
@@ -509,18 +510,33 @@ async function run() {
   const gr123 = (await invoke("comment_list")).find((c) => c.catalogId === "GR-123");
   check("Comment puts the Grammar comment beside the words, byte for byte, and counts one use", gMarks.some((m) => m.quote === "then" && m.note === gr123.text && m.replacement === null) && gr123.uses === 1, JSON.stringify(gMarks));
   await gPress(0, "Dismiss");
+  // A check of the course's own, offering one of its own comments.
+  const thesisId = (await invoke("comment_list")).find((c) => c.code === "thesis").id;
+  const ownCheck = await invoke("check_save", { check: { id: null, kind: "phrase", words: "clear trend", commentId: thesisId, builtin: null, enabled: true } });
   await click(".tool-content button", "Check again");
-  await settle("document.querySelectorAll('.grammar-findings li').length === 1", 30000);
+  await settle("document.querySelectorAll('.grammar-findings li').length === 4", 30000);
   const g1 = await gItems();
-  check("Settled and dismissed suggestions stay away when the paper is checked again", g1.length === 1 && g1[0].includes("received"), JSON.stringify(g1));
-  await gPress(0, "Dismiss");
+  check("Settled and dismissed suggestions stay away when the paper is checked again", g1.length === 4 && g1[0].includes("received"), JSON.stringify(g1));
+  check("A check of the course's own offers its own comment by shortcut", g1[2].startsWith("“clear trend”") && g1[2].includes("Comment /thesis"), JSON.stringify(g1));
+  await gPress(2, "Comment /thesis");
+  check("Its comment goes beside the words, byte for byte", (await invoke("mark_list", { workId: gw.id })).some((m) => m.quote === "clear trend" && m.note === thesis));
+  for (let k = 0; k < 3; k++) await gPress(0, "Dismiss");
   check("After the last suggestion the panel says so and keeps focus", await js("document.querySelector('.grammar-findings').innerText.includes('No suggestions left') && document.activeElement.textContent === '0 suggestions'"));
   check("Nothing marked hidden is showing (Grammar check)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
   await js("document.querySelector('.file-tabs button').click(), 1");
   await settle("document.querySelectorAll('.grammar-findings li').length > 0", 30000);
   check("Another file opened beside the panel is checked too", (await gItems()).length > 0);
-  await click("header button", "Assignments");
-  await wait(500);
+  await click("header button", "Comment library");
+  await settle("document.querySelector('#checks-heading') !== null");
+  const checkRows = await js("return [...document.querySelectorAll('section[aria-labelledby=checks-heading] tbody tr')].map(r=>[r.querySelector('select').value, r.querySelector('input[type=text]').value, !!r.querySelector('button.danger')])");
+  check("The Comments page lists the built-in checks (no Delete) and the course's own", checkRows.length === 5 && checkRows.slice(0, 4).every((r) => !r[2]) && checkRows[4][0] === "phrase" && checkRows[4][1] === "clear trend" && checkRows[4][2], JSON.stringify(checkRows));
+  await js("document.querySelector('input[aria-label=\"Use check 1\"]').click(), 1");
+  await wait(600);
+  check("Switching a built-in check off is saved", (await invoke("check_list"))[0].enabled === false);
+  await js("document.querySelector('input[aria-label=\"Use check 1\"]').click(), 1");
+  await wait(600);
+  check("Nothing marked hidden is showing (Comments page)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+  await invoke("check_delete", { id: ownCheck.id });
   await invoke("work_remove", { id: gw.id });
 
   // Exports.

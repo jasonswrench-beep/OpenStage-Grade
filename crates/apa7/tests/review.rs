@@ -54,7 +54,7 @@ fn planted_errors_fire_exactly_where_expected() {
             .position(|x| x.text.starts_with(start))
             .unwrap_or_else(|| panic!("no paragraph starting {start}"))
     };
-    let expected: Vec<(&str, usize, &str)> = vec![
+    let mut expected: Vec<(&str, usize, &str)> = vec![
         ("cite.parenthetical-and", p("Researchers have"), "and"),
         ("cite.narrative-ampersand", p("Researchers have"), "&"),
         ("cite.et-al-format", p("One team"), "et al"),
@@ -109,6 +109,8 @@ fn planted_errors_fire_exactly_where_expected() {
         ("ref.retrieved-from", p("Tanaka, H."), "Retrieved from"),
         ("ref.missing-year", p("Vance, T."), "Vance, T."),
     ];
+    // Every page range in the reference list is typed with a hyphen.
+    expected.extend((p("Abara, N.")..=p("Vance, T.")).filter(|i| doc.paragraphs[*i].text.contains(char::is_numeric) && doc.paragraphs[*i].text.contains("-")).map(|i| ("prose.range-dash", i, "-")));
     let mut actual: Vec<(&str, usize, String)> = fs
         .iter()
         .map(|f| {
@@ -270,7 +272,7 @@ fn formatted(bad: bool) -> Document {
                 p.bold = Some(false);
             }
         }),
-        para("Okonkwo, B. (2018). Reading in transit. Journal of Commuter Studies, 3(2), 14-29. https://doi.org/10.5555/jcs.2018.032", |p| {
+        para("Okonkwo, B. (2018). Reading in transit. Journal of Commuter Studies, 3(2), 14–29. https://doi.org/10.5555/jcs.2018.032", |p| {
             p.first_line_indent_twips = None;
             p.hanging_indent_twips = Some(if bad { 0 } else { 720 });
         }),
@@ -421,7 +423,7 @@ fn reference_entries_split_across_lines_are_joined() {
         &["See the earlier report (Okeke & Brandt, 2016)."],
         &[
             "Okeke, A., & Brandt, S. (2016). A long title that wrapped onto",
-            "a second line in the source file. Journal of Examples, 4(1), 1-9.",
+            "a second line in the source file. Journal of Examples, 4(1), 1–9.",
             "https://doi.org/10.5555/je.2016.041",
         ],
     );
@@ -460,7 +462,7 @@ fn varied_citation_forms_match() {
     let doc = doc_with_refs(
         &[
             "In Halloran (2020), the idea first appears. According to the National Council on Rest (2018), it holds.",
-            "The work of van der Berg (2019) extends it, and Halloran et al.'s (2021) replication agrees (Halloran et al., 2021, pp. 4-5).",
+            "The work of van der Berg (2019) extends it, and Halloran et al.'s (2021) replication agrees (Halloran et al., 2021, pp. 4–5).",
             "Two newer sources agree (Ostrowski, n.d.; Ostrowski, in press; see also NCR, 2018).",
         ],
         &[
@@ -490,6 +492,7 @@ fn fixes_only_where_certain() {
             "cite.parenthetical-and" => assert_eq!((was.as_str(), fix.as_str()), ("and", "&")),
             "cite.et-al-format" => assert_eq!(fix, "et al."),
             "refs.label" => assert_eq!(fix, "References"),
+            "prose.range-dash" => assert_eq!((was.as_str(), fix.as_str()), ("-", "–")),
             "ref.doi-format" => {
                 assert!(fix.starts_with("https://doi.org/10."), "{fix}");
                 assert!(was.contains(&fix["https://doi.org/".len()..]), "{was} -> {fix}");
@@ -567,4 +570,15 @@ fn page_headers_are_checked_only_where_the_paper_has_pages() {
 fn a_student_paper_without_a_title_page_is_told_so_once() {
     let doc = Document::from_text(FALSE_POS);
     assert_eq!(kind_rules(&doc, &STUDENT), ["paper.title-page"]);
+}
+
+#[test]
+fn only_number_ranges_need_an_en_dash() {
+    let doc = Document::from_text(
+        "Title\nAuthor\nTitle\nDuring COVID-19, on 2020-01-15, scores on the MMPI-2 rose (Lee, 2020, pp. 12-18), see https://doi.org/10.1037/abc-123 and 555-123-4567.",
+    );
+    let got: Vec<_> = review(&doc).into_iter().filter(|f| f.rule == "prose.range-dash").collect();
+    assert_eq!(got.len(), 1, "{got:?}");
+    let text: Vec<char> = doc.paragraphs[3].text.chars().collect();
+    assert_eq!(text[got[0].start.unwrap() - 2..got[0].end.unwrap() + 2].iter().collect::<String>(), "12-18");
 }

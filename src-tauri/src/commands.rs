@@ -100,6 +100,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         privacy_status,
         apa_review,
         grammar_check,
+        check_list,
+        check_save,
+        check_delete,
         grammar_dismiss,
         apa_palette,
         blind_codes,
@@ -740,15 +743,25 @@ fn comment_duplicates(state: State<AppState>) -> Result<Vec<DuplicatePair>> {
 /// file without such a table gives one comment per paragraph. Every sheet of a workbook is read, and the heading row may sit below notes.
 /// Text is kept exactly as it is in the file. Comments already in the library are skipped. A problem found in the file stops the import
 /// before anything is added.
+#[derive(Serialize, Debug, Default, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCount {
+    comments: usize,
+    /// Checks for the grammar check, from Look for and Words columns.
+    checks: usize,
+}
+
 #[tauri::command]
-fn comment_import(state: State<AppState>, path: String) -> Result<usize> {
+fn comment_import(state: State<AppState>, path: String) -> Result<ImportCount> {
     let tables = comment_tables(Path::new(&path))?;
     with(&state, |p| {
         let tx = p.conn.unchecked_transaction().map_err(project::err)?;
-        let mut n = 0;
+        let mut n = ImportCount::default();
         let many = tables.len() > 1;
         for (sheet, table) in &tables {
-            n += import_comments_from(p, table, None, if many { Some(sheet.as_str()) } else { None })?;
+            let got = import_with_checks(p, table, None, if many { Some(sheet.as_str()) } else { None })?;
+            n.comments += got.comments;
+            n.checks += got.checks;
         }
         tx.commit().map_err(project::err)?;
         Ok(n)
@@ -805,6 +818,12 @@ fn slug(s: &str) -> String {
 /// As `import_comments`, for a table whose heading row may sit below notes. `sheet` names the source in messages and, for a workbook of
 /// several sheets, becomes a subject tag. Duplicate codes in the file are reported (with sheet and rows) before anything is written.
 fn import_comments_from(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>, sheet: Option<&str>) -> Result<usize> {
+    Ok(import_with_checks(p, table, rubric, sheet)?.comments)
+}
+
+/// As `import_comments_from`, also adding a grammar check for each row with Look for and Words filled in (tied to that row's comment,
+/// which may already be in the library).
+fn import_with_checks(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>, sheet: Option<&str>) -> Result<ImportCount> {
     let where_ = sheet.map(|s| format!(" on sheet {s}")).unwrap_or_default();
     let head = heading_row(table).ok_or_else(|| format!("The comments need a column headed Text, Comment or Student comment{where_}."))?;
     let headers: Vec<String> = table[head].iter().map(|h| norm_heading(h)).collect();
@@ -815,25 +834,54 @@ fn import_comments_from(p: &Project, table: &[Vec<String>], rubric: Option<&Rubr
     let (code_col, title_col, tags_col) = (col(&["code", "shortcut", "id"]), col(&["title", "issue", "name"]), col(&["tags", "tag"]));
     let (section_col, subject_col) = (col(&["section"]), col(&["subject"]));
     let (crit_col, level_col) = (col(&["criterion", "criteria"]), col(&["level", "rating"]));
+    let (look_col, words_col) = (col(&["look for", "check"]), col(&["words", "words to look for"]));
     let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
     // Check the whole file first.
     let mut codes: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for (i, r) in rows.iter().enumerate() {
         let line = head + i + 2;
         let code = code_col.and_then(|c| r.get(c)).map(|c| c.trim().trim_start_matches('/').to_lowercase()).unwrap_or_default();
-        if code.is_empty() || r.get(text_col).is_none_or(|t| t.trim().is_empty()) {
+        if r.get(text_col).is_none_or(|t| t.trim().is_empty()) {
+            continue;
+        }
+        let look = look_col.and_then(|c| r.get(c)).map(|s| s.trim().to_string()).unwrap_or_default();
+        let words = words_col.and_then(|c| r.get(c)).map(|s| s.trim().to_string()).unwrap_or_default();
+        if !look.is_empty() && crate::grammar::kind_from_label(&look).is_none() {
+            let kinds: Vec<&str> = crate::grammar::KINDS.iter().map(|k| k.1).collect();
+            return Err(format!("Row {line}{where_}: Look for says \"{look}\". Use one of: {}. Nothing was imported.", kinds.join("; ")));
+        }
+        if look.is_empty() != crate::grammar::phrases(&words).is_empty() {
+            return Err(format!("Row {line}{where_}: fill in both Look for and Words, or leave both empty. Nothing was imported."));
+        }
+        if code.is_empty() {
             continue;
         }
         if let Some(first) = codes.insert(code.clone(), line) {
             return Err(format!("Rows {first} and {line}{where_} both use the code {code}. Nothing was imported."));
         }
     }
-    let mut existing: Vec<String> = p.comment_list()?.into_iter().map(|c| c.text).collect();
-    let mut n = 0;
+    let mut existing: Vec<(String, i64)> = p.comment_list()?.into_iter().filter_map(|c| Some((c.text, c.id?))).collect();
+    let mut checks = p.check_list()?;
+    let mut n = ImportCount::default();
     for r in rows {
         let get = |i: Option<usize>| i.and_then(|i| r.get(i)).cloned().unwrap_or_default();
         let text = get(Some(text_col));
-        if text.trim().is_empty() || existing.contains(&text) {
+        if text.trim().is_empty() {
+            continue;
+        }
+        // A check for a comment the library has: tie it to that comment.
+        let mut add_check = |comment_id: i64| -> Result<()> {
+            let Some(kind) = crate::grammar::kind_from_label(&get(look_col)) else { return Ok(()) };
+            let words = get(words_col).trim().to_string();
+            if checks.iter().any(|c| c.kind == kind && c.words.eq_ignore_ascii_case(&words) && c.comment_id == Some(comment_id)) {
+                return Ok(());
+            }
+            checks.push(p.check_save(&crate::grammar::Check { kind: kind.into(), words, comment_id: Some(comment_id), enabled: true, ..Default::default() })?);
+            n.checks += 1;
+            Ok(())
+        };
+        if let Some((_, id)) = existing.iter().find(|e| e.0 == text) {
+            add_check(*id)?;
             continue;
         }
         let mut tags: Vec<String> = get(tags_col).split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
@@ -858,13 +906,18 @@ fn import_comments_from(p: &Project, table: &[Vec<String>], rubric: Option<&Rubr
                 }
             }
         }
-        if p.comment_save(&c).is_err() {
-            // A code already in use (or one with spaces): keep the comment, drop the code.
-            c.code.clear();
-            p.comment_save(&c)?;
-        }
-        existing.push(text);
-        n += 1;
+        let saved = match p.comment_save(&c) {
+            Ok(s) => s,
+            Err(_) => {
+                // A code already in use (or one with spaces): keep the comment, drop the code.
+                c.code.clear();
+                p.comment_save(&c)?
+            }
+        };
+        let id = saved.id.ok_or("The comment was not saved.")?;
+        add_check(id)?;
+        existing.push((text, id));
+        n.comments += 1;
     }
     Ok(n)
 }
@@ -942,12 +995,13 @@ fn sample_file(kind: String, path: String) -> Result<()> {
     let (sheet, note, table) = match kind.as_str() {
         "comments" => (
             "Comment library",
-            "One comment per row. Text is needed; Code (a short word to find it by), Title and Tags are optional. Text is kept exactly as typed. Delete these sample rows and add your own, then import the file.",
+            "One comment per row. Text is needed; Code (a short word to find it by), Title and Tags are optional. Text is kept exactly as typed. To have the grammar check suggest a comment, fill in Look for (Sentence starts with; Sentence starts with, then a verb; Sentence ends with; Word or phrase) and Words (separate several with semicolons). Delete these sample rows and add your own, then import the file.",
             t(&[
-                &["Code", "Title", "Text", "Tags"],
-                &["thesis", "Thesis is vague", "Your thesis names a topic but not a claim. Finish the sentence \"In this paper I argue that...\"", "thesis"],
-                &["cite", "Cite sources", "Add an in-text citation (author, year) for every idea that comes from a source.", "apa,sources"],
-                &["reading", "Uses the reading", "Your examples from this week's reading show close, careful engagement with the material.", "praise"],
+                &["Code", "Title", "Text", "Tags", "Look for", "Words"],
+                &["thesis", "Thesis is vague", "Your thesis names a topic but not a claim. Finish the sentence \"In this paper I argue that...\"", "thesis", "", ""],
+                &["cite", "Cite sources", "Add an in-text citation (author, year) for every idea that comes from a source.", "apa,sources", "", ""],
+                &["reading", "Uses the reading", "Your examples from this week's reading show close, careful engagement with the material.", "praise", "", ""],
+                &["utilize", "Plain words", "Use \"use\" here. \"Utilize\" adds length without adding meaning.", "word choice", "Word or phrase", "utilize; utilization"],
             ]),
         ),
         "rubric" => (
@@ -989,9 +1043,19 @@ fn write_table(p: &Path, sheet: &str, note: &str, table: &crate::office::Table) 
 /// Exports the library as CSV, Excel or Word, by the file's extension.
 #[tauri::command]
 fn comment_export(state: State<AppState>, path: String) -> Result<usize> {
-    let comments = with(&state, |p| p.comment_list())?;
-    let mut table: crate::office::Table = vec![["Code", "Title", "Text", "Tags", "Uses"].iter().map(|s| s.to_string()).collect()];
-    table.extend(comments.iter().map(|c| vec![c.code.clone(), c.title.clone(), c.text.clone(), c.tags.clone(), c.uses.to_string()]));
+    let (comments, checks) = with(&state, |p| Ok((p.comment_list()?, p.check_list()?)))?;
+    let mut table: crate::office::Table = vec![["Code", "Title", "Text", "Tags", "Uses", "Look for", "Words"].iter().map(|s| s.to_string()).collect()];
+    // A comment with several checks is written once for each; importing the file brings the comment in once, with every check.
+    for c in &comments {
+        let row = || vec![c.code.clone(), c.title.clone(), c.text.clone(), c.tags.clone(), c.uses.to_string()];
+        let mine: Vec<_> = checks.iter().filter(|k| k.comment_id.is_some() && k.comment_id == c.id && k.enabled).collect();
+        if mine.is_empty() {
+            table.push([row(), vec![String::new(), String::new()]].concat());
+        }
+        for k in mine {
+            table.push([row(), vec![crate::grammar::kind_label(&k.kind).into(), k.words.clone()]].concat());
+        }
+    }
     let p = Path::new(&path);
     match work::kind_of(p).as_str() {
         "xlsx" => crate::office::write_xlsx(p, "Comment library", &table)?,
@@ -1383,16 +1447,31 @@ fn apa_review(state: State<AppState>, work_id: i64) -> Result<Vec<apa7::Finding>
 #[tauri::command]
 async fn grammar_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::grammar::Suggested>> {
     let state = app.state::<AppState>();
-    let (paragraphs, style) = with(&state, |p| {
+    let (paragraphs, style, checks) = with(&state, |p| {
         let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
             return Err("The grammar check reads Word, text and Markdown files.".into());
         };
-        Ok((paragraphs, p.assignment_get(p.work_get(work_id)?.assignment_id)?.style))
+        Ok((paragraphs, p.assignment_get(p.work_get(work_id)?.assignment_id)?.style, p.check_list()?))
     })?;
-    let found = tauri::async_runtime::spawn_blocking(move || crate::grammar::check(&paragraphs, style != "none"))
+    let found = tauri::async_runtime::spawn_blocking(move || crate::grammar::check(&paragraphs, style != "none", &checks))
         .await
         .map_err(|_| "The grammar check could not finish reading this paper. Nothing was changed.".to_string())?;
     with(&state, |p| p.undecided(work_id, found))
+}
+
+#[tauri::command]
+fn check_list(state: State<AppState>) -> Result<Vec<crate::grammar::Check>> {
+    with(&state, |p| p.check_list())
+}
+
+#[tauri::command]
+fn check_save(state: State<AppState>, check: crate::grammar::Check) -> Result<crate::grammar::Check> {
+    with(&state, |p| p.check_save(&check))
+}
+
+#[tauri::command]
+fn check_delete(state: State<AppState>, id: i64) -> Result<()> {
+    with(&state, |p| p.check_delete(id))
 }
 
 #[tauri::command]
@@ -1807,7 +1886,11 @@ mod tests {
                     rows
                 }
             };
-            assert_eq!(import_comments(&p, &table, None).unwrap(), 3, "{ext}");
+            assert_eq!(import_with_checks(&p, &table, None, None).unwrap(), ImportCount { comments: 4, checks: 1 }, "{ext}");
+            let mine = p.check_list().unwrap().into_iter().find(|c| c.builtin.is_none()).unwrap();
+            assert_eq!((mine.kind.as_str(), mine.words.as_str()), ("phrase", "utilize; utilization"), "{ext}");
+            // Importing again adds nothing.
+            assert_eq!(import_with_checks(&p, &table, None, None).unwrap(), ImportCount::default(), "{ext}");
         }
     }
 

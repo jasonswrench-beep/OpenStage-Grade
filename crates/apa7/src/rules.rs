@@ -263,6 +263,12 @@ pub(crate) const RULES: &[RuleInfo] = &[
     ),
     // Prose.
     r(
+        "prose.range-dash",
+        Warning,
+        "apa-range-dash",
+        "Hyphen between the numbers of a range, where an en dash belongs.",
+    ),
+    r(
         "prose.numeral-start",
         Note,
         "apa-numeral-start",

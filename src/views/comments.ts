@@ -3,7 +3,7 @@
 // exactly as written, with shortcut codes, tags, ties to a criterion level, usage counts, near-duplicate flags, version history, and CSV
 // import and export. A course may edit its copy of a built-in comment; the shipped text can always be restored.
 
-import { api, type Comment, type Rubric } from "../api.ts";
+import { api, CHECK_KINDS, type Check, type Comment, type Rubric } from "../api.ts";
 import { matches } from "../logic.ts";
 import { go } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickSave, status, empty } from "../ui.ts";
@@ -78,8 +78,87 @@ export async function editComment(c: Comment | null, after: () => void, initialT
   await dialog(cm.id ? "Edit comment" : "New comment", body, actions);
 }
 
+/** How a comment is named in the checks list: its ID or shortcut, then its title or opening words. */
+const commentName = (c: Comment) => `${c.catalogId ?? (c.code ? "/" + c.code : "")} ${c.title || c.text.slice(0, 50)}`.trim();
+
+/** The checks the grammar check runs, each tied to a comment: the built-in ones (switch off, not delete) and the course's own. */
+function checksSection(checks: Check[], comments: Comment[], refresh: () => void): HTMLElement {
+  const commentSelect = (chosen: number | null, label: string) =>
+    h("select", { "aria-label": label },
+      h("option", { value: "" }, "(no comment)"),
+      comments.map((c) => h("option", { value: String(c.id), selected: c.id === chosen }, commentName(c))));
+  const kindSelect = (chosen: string, label: string) =>
+    h("select", { "aria-label": label }, CHECK_KINDS.map((k) => h("option", { value: k.id, selected: k.id === chosen }, k.label)));
+  const save = async (c: Check, said: string) => {
+    try {
+      await api.checkSave(c);
+      status(said);
+    } catch (e) {
+      fail(e);
+      refresh();
+    }
+  };
+  const rows = checks.map((c, i) => {
+    const n = `check ${i + 1}`;
+    const on = h("input", { type: "checkbox", checked: c.enabled, "aria-label": `Use ${n}` });
+    const kind = kindSelect(c.kind, `Looks for, ${n}`);
+    const words = h("input", { type: "text", value: c.words, "aria-label": `Words, ${n}`, spellcheck: "false" });
+    const comment = commentSelect(c.commentId, `Comment to suggest, ${n}`);
+    const now = (): Check => ({ ...c, enabled: on.checked, kind: kind.value, words: words.value, commentId: comment.value ? Number(comment.value) : null });
+    on.addEventListener("change", () => save(now(), on.checked ? `Check ${i + 1} is on.` : `Check ${i + 1} is off.`));
+    kind.addEventListener("change", () => save(now(), `Check ${i + 1} saved.`));
+    words.addEventListener("change", () => save(now(), `Check ${i + 1} saved.`));
+    comment.addEventListener("change", () => save(now(), `Check ${i + 1} saved.`));
+    return h("tr", {},
+      h("td", {}, on),
+      h("td", {}, kind, c.builtin ? h("span", { class: "hint" }, " Comes with Grade") : ""),
+      h("td", {}, words),
+      h("td", {}, comment),
+      h("td", { class: "actions" }, c.builtin ? "" : h("button", {
+        type: "button", class: "small danger", "aria-label": `Delete ${n}`,
+        onclick: async () => {
+          if (!(await confirmAction("Delete this check? Its comment stays in the library."))) return;
+          try {
+            await api.checkDelete(c.id!);
+            status("Check deleted.");
+            refresh();
+          } catch (e) { fail(e); }
+        },
+      }, "Delete")),
+    );
+  });
+  const add = async () => {
+    const kind = kindSelect("phrase", "Looks for");
+    const words = h("input", { type: "text", spellcheck: "false" });
+    const comment = commentSelect(null, "Comment to suggest");
+    await dialog("New check", h("div", {},
+      field("Looks for", kind),
+      field("Words", words, "Separate several with semicolons, for example: in conclusion; utilize. Case does not matter."),
+      field("Comment to suggest", comment, "Grammar check offers this comment where the words are found."),
+    ), [
+      { label: "Save", primary: true, run: async () => {
+        await api.checkSave({ id: null, kind: kind.value, words: words.value, commentId: comment.value ? Number(comment.value) : null, builtin: null, enabled: true });
+        status("Check added. Grammar check uses it from now on.");
+        refresh();
+      } },
+      { label: "Cancel", run: () => undefined },
+    ]);
+  };
+  return h("section", { "aria-labelledby": "checks-heading" },
+    h("h2", { id: "checks-heading" }, "Checks for Grammar check"),
+    h("p", { class: "hint" }, "Grammar check also looks for these words in each paper and offers the comment beside them. Switch off any you do not want. A comments file can add checks too: fill in its Look for and Words columns."),
+    h("div", { class: "table-wrap" },
+      h("table", { class: "data" },
+        h("thead", {}, h("tr", {}, ["On", "Looks for", "Words", "Comment to suggest", ""].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, rows),
+      ),
+    ),
+    h("div", { class: "button-row" }, h("button", { type: "button", onclick: add }, "New check…")),
+  );
+}
+
 export async function commentsView(main: HTMLElement): Promise<void> {
-  const [all, dups, catalog] = await Promise.all([api.commentList(), api.commentDuplicates(), api.commentCatalog()]);
+  const [all, dups, catalog, checks] = await Promise.all([api.commentList(), api.commentDuplicates(), api.commentCatalog(), api.checkList()]);
   // The instructor's own comments first (most used first), then the built-in ones in catalog order: subject, section, ID.
   const pos = new Map(catalog.flatMap((s) => s.sections.flatMap((x) => x.ids)).map((id, i) => [id, i]));
   const comments = [...all.filter((c) => !c.catalogId), ...all.filter((c) => c.catalogId).sort((x, y) => (pos.get(x.catalogId!) ?? 0) - (pos.get(y.catalogId!) ?? 0))];
@@ -195,7 +274,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
           if (!p) return;
           try {
             const n = await api.commentImport(p);
-            status(`Imported ${n} comments. Comments already in the library were skipped.`);
+            status(`Imported ${n.comments} comment${n.comments === 1 ? "" : "s"}${n.checks ? ` and ${n.checks} check${n.checks === 1 ? "" : "s"} for Grammar check` : ""}. Comments already in the library were skipped.`);
             refresh();
           } catch (e) { fail(e); }
         },
@@ -212,7 +291,9 @@ export async function commentsView(main: HTMLElement): Promise<void> {
       }, "Export comments…"),
       h("button", { type: "button", onclick: () => saveSampleFile("comments") }, "Get a sample comments file…"),
     ),
-    h("p", { class: "hint" }, "Built-in comments cover Grammar, Argument, APA Style (7th edition), MLA Style (9th edition), Chicago Style (18th edition) and Turabian (10th edition), each with a reading pointer to its manual, and General: shorter comments for praise, next steps, course policy, speeches and common problems. Type a slash and a comment's ID as its shortcut, for example /apa-104. Editing a built-in comment changes it for this course only. To import your own, a file needs a Text, Comment or Student comment column; Code or ID, Title or Issue, Section and Tags are optional, and every sheet of an Excel workbook is read."),
+    h("p", { class: "hint" }, "Built-in comments cover Grammar, Argument, APA Style (7th edition), MLA Style (9th edition), Chicago Style (18th edition) and Turabian (10th edition), each with a reading pointer to its manual, and General: shorter comments for praise, next steps, course policy, speeches and common problems. Type a slash and a comment's ID as its shortcut, for example /apa-104. Editing a built-in comment changes it for this course only. To import your own, a file needs a Text, Comment or Student comment column; Code or ID, Title or Issue, Section, Tags, Look for and Words are optional, and every sheet of an Excel workbook is read."),
+    checksSection(checks, comments, refresh),
+    h("h2", {}, "Comments"),
     h("div", { class: "lib-filters" }, field("Show", show), field("Section", section), field("Search", search),
       h("label", { class: "check" }, onlyDups, " Only near-duplicates"), h("label", { class: "check" }, onlyEdited, " Only built-in comments edited for this course")),
     note,

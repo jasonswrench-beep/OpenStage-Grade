@@ -87,7 +87,16 @@ export interface AiSuggestion { criterionId: number; subrowId: number; levelId: 
 export interface AnnotatedReport { files: string[]; skipped: string[]; comments: number; changes: number; fixesSkipped: number; apaHeld: number }
 export interface Finding { rule: string; severity: "error" | "warning" | "note"; paragraph: number | null; start: number | null; end: number | null; message: string; palette_code: string | null }
 /** A grammar suggestion: a passage, what may be wrong, and a correction, a Grammar comment or both. Offsets count characters. */
-export interface Suggested { rule: string; paragraph: number; start: number; end: number; quote: string; message: string; fix: { start: number; end: number; quote: string; replacement: string } | null; catalogId: string | null }
+export interface Suggested { rule: string; paragraph: number; start: number; end: number; quote: string; message: string; fix: { start: number; end: number; quote: string; replacement: string } | null; catalogId: string | null; commentId: number | null }
+/** A check the grammar check runs: words to look for, and the library comment it suggests. Built-in ones can be switched off, not deleted. */
+export interface Check { id: number | null; kind: string; words: string; commentId: number | null; builtin: string | null; enabled: boolean }
+/** What a check looks for, worded as in the comments template's Look for column. */
+export const CHECK_KINDS: { id: string; label: string }[] = [
+  { id: "starts", label: "Sentence starts with" },
+  { id: "starts-verb", label: "Sentence starts with, then a verb" },
+  { id: "ends", label: "Sentence ends with" },
+  { id: "phrase", label: "Word or phrase" },
+];
 export interface PaletteComment { code: string; title: string; text: string; tags: string[] }
 
 export const api = {
@@ -179,7 +188,10 @@ export const api = {
   commentHistory: (id: number) => invoke<CommentVersion[]>("comment_history", { id }),
   commentRestore: (id: number, versionId: number) => invoke<Comment>("comment_restore", { id, versionId }),
   commentDuplicates: () => invoke<{ a: number; b: number; similarity: number }[]>("comment_duplicates"),
-  commentImport: (path: string) => invoke<number>("comment_import", { path }),
+  commentImport: (path: string) => invoke<{ comments: number; checks: number }>("comment_import", { path }),
+  checkList: () => invoke<Check[]>("check_list"),
+  checkSave: (check: Check) => invoke<Check>("check_save", { check }),
+  checkDelete: (id: number) => invoke<void>("check_delete", { id }),
   commentCatalog: () => invoke<CatalogSubject[]>("comment_catalog"),
   commentPaletteMap: () => invoke<Record<string, string>>("comment_palette_map"),
   commentCatalogRestore: (id: number) => invoke<Comment>("comment_catalog_restore", { id }),

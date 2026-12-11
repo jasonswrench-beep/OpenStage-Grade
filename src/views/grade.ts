@@ -721,7 +721,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       (next?.querySelector<HTMLElement>("button") ?? heading).focus();
     };
     const item = (s: Suggested): HTMLElement => {
-      const lib = s.catalogId ? byCatalogId(s.catalogId) : null;
+      // A check of the course's own names its comment; the others name a built-in Grammar comment.
+      const lib = s.commentId !== null ? library.find((c) => c.id === s.commentId) ?? null : s.catalogId ? byCatalogId(s.catalogId) : null;
+      const name = lib ? lib.catalogId ?? (lib.code ? "/" + lib.code : "") : "";
       const about = short(s.quote.trim() || "a space");
       let busy = false;
       const act = (f: () => Promise<string>) => async () => {
@@ -752,13 +754,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
               }) }, "Make the edit")
             : "",
           lib && paper
-            ? h("button", { type: "button", class: "small", title: lib.title, "aria-label": `Comment on “${about}” with ${s.catalogId}, ${lib.title}`, onclick: act(async () => {
+            ? h("button", { type: "button", class: "small", title: lib.title, "aria-label": `Comment on “${about}” with ${name || "a comment"}${lib.title ? ", " + lib.title : ""}`, onclick: act(async () => {
                 await paper!.place(s, { note: lib.text, commentId: lib.id });
                 lib.uses += 1;
-                return `Put ${s.catalogId}, ${lib.title}, beside “${about}”.`;
-              }) }, `Comment ${s.catalogId}`)
+                return `Put ${name || lib.title || "the comment"} beside “${about}”.`;
+              }) }, name ? `Comment ${name}` : "Comment")
             : lib
-              ? h("button", { type: "button", class: "small", title: lib.title, "aria-label": `Insert the comment ${lib.title} for “${about}”`, onclick: () => insertComment(lib) }, `Insert ${s.catalogId}`)
+              ? h("button", { type: "button", class: "small", title: lib.title, "aria-label": `Insert the comment ${lib.title || name} for “${about}”`, onclick: () => insertComment(lib) }, name ? `Insert ${name}` : "Insert comment")
               : "",
           h("button", { type: "button", class: "small", "aria-label": `Dismiss the suggestion for “${about}”`, onclick: act(async () => {
             await api.grammarDismiss(workId, s, true);

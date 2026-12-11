@@ -40,7 +40,9 @@ Phase 1:
 - Style check: each assignment has a style (APA 7 student or professional paper, MLA 9, Chicago 18, Turabian 10, None). APA 7 has an automatic review
   (`crates/apa7`); the others offer their built-in comments for now. Comments for the other styles are hidden while grading.
 - Grammar check: suggestions found on this computer, each with a correction, a built-in Grammar comment or both, to accept or dismiss one by one.
-  `templates/grammar-map.csv` lists the rules it uses and the comment each goes with.
+  `templates/grammar-map.csv` lists the rules it uses and the comment each goes with. It also runs checks of words to look for
+  (a sentence that starts with "This" and a verb, or ends with "it", and the course's own), each offering a library comment; they
+  are listed on the Comments page and can come from a comments file's Look for and Words columns.
 - Comments and tracked edits on Word papers, right on the page: comments in a margin, edits in the text.
 
 From Phase 2, already in:

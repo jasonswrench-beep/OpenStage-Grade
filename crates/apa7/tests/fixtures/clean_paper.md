@@ -14,10 +14,10 @@ The American Sleep Research Council [ASRC] (2022) recommends at least 7 hours of
 # Discussion
 The evidence points in one direction: protecting sleep is a practical way to support new students. Twelve of the fourteen programs reviewed by Halvorsen (2018b) included a sleep workshop during orientation week.
 # References
-Abernathy, L. M., & Quist, R. (2019). Sleep debt and stress in first-year undergraduates. Journal of Campus Health, 14(2), 101-115. https://doi.org/10.5555/jch.2019.0142
+Abernathy, L. M., & Quist, R. (2019). Sleep debt and stress in first-year undergraduates. Journal of Campus Health, 14(2), 101–115. https://doi.org/10.5555/jch.2019.0142
 American Sleep Research Council. (2022). Sleep guidance for young adults. https://www.example.org/sleep-guidance
-Delacroix, M., Feeney, T., & Osei, K. (2021). Bedtime regularity and academic outcomes: A multi-campus survey. Higher Education Quarterly Review, 9(1), 22-39.
+Delacroix, M., Feeney, T., & Osei, K. (2021). Bedtime regularity and academic outcomes: A multi-campus survey. Higher Education Quarterly Review, 9(1), 22–39.
 https://doi.org/10.5555/heqr.2021.0901
-Halvorsen, B. (2018a). Irregular sleep and grade point average. Journal of Student Development, 31(4), 400-412. https://doi.org/10.5555/jsd.2018.314
-Halvorsen, B. (2018b). Sleep timing across the first academic year. Sleep and Learning, 6(3), 77-90. https://doi.org/10.5555/sl.2018.063
-Núñez-Ortega, C., & Pike, D. (2020). Short sleep and classroom attention. Journal of Applied Learning, 12(2), 45-60. https://doi.org/10.5555/jal.2020.122
+Halvorsen, B. (2018a). Irregular sleep and grade point average. Journal of Student Development, 31(4), 400–412. https://doi.org/10.5555/jsd.2018.314
+Halvorsen, B. (2018b). Sleep timing across the first academic year. Sleep and Learning, 6(3), 77–90. https://doi.org/10.5555/sl.2018.063
+Núñez-Ortega, C., & Pike, D. (2020). Short sleep and classroom attention. Journal of Applied Learning, 12(2), 45–60. https://doi.org/10.5555/jal.2020.122

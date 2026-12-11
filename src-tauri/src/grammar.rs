@@ -9,8 +9,8 @@ use crate::work::Para;
 use harper_core::linting::{LintGroup, Suggestion};
 use harper_core::parsers::PlainEnglish;
 use harper_core::spell::FstDictionary;
-use harper_core::{Dialect, Document};
-use serde::Serialize;
+use harper_core::{Dialect, Document, Token, TokenKind, TokenStringExt};
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -40,6 +40,131 @@ pub struct Suggested {
     pub fix: Option<Fix>,
     /// The Grammar comment it goes with, such as GR-099.
     pub catalog_id: Option<String>,
+    /// For a check of the course's own: the comment in the course's library it goes with.
+    pub comment_id: Option<i64>,
+}
+
+/// A check the instructor can switch on or off: words to look for in each sentence, and the library comment that goes with them.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Check {
+    pub id: Option<i64>,
+    /// One of `KINDS`.
+    pub kind: String,
+    /// Words or phrases separated by semicolons, such as "it; them". Case does not matter.
+    pub words: String,
+    pub comment_id: Option<i64>,
+    /// For a check that comes with Grade, its name in `BUILTIN`. It can be changed or switched off, not deleted.
+    #[serde(default)]
+    pub builtin: Option<String>,
+    pub enabled: bool,
+}
+
+/// What a check looks for, with the wording used in the comments template's Look for column.
+pub const KINDS: [(&str, &str); 4] = [
+    ("starts", "Sentence starts with"),
+    ("starts-verb", "Sentence starts with, then a verb"),
+    ("ends", "Sentence ends with"),
+    ("phrase", "Word or phrase"),
+];
+
+/// The kind for a Look for value, such as "Sentence ends with" (or the kind's own short name).
+pub fn kind_from_label(s: &str) -> Option<&'static str> {
+    let l = s.trim().trim_end_matches(':').trim().to_lowercase();
+    KINDS.iter().find(|k| k.0 == l || k.1.to_lowercase() == l).map(|k| k.0)
+}
+
+pub fn kind_label(kind: &str) -> &'static str {
+    KINDS.iter().find(|k| k.0 == kind).map_or("", |k| k.1)
+}
+
+/// The checks that come with Grade: name, kind, words, the Grammar comment, and what the suggestion says.
+pub const BUILTIN: [(&str, &str, &str, &str, &str); 4] = [
+    ("this-then-verb", "starts-verb", "This; These", "GR-017", "starts the sentence with no noun to say what it stands for."),
+    ("it-first", "starts", "It", "GR-015", "starts the sentence. Make sure readers know what it stands for."),
+    ("it-last", "ends", "it; them", "GR-016", "ends the sentence. Make sure readers know what it stands for."),
+    ("this-last", "ends", "this; that", "GR-017", "ends the sentence. Make sure readers know what it stands for."),
+];
+
+fn norm(w: &str) -> String {
+    w.trim_matches(|c: char| !c.is_alphanumeric() && c != '\'' && c != '’').replace('’', "'").to_lowercase()
+}
+
+/// The phrases in a check's words, each as its words in lower case.
+pub fn phrases(words: &str) -> Vec<Vec<String>> {
+    words.split(';').map(|w| w.split_whitespace().map(norm).filter(|x| !x.is_empty()).collect::<Vec<_>>()).filter(|v| !v.is_empty()).collect()
+}
+
+fn is_word(t: &Token) -> bool {
+    matches!(t.kind, TokenKind::Word(_))
+}
+
+/// Where each check finds its words in a paragraph: (start, end, the check), in characters.
+fn own_checks<'a>(doc: &Document, checks: &'a [Check]) -> Vec<(usize, usize, &'a Check)> {
+    let mut out = Vec::new();
+    let text = |t: &Token| norm(&doc.get_span_content_str(&t.span));
+    for s in doc.iter_sentences() {
+        let words: Vec<&Token> = s.iter().filter(|t| is_word(t)).collect();
+        if words.is_empty() {
+            continue;
+        }
+        let texts: Vec<String> = words.iter().map(|t| text(t)).collect();
+        // A citation in parentheses at the end does not end the sentence's own words: "...changed it (Lee, 2020)."
+        let mut depth = 0i32;
+        let mut last = None;
+        for t in s.iter().rev() {
+            match doc.get_span_content_str(&t.span).as_str() {
+                ")" => depth += 1,
+                "(" => depth -= 1,
+                _ if is_word(t) && depth <= 0 => {
+                    last = words.iter().position(|w| w.span == t.span);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let at = |i: usize, p: &[String]| i + p.len() <= texts.len() && texts[i..i + p.len()] == *p;
+        for c in checks.iter().filter(|c| c.enabled) {
+            for p in phrases(&c.words) {
+                let n = p.len();
+                let mut hits: Vec<(usize, usize)> = Vec::new(); // first and last word
+                match c.kind.as_str() {
+                    "starts" if at(0, &p) => hits.push((0, n - 1)),
+                    "starts-verb" if at(0, &p) => {
+                        // The next word, past any adverb ("This, however, is..."), is a verb: nothing names what "This" stands for.
+                        let next = words.iter().enumerate().skip(n).find(|(_, t)| !matches!(&t.kind, TokenKind::Word(Some(m)) if format!("{:?}", m.pos_tag) == "Some(ADV)"));
+                        if let Some((k, TokenKind::Word(Some(m)))) = next.map(|(k, t)| (k, &t.kind)) {
+                            if matches!(format!("{:?}", m.pos_tag).as_str(), "Some(VERB)" | "Some(AUX)") {
+                                hits.push((0, k));
+                            }
+                        }
+                    }
+                    "ends" => {
+                        if let Some(l) = last.filter(|l| l + 1 >= n && at(l + 1 - n, &p)) {
+                            hits.push((l + 1 - n, l));
+                        }
+                    }
+                    "phrase" => hits.extend((0..texts.len()).filter(|i| at(*i, &p)).map(|i| (i, i + n - 1))),
+                    _ => {}
+                }
+                out.extend(hits.into_iter().map(|(a, b)| (words[a].span.start, words[b].span.end, c)));
+            }
+        }
+    }
+    out
+}
+
+fn own_message(c: &Check, quote: &str) -> String {
+    if let Some(b) = BUILTIN.iter().find(|b| Some(b.0) == c.builtin.as_deref()) {
+        let first = quote.split_whitespace().next().unwrap_or(quote);
+        return format!("“{}” {}", if c.kind == "starts-verb" { first } else { quote }, b.4);
+    }
+    match c.kind.as_str() {
+        "starts" => format!("The sentence starts with “{quote}”."),
+        "starts-verb" => format!("“{quote}” starts the sentence: a verb follows with no noun before it."),
+        "ends" => format!("The sentence ends with “{quote}”."),
+        _ => format!("“{quote}” is one of the words you look for."),
+    }
 }
 
 /// The rules that run, each with its Grammar comment if it has one.
@@ -116,7 +241,8 @@ fn fix_for(cs: &[char], start: usize, end: usize, s: &Suggestion) -> Option<Fix>
 }
 
 /// Checks a paper. `serial_comma` is for styles that call for one (all the built-in manuals do).
-pub fn check(paras: &[Para], serial_comma: bool) -> Vec<Suggested> {
+/// `checks` are the course's own checks and the built-in ones; those switched off are skipped.
+pub fn check(paras: &[Para], serial_comma: bool, checks: &[Check]) -> Vec<Suggested> {
     // Made afresh each time: the engine remembers passages it has seen, and a student's words should not stay in memory.
     let mut engine = LintGroup::new_curated(FstDictionary::curated(), Dialect::American);
     engine.set_all_rules_to(Some(false));
@@ -175,13 +301,25 @@ pub fn check(paras: &[Para], serial_comma: bool) -> Vec<Suggested> {
                 let fix = l.suggestions.first().and_then(|s| fix_for(&cs, start, end, s));
                 // The most particular rule wins where two see the same words, and spelling comes last.
                 let rank = if rule == SPELLING { u8::MAX } else { l.priority.min(u8::MAX - 1) };
-                found.push((rank, Suggested { rule: rule.clone(), paragraph: i, start, end, quote, message: plain(&l.message), fix, catalog_id }));
+                found.push((rank, Suggested { rule: rule.clone(), paragraph: i, start, end, quote, message: plain(&l.message), fix, catalog_id, comment_id: None }));
+            }
+        }
+        if sentence {
+            for (start, end, c) in own_checks(&doc, checks) {
+                if quotes.iter().any(|q| start < q.1 && q.0 < end) {
+                    continue;
+                }
+                let quote: String = cs[start..end].iter().collect();
+                let message = own_message(c, &quote);
+                found.push((u8::MAX - 1, Suggested { rule: format!("check-{}", c.id.unwrap_or(0)), paragraph: i, start, end, quote, message, fix: None, catalog_id: None, comment_id: c.comment_id }));
             }
         }
         found.sort_by_key(|(rank, s)| (*rank, s.start));
         let mut kept: Vec<Suggested> = Vec::new();
         for (_, s) in found {
-            if s.rule == LONG_SENTENCE || !kept.iter().any(|k| k.rule != LONG_SENTENCE && s.start < k.end && k.start < s.end) {
+            // A sentence-length note and the course's own checks stand beside other suggestions.
+            let beside = |r: &str| r == LONG_SENTENCE || r.starts_with("check-");
+            if beside(&s.rule) || !kept.iter().any(|k| !beside(&k.rule) && s.start < k.end && k.start < s.end) {
                 kept.push(s);
             }
         }
@@ -213,7 +351,40 @@ mod tests {
     use super::*;
 
     fn run(text: &str) -> Vec<Suggested> {
-        check(&text.split('\n').map(|t| Para { text: t.into(), ..Default::default() }).collect::<Vec<_>>(), true)
+        check(&text.split('\n').map(|t| Para { text: t.into(), ..Default::default() }).collect::<Vec<_>>(), true, &[])
+    }
+
+    fn built_in() -> Vec<Check> {
+        BUILTIN.iter().enumerate().map(|(i, b)| Check { id: Some(i as i64 + 1), kind: b.1.into(), words: b.2.into(), comment_id: Some(100 + i as i64), builtin: Some(b.0.into()), enabled: true }).collect()
+    }
+
+    /// The passages the given checks find in one paragraph.
+    fn own(text: &str, checks: &[Check]) -> Vec<String> {
+        check(&[Para { text: text.into(), ..Default::default() }], true, checks).into_iter().filter(|s| s.rule.starts_with("check-")).map(|s| s.quote).collect()
+    }
+
+    #[test]
+    fn the_built_in_checks_find_vague_this_and_it() {
+        let b = built_in();
+        assert_eq!(own("This shows that sleep matters. This study shows more.", &b), ["This shows"]);
+        assert_eq!(own("This, however, is wrong. This change matters.", &b), ["This, however, is"]);
+        assert_eq!(own("It is clear that students sleep less.", &b), ["It"]);
+        assert_eq!(own("The authors changed it. Later they kept them (Lee, 2020).", &b), ["it", "them"]);
+        assert_eq!(own("Readers will notice this.", &b), ["this"]);
+        assert_eq!(own("One student wrote, “It changed this.”", &b), Vec::<String>::new());
+        let got = check(&[Para { text: "It ended.".into(), ..Default::default() }], true, &b);
+        assert_eq!((got[0].comment_id, got[0].message.as_str()), (Some(101), "“It” starts the sentence. Make sure readers know what it stands for."));
+        let off: Vec<Check> = b.into_iter().map(|c| Check { enabled: false, ..c }).collect();
+        assert!(own("It is clear. This shows it.", &off).is_empty());
+    }
+
+    #[test]
+    fn a_check_of_ones_own_finds_its_words_anywhere_and_in_any_case() {
+        let mine = [Check { id: Some(9), kind: "phrase".into(), words: "in conclusion; utilize".into(), comment_id: Some(5), builtin: None, enabled: true }];
+        assert_eq!(own("In conclusion, we utilize data. Others Utilize it, in conclusion.", &mine), ["In conclusion", "utilize", "Utilize", "in conclusion"]);
+        assert_eq!(kind_from_label("Sentence ends with:"), Some("ends"));
+        assert_eq!(kind_from_label("sentence starts with, then a verb"), Some("starts-verb"));
+        assert_eq!(kind_from_label("Somewhere"), None);
     }
 
     /// The paragraph after the suggested correction.
@@ -280,7 +451,7 @@ mod tests {
     fn the_clean_sample_paper_is_quiet() {
         let text = include_str!("../../crates/apa7/tests/fixtures/clean_paper.md");
         let paras: Vec<Para> = text.lines().map(|l| Para { text: l.trim_start_matches('#').trim().into(), heading_level: l.starts_with('#').then_some(1), ..Default::default() }).collect();
-        let got = check(&paras, true);
+        let got = check(&paras, true, &[]);
         assert!(got.is_empty(), "{got:#?}");
     }
 
@@ -292,7 +463,7 @@ mod tests {
         let mut n: std::collections::BTreeMap<String, usize> = Default::default();
         for f in std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "docx")) {
             let t = std::time::Instant::now();
-            let got = check(&crate::work::read_docx_bytes(&std::fs::read(f.path()).unwrap()).unwrap(), true);
+            let got = check(&crate::work::read_docx_bytes(&std::fs::read(f.path()).unwrap()).unwrap(), true, &[]);
             println!("a paper: {} suggestions in {:?}", got.len(), t.elapsed());
             got.into_iter().for_each(|s| *n.entry(s.rule).or_default() += 1);
         }

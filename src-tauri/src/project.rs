@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 9;
+pub const FORMAT_VERSION: i32 = 10;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -142,13 +142,16 @@ const MIGRATE_8: &str = "ALTER TABLE assignments ADD COLUMN apa_abstract INTEGER
 /// Format 9: grammar suggestions the instructor dismissed, so they do not come back. Places only, none of the paper's words.
 const MIGRATE_9: &str = "CREATE TABLE dismissed (work_file_id INTEGER NOT NULL REFERENCES work_files(id) ON DELETE CASCADE, rule TEXT NOT NULL, paragraph INTEGER NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY (work_file_id, rule, paragraph, start, end));";
 
+/// Format 10: the grammar check's checks: the built-in ones (named in `builtin`) and the course's own.
+const MIGRATE_10: &str = "CREATE TABLE checks (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, words TEXT NOT NULL, comment_id INTEGER REFERENCES comments(id) ON DELETE SET NULL, builtin TEXT UNIQUE, enabled INTEGER NOT NULL DEFAULT 1);";
+
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
 pub const STYLES: [&str; 6] = ["apa7", "apa7pro", "mla9", "chicago18", "turabian10", "none"];
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -187,6 +190,7 @@ impl Project {
         conn.execute("INSERT INTO meta(key, value) VALUES ('course_name', ?1), ('app', 'OpenStage Grade')", params![course_name]).map_err(err)?;
         let p = Project { dir: dir.to_path_buf(), conn, cipher: None };
         p.catalog_sync()?;
+        p.checks_seed()?;
         Ok(p)
     }
 
@@ -218,6 +222,7 @@ impl Project {
         std::fs::create_dir_all(dir.join(ORIGINALS)).map_err(err)?;
         let p = Project { dir: dir.to_path_buf(), conn, cipher };
         p.catalog_sync()?;
+        p.checks_seed()?;
         Ok(p)
     }
 
@@ -1209,6 +1214,72 @@ impl Project {
             }
         }
         Ok(Mark { id: Some(id), ..m.clone() })
+    }
+
+    /// Adds any built-in check the course does not have yet, tied to the course's copy of its Grammar comment.
+    pub fn checks_seed(&self) -> Result<()> {
+        for b in crate::grammar::BUILTIN {
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO checks(kind, words, comment_id, builtin) VALUES (?1, ?2, (SELECT id FROM comments WHERE catalog_id = ?3), ?4)",
+                    params![b.1, b.2, b.3, b.0],
+                )
+                .map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// The grammar check's checks, the built-in ones first.
+    pub fn check_list(&self) -> Result<Vec<crate::grammar::Check>> {
+        let mut q = self.conn.prepare("SELECT id, kind, words, comment_id, builtin, enabled FROM checks ORDER BY builtin IS NULL, id").map_err(err)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(crate::grammar::Check { id: r.get(0)?, kind: r.get(1)?, words: r.get(2)?, comment_id: r.get(3)?, builtin: r.get(4)?, enabled: r.get::<_, i64>(5)? != 0 })
+            })
+            .map_err(err)?;
+        rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)
+    }
+
+    pub fn check_save(&self, c: &crate::grammar::Check) -> Result<crate::grammar::Check> {
+        if crate::grammar::kind_label(&c.kind).is_empty() {
+            return Err("Choose what the check looks for.".into());
+        }
+        if crate::grammar::phrases(&c.words).is_empty() {
+            return Err("Type the words to look for. Separate several with semicolons.".into());
+        }
+        if let Some(cid) = c.comment_id {
+            let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM comments WHERE id = ?1", params![cid], |r| r.get(0)).map_err(err)?;
+            if n == 0 {
+                return Err("That comment is no longer in the library.".into());
+            }
+        }
+        let words = c.words.trim();
+        let id = match c.id {
+            Some(id) => {
+                let n = self
+                    .conn
+                    .execute("UPDATE checks SET kind = ?1, words = ?2, comment_id = ?3, enabled = ?4 WHERE id = ?5", params![c.kind, words, c.comment_id, c.enabled, id])
+                    .map_err(err)?;
+                if n == 0 {
+                    return Err("That check is no longer in the course.".into());
+                }
+                id
+            }
+            None => {
+                self.conn.execute("INSERT INTO checks(kind, words, comment_id, enabled) VALUES (?1, ?2, ?3, ?4)", params![c.kind, words, c.comment_id, c.enabled]).map_err(err)?;
+                self.conn.last_insert_rowid()
+            }
+        };
+        self.check_list()?.into_iter().find(|x| x.id == Some(id)).ok_or_else(|| "The check was not saved.".into())
+    }
+
+    pub fn check_delete(&self, id: i64) -> Result<()> {
+        let builtin: Option<String> = self.conn.query_row("SELECT builtin FROM checks WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?.flatten();
+        if builtin.is_some() {
+            return Err("A check that comes with Grade can be switched off, not deleted.".into());
+        }
+        self.conn.execute("DELETE FROM checks WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
     }
 
     /// Remembers (or, with `on` false, forgets) that a grammar suggestion was dismissed.
@@ -2464,7 +2535,7 @@ mod tests {
         std::fs::write(&src, "x").unwrap();
         let w = p.work_add(a.id, s, &src).unwrap().id;
         let text = "She could of met an university dean.";
-        let found = || crate::grammar::check(&[crate::work::Para { text: text.into(), ..Default::default() }], true);
+        let found = || crate::grammar::check(&[crate::work::Para { text: text.into(), ..Default::default() }], true, &[]);
         assert_eq!(p.undecided(w, found()).unwrap().len(), 2);
         let first = found().remove(0);
         p.dismiss(w, &first.rule, first.paragraph, first.start, first.end, true).unwrap();
@@ -2478,6 +2549,26 @@ mod tests {
         let f = first.fix.unwrap();
         p.mark_save(&Mark { start: f.start, end: f.end, quote: f.quote, note: String::new(), replacement: Some(f.replacement), ..mark }).unwrap();
         assert_eq!(p.undecided(w, found()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_course_has_the_built_in_checks_and_its_own() {
+        let (_d, p) = temp();
+        let all = p.check_list().unwrap();
+        assert_eq!(all.len(), crate::grammar::BUILTIN.len());
+        let gr017 = p.comment_list().unwrap().into_iter().find(|c| c.catalog_id.as_deref() == Some("GR-017")).unwrap().id;
+        assert_eq!((all[0].builtin.as_deref(), all[0].comment_id, all[0].enabled), (Some("this-then-verb"), gr017, true));
+        // Switched off, it stays off when the course is opened again.
+        p.check_save(&crate::grammar::Check { enabled: false, ..all[0].clone() }).unwrap();
+        p.checks_seed().unwrap();
+        assert!(!p.check_list().unwrap()[0].enabled);
+        assert!(p.check_delete(all[0].id.unwrap()).is_err());
+        let mine = p.check_save(&crate::grammar::Check { kind: "phrase".into(), words: " utilize ".into(), comment_id: gr017, enabled: true, ..Default::default() }).unwrap();
+        assert_eq!((mine.words.as_str(), mine.builtin.as_deref()), ("utilize", None));
+        assert!(p.check_save(&crate::grammar::Check { kind: "phrase".into(), words: " ; ".into(), ..Default::default() }).is_err());
+        assert!(p.check_save(&crate::grammar::Check { kind: "nowhere".into(), words: "x".into(), ..Default::default() }).is_err());
+        p.check_delete(mine.id.unwrap()).unwrap();
+        assert_eq!(p.check_list().unwrap().len(), crate::grammar::BUILTIN.len());
     }
 
     #[test]

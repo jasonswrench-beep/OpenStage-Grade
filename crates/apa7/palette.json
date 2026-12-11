@@ -238,5 +238,11 @@
     "title": "Running head form",
     "text": "Write the running head in capital letters and keep it to 50 characters or fewer, counting spaces.",
     "tags": ["header"]
+  },
+  {
+    "code": "apa-range-dash",
+    "title": "En dash in a range",
+    "text": "Use an en dash, not a hyphen, between the numbers of a range, such as a page range or a span of years.",
+    "tags": ["punctuation", "references"]
   }
 ]
