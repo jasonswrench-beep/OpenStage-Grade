@@ -263,6 +263,12 @@ pub(crate) const RULES: &[RuleInfo] = &[
     ),
     // Prose.
     r(
+        "ref.journal-comma-italic",
+        Warning,
+        "apa-journal-comma",
+        "Italic comma between the journal title and the volume number (Word files only).",
+    ),
+    r(
         "prose.range-dash",
         Warning,
         "apa-range-dash",

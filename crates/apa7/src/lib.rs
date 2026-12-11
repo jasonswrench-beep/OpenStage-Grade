@@ -75,6 +75,9 @@ pub struct Paragraph {
     pub bold: Option<bool>,
     /// Whether the whole paragraph is italic.
     pub italic: Option<bool>,
+    /// The italic stretches of the text, as character ranges (start, end). `None` when the source does not say (plain text,
+    /// Markdown), and the checks that need italics are skipped.
+    pub italic_spans: Option<Vec<(usize, usize)>>,
 }
 
 impl Paragraph {
@@ -256,6 +259,7 @@ fn run(doc: &Document, paper: Option<&PaperType>) -> Vec<Finding> {
     let entries = references::parse(doc, &st);
     let mut out = Vec::new();
     references::check(doc, &st, &entries, &mut out);
+    references::journal_comma(doc, &st, &mut out);
     citations::check(doc, &st, &entries, &mut out);
     format::check(doc, &st, &entries, &mut out);
     prose::check(doc, &st, &mut out);

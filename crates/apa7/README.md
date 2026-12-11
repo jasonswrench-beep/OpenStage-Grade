@@ -132,6 +132,7 @@ are accepted as 0.5 inch; line spacing within 0.1 of 2.0 counts as double.
 | `header.running-head` | Warning | `apa-running-head` | With `review_as`: missing where needed, not on every page, or labelled "Running head" |
 | `header.running-head-student` | Note | `apa-running-head-student` | With `review_as`: a student paper's header says more than the page number |
 | `header.running-head-form` | Warning | `apa-running-head-form` | With `review_as`: not in capitals, or over 50 characters |
+| `ref.journal-comma-italic` | Warning | `apa-journal-comma` | Italic comma between journal title and volume (Word files only) |
 | `prose.range-dash` | Warning | `apa-range-dash` | Hyphen between the numbers of a range (pages 12-18), not in a DOI or address |
 | `prose.numeral-start` | Note | `apa-numeral-start` | Sentence starts with a numeral |
 

@@ -194,6 +194,29 @@ fn push(
     ));
 }
 
+/// The comma between an italic journal title and its italic volume number stays in plain type: "Journal of Youth Studies, 8(2)".
+pub(crate) fn journal_comma(doc: &Document, st: &Structure, out: &mut Vec<Finding>) {
+    for i in st.ref_entries() {
+        let p = &doc.paragraphs[i];
+        let Some(spans) = &p.italic_spans else { continue };
+        let it = |k: usize| spans.iter().any(|s| s.0 <= k && k < s.1);
+        let cs: Vec<(usize, char)> = p.text.char_indices().collect();
+        for k in 1..cs.len() {
+            let after: String = cs[k + 1..].iter().map(|c| c.1).take(3).collect();
+            let volume = after.trim_start().starts_with(|c: char| c.is_ascii_digit());
+            if cs[k].1 == ',' && cs[k - 1].1.is_alphabetic() && it(k - 1) && it(k) && volume {
+                out.push(make(
+                    "ref.journal-comma-italic",
+                    Some(i),
+                    &p.text,
+                    Some((cs[k].0, cs[k].0 + 1)),
+                    "The comma after the journal title is italic. Set it in plain type; the title and volume number stay italic.".into(),
+                ));
+            }
+        }
+    }
+}
+
 pub fn check(doc: &Document, st: &Structure, entries: &[RefEntry], out: &mut Vec<Finding>) {
     // Label wording.
     if let Some(l) = st.refs_label {

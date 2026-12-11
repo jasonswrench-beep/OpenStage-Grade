@@ -582,3 +582,21 @@ fn only_number_ranges_need_an_en_dash() {
     let text: Vec<char> = doc.paragraphs[3].text.chars().collect();
     assert_eq!(text[got[0].start.unwrap() - 2..got[0].end.unwrap() + 2].iter().collect::<String>(), "12-18");
 }
+
+#[test]
+fn the_comma_after_an_italic_journal_title_is_plain() {
+    let entry = "Abara, N. (2015). Attention in school. Journal of Youth Studies, 8(2), 10–24.";
+    let title = entry.find("Journal").unwrap();
+    let comma = entry.find("Studies,").unwrap() + "Studies".len();
+    let paper = |spans: Option<Vec<(usize, usize)>>| {
+        let mut doc = Document::from_text(&format!("Title\nAuthor\nTitle\nAttention matters (Abara, 2015).\n# References\n{entry}"));
+        doc.paragraphs[5].italic_spans = spans;
+        review(&doc).into_iter().filter(|f| f.rule == "ref.journal-comma-italic").collect::<Vec<_>>()
+    };
+    // Character positions: the entry is ASCII up to the comma.
+    let wrong = paper(Some(vec![(title, comma + 3)]));
+    assert_eq!(wrong.len(), 1);
+    assert_eq!((wrong[0].start, wrong[0].end), (Some(comma), Some(comma + 1)));
+    assert!(paper(Some(vec![(title, comma), (comma + 2, comma + 3)])).is_empty(), "title and volume italic, comma plain");
+    assert!(paper(None).is_empty(), "plain text says nothing about italics");
+}

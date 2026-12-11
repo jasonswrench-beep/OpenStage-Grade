@@ -244,5 +244,11 @@
     "title": "En dash in a range",
     "text": "Use an en dash, not a hyphen, between the numbers of a range, such as a page range or a span of years.",
     "tags": ["punctuation", "references"]
+  },
+  {
+    "code": "apa-journal-comma",
+    "title": "Comma after the journal title",
+    "text": "Set the comma after the journal title in plain type. The journal title and volume number are italic; the comma between them is not.",
+    "tags": ["references", "italics"]
   }
 ]

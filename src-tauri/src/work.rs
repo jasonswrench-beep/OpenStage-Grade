@@ -26,6 +26,9 @@ pub struct Para {
     pub font_size_pt: Option<f32>,
     pub bold: Option<bool>,
     pub italic: Option<bool>,
+    /// Italic stretches of the text as character ranges (Word files only).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub italic_spans: Vec<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -325,8 +328,20 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
             },
             Ok(Event::Empty(e)) => match e.name().as_ref() {
                 b"w:pStyle" if in_ppr => style_id = attr(&e, "w:val"),
-                b"w:tab" if in_p && !in_ppr && in_del == 0 => text.push('\t'),
-                b"w:br" | b"w:cr" if in_p && in_del == 0 => text.push('\n'),
+                b"w:tab" if in_p && !in_ppr && in_del == 0 => {
+                    text.push('\t');
+                    runs.push((1, run.clone()));
+                }
+                b"w:br" | b"w:cr" if in_p && in_del == 0 => {
+                    text.push('\n');
+                    runs.push((1, run.clone()));
+                }
+                // A character style such as Emphasis: its italics, unless the run says otherwise after it.
+                b"w:rStyle" if in_rpr => {
+                    if let Some(i) = attr(&e, "w:val").map(|s| resolve(&styles, &s, 0).italic).flatten() {
+                        run.italic = Some(i);
+                    }
+                }
                 _ => {
                     if in_rpr {
                         apply_prop(&e, &mut run);
@@ -357,6 +372,17 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                     let size = runs.iter().find_map(|(_, p)| p.size).filter(|_| majority(&|p: &Props| p.size.is_some())).or(para.size);
                     let bold = if majority(&|p: &Props| p.bold == Some(true)) { Some(true) } else { Some(para.bold.unwrap_or(false)) };
                     let italic = if majority(&|p: &Props| p.italic == Some(true)) { Some(true) } else { Some(para.italic.unwrap_or(false)) };
+                    let mut italic_spans: Vec<(usize, usize)> = Vec::new();
+                    let mut at = 0;
+                    for (n, p) in &runs {
+                        if p.italic.or(para.italic) == Some(true) {
+                            match italic_spans.last_mut() {
+                                Some(last) if last.1 == at => last.1 += n,
+                                _ => italic_spans.push((at, at + n)),
+                            }
+                        }
+                        at += n;
+                    }
                     let name = sid.as_deref().and_then(|s| styles.get(s)).map(|s| s.name.clone());
                     let heading = name.as_deref().and_then(heading_from_name).or(para.outline).map(|h| h.min(9));
                     out.push(Para {
@@ -377,6 +403,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                         font_size_pt: size,
                         bold,
                         italic,
+                        italic_spans,
                     });
                 }
                 _ => {}
@@ -408,6 +435,20 @@ pub mod tests {
         z.start_file("word/styles.xml", o).unwrap();
         write!(z, r#"<?xml version="1.0"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{styles}</w:styles>"#).unwrap();
         z.finish().unwrap();
+    }
+
+    #[test]
+    fn italics_are_read_word_by_word() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.docx");
+        let styles = r#"<w:style w:type="character" w:styleId="Emphasis"><w:name w:val="Emphasis"/><w:rPr><w:i/></w:rPr></w:style>"#;
+        let body = r#"<w:p><w:r><w:t xml:space="preserve">Lee, A. (2020). Title. </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Mind,</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Emphasis"/></w:rPr><w:t xml:space="preserve"> 4</w:t></w:r><w:r><w:t>(2), 1</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Emphasis"/><w:i w:val="0"/></w:rPr><w:t>.</w:t></w:r></w:p>"#;
+        make_docx(&p, body, styles);
+        let paras = read_docx_bytes(&std::fs::read(&p).unwrap()).unwrap();
+        let s = &paras[0];
+        let it: Vec<String> = s.italic_spans.iter().map(|r| s.text.chars().skip(r.0).take(r.1 - r.0).collect()).collect();
+        assert_eq!(it, ["Mind, 4"]);
+        assert_eq!(to_apa(&paras).paragraphs[0].italic_spans.as_ref().map(|v| v.len()), Some(1));
     }
 
     #[test]
@@ -688,6 +729,8 @@ pub fn to_apa(paras: &[Para]) -> apa7::Document {
                 font_size_pt: p.font_size_pt,
                 bold: p.bold,
                 italic: p.italic,
+                // Only a Word file says which words are italic.
+                italic_spans: p.italic.map(|_| p.italic_spans.clone()),
             })
             .collect(),
         headers: None,
