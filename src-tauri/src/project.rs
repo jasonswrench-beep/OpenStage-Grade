@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 10;
+pub const FORMAT_VERSION: i32 = 11;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -145,13 +145,16 @@ const MIGRATE_9: &str = "CREATE TABLE dismissed (work_file_id INTEGER NOT NULL R
 /// Format 10: the grammar check's checks: the built-in ones (named in `builtin`) and the course's own.
 const MIGRATE_10: &str = "CREATE TABLE checks (id INTEGER PRIMARY KEY, kind TEXT NOT NULL, words TEXT NOT NULL, comment_id INTEGER REFERENCES comments(id) ON DELETE SET NULL, builtin TEXT UNIQUE, enabled INTEGER NOT NULL DEFAULT 1);";
 
+/// Format 11: Writing patterns: which of the nine are switched off (named in `builtin`), and the course's own, each with its advice.
+const MIGRATE_11: &str = "CREATE TABLE patterns (id INTEGER PRIMARY KEY, builtin TEXT UNIQUE, words TEXT NOT NULL DEFAULT '', advice TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1);";
+
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
 pub const STYLES: [&str; 6] = ["apa7", "apa7pro", "mla9", "chicago18", "turabian10", "none"];
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -191,6 +194,7 @@ impl Project {
         let p = Project { dir: dir.to_path_buf(), conn, cipher: None };
         p.catalog_sync()?;
         p.checks_seed()?;
+        p.patterns_seed()?;
         Ok(p)
     }
 
@@ -223,6 +227,7 @@ impl Project {
         let p = Project { dir: dir.to_path_buf(), conn, cipher };
         p.catalog_sync()?;
         p.checks_seed()?;
+        p.patterns_seed()?;
         Ok(p)
     }
 
@@ -1279,6 +1284,82 @@ impl Project {
             return Err("A check that comes with Grade can be switched off, not deleted.".into());
         }
         self.conn.execute("DELETE FROM checks WHERE id = ?1", params![id]).map_err(err)?;
+        Ok(())
+    }
+
+    /// Adds any of the nine writing patterns the course does not have yet, switched on.
+    pub fn patterns_seed(&self) -> Result<()> {
+        for p in crate::patterns::PATTERNS {
+            self.conn.execute("INSERT OR IGNORE INTO patterns(builtin) VALUES (?1)", params![p.0]).map_err(err)?;
+        }
+        Ok(())
+    }
+
+    /// The writing patterns: the nine first, in their order, with their label and advice filled in, then the course's own.
+    pub fn pattern_list(&self) -> Result<Vec<crate::patterns::Pattern>> {
+        let mut q = self.conn.prepare("SELECT id, builtin, words, advice, enabled FROM patterns").map_err(err)?;
+        let rows = q
+            .query_map([], |r| {
+                Ok(crate::patterns::Pattern { id: r.get(0)?, builtin: r.get(1)?, words: r.get(2)?, advice: r.get(3)?, enabled: r.get::<_, i64>(4)? != 0 })
+            })
+            .map_err(err)?;
+        let mut all = rows.collect::<std::result::Result<Vec<_>, _>>().map_err(err)?;
+        let place = |p: &crate::patterns::Pattern| {
+            p.builtin.as_deref().and_then(|b| crate::patterns::PATTERNS.iter().position(|x| x.0 == b)).unwrap_or(usize::MAX)
+        };
+        all.retain(|p| p.builtin.is_none() || place(p) != usize::MAX);
+        all.sort_by_key(|p| (place(p), p.id));
+        for p in all.iter_mut() {
+            if let Some(b) = crate::patterns::PATTERNS.iter().find(|x| Some(x.0) == p.builtin.as_deref()) {
+                p.words = b.1.into();
+                p.advice = b.2.into();
+            }
+        }
+        Ok(all)
+    }
+
+    /// Saves a pattern. One of the nine can only be switched on or off.
+    pub fn pattern_save(&self, p: &crate::patterns::Pattern) -> Result<crate::patterns::Pattern> {
+        let builtin: Option<String> = match p.id {
+            Some(id) => self
+                .conn
+                .query_row("SELECT builtin FROM patterns WHERE id = ?1", params![id], |r| r.get(0))
+                .optional()
+                .map_err(err)?
+                .ok_or("That pattern is no longer in the course.")?,
+            None => None,
+        };
+        let id = if let (Some(id), Some(_)) = (p.id, &builtin) {
+            self.conn.execute("UPDATE patterns SET enabled = ?1 WHERE id = ?2", params![p.enabled, id]).map_err(err)?;
+            id
+        } else {
+            if crate::patterns::own_phrases(&p.words).is_empty() {
+                return Err("Type the words to look for. Separate several with semicolons.".into());
+            }
+            if p.advice.trim().is_empty() {
+                return Err("Type the advice for the student. Grade puts it after its opening sentences.".into());
+            }
+            let (words, advice) = (p.words.trim(), p.advice.trim());
+            match p.id {
+                Some(id) => {
+                    self.conn.execute("UPDATE patterns SET words = ?1, advice = ?2, enabled = ?3 WHERE id = ?4", params![words, advice, p.enabled, id]).map_err(err)?;
+                    id
+                }
+                None => {
+                    self.conn.execute("INSERT INTO patterns(words, advice, enabled) VALUES (?1, ?2, ?3)", params![words, advice, p.enabled]).map_err(err)?;
+                    self.conn.last_insert_rowid()
+                }
+            }
+        };
+        self.pattern_list()?.into_iter().find(|x| x.id == Some(id)).ok_or_else(|| "The pattern was not saved.".into())
+    }
+
+    pub fn pattern_delete(&self, id: i64) -> Result<()> {
+        let builtin: Option<String> = self.conn.query_row("SELECT builtin FROM patterns WHERE id = ?1", params![id], |r| r.get(0)).optional().map_err(err)?.flatten();
+        if builtin.is_some() {
+            return Err("A pattern that comes with Grade can be switched off, not deleted.".into());
+        }
+        self.conn.execute("DELETE FROM patterns WHERE id = ?1", params![id]).map_err(err)?;
         Ok(())
     }
 
@@ -2549,6 +2630,28 @@ mod tests {
         let f = first.fix.unwrap();
         p.mark_save(&Mark { start: f.start, end: f.end, quote: f.quote, note: String::new(), replacement: Some(f.replacement), ..mark }).unwrap();
         assert_eq!(p.undecided(w, found()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_course_has_the_nine_writing_patterns_and_its_own() {
+        use crate::patterns::{Pattern, PATTERNS};
+        let (_d, p) = temp();
+        let all = p.pattern_list().unwrap();
+        assert_eq!(all.len(), PATTERNS.len());
+        assert_eq!((all[0].builtin.as_deref(), all[0].words.as_str(), all[0].enabled), (Some(PATTERNS[0].0), PATTERNS[0].1, true));
+        // One of the nine: only switched on or off, never reworded or deleted; it stays off when the course is opened again.
+        p.pattern_save(&Pattern { enabled: false, words: "changed".into(), advice: "changed".into(), ..all[8].clone() }).unwrap();
+        p.patterns_seed().unwrap();
+        let after = p.pattern_list().unwrap();
+        assert_eq!((after[8].enabled, after[8].words.as_str(), after[8].advice.as_str()), (false, PATTERNS[8].1, PATTERNS[8].2));
+        assert!(p.pattern_delete(all[0].id.unwrap()).is_err());
+        let mine = p.pattern_save(&Pattern { words: " tapestry ".into(), advice: " Say it plainly. ".into(), enabled: true, ..Default::default() }).unwrap();
+        assert_eq!((mine.words.as_str(), mine.advice.as_str(), mine.builtin.as_deref()), ("tapestry", "Say it plainly.", None));
+        assert_eq!(p.pattern_list().unwrap().last(), Some(&mine));
+        assert!(p.pattern_save(&Pattern { words: " ; ".into(), advice: "x".into(), ..Default::default() }).is_err());
+        assert!(p.pattern_save(&Pattern { words: "x".into(), advice: "  ".into(), ..Default::default() }).is_err());
+        p.pattern_delete(mine.id.unwrap()).unwrap();
+        assert_eq!(p.pattern_list().unwrap().len(), PATTERNS.len());
     }
 
     #[test]

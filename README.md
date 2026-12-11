@@ -46,7 +46,9 @@ Phase 1:
 - Writing patterns (`src-tauri/src/patterns.rs`): passages written in ways commonly associated with AI writing and AI editing, such as
   chat-tool leftovers, stock phrases, claims about research with no citation, and sentences all the same length. It is not an AI
   detector: a pattern can suggest possible AI use but never shows it, there is no score, and it must not be used as evidence of
-  academic dishonesty. Each passage comes with writing advice the instructor can put on the paper as a comment.
+  academic dishonesty. Each passage comes with writing advice the instructor can put on the paper as a comment. On the Comments page
+  the instructor can switch any of the nine patterns off, or add words of their own with their own advice; every comment still opens
+  by saying the pattern does not show that AI was used.
 - Comments and tracked edits on Word papers, right on the page: comments in a margin, edits in the text.
 
 From Phase 2, already in:

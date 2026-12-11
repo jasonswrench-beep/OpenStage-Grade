@@ -7,9 +7,10 @@
 
 use crate::grammar::Suggested;
 use crate::work::Para;
+use serde::{Deserialize, Serialize};
 
 /// Opens every comment for the student, in Jason's words, and says plainly that it proves nothing.
-const LEAD: &str = "This type of writing is commonly associated with AI writing and AI editing. That does not show that AI was used.";
+pub const LEAD: &str = "This type of writing is commonly associated with AI writing and AI editing. That does not show that AI was used.";
 
 /// The nine patterns: rule name, a short label for the instructor, and the advice that follows `LEAD` in the student's comment.
 pub const PATTERNS: [(&str, &str, &str); 9] = [
@@ -154,6 +155,36 @@ fn cited(lc: &[char]) -> bool {
     false
 }
 
+/// A writing pattern the instructor can switch on or off: one of the nine (named in `builtin`), or one of the course's own.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Pattern {
+    pub id: Option<i64>,
+    /// For one of the nine, its rule name in `PATTERNS`. It can be switched off, not changed or deleted.
+    #[serde(default)]
+    pub builtin: Option<String>,
+    /// For one of the course's own: words or phrases separated by semicolons, such as "tapestry; in the realm of". Case does not matter.
+    /// For one of the nine: its label, for showing only.
+    pub words: String,
+    /// The advice that follows `LEAD` in the student's comment. For one of the nine it is shown only, never stored.
+    pub advice: String,
+    pub enabled: bool,
+}
+
+/// The rule name of one of the course's own patterns.
+pub fn own_rule(id: i64) -> String {
+    format!("pattern-own-{id}")
+}
+
+/// The phrases of an own pattern's words, lower-cased as `find` reads text.
+pub fn own_phrases(words: &str) -> Vec<String> {
+    words
+        .split(';')
+        .map(|w| w.split_whitespace().collect::<Vec<_>>().join(" ").replace('’', "'").to_lowercase())
+        .filter(|w| w.chars().any(|c| c.is_alphanumeric()))
+        .collect()
+}
+
 fn label(rule: &str) -> &'static str {
     PATTERNS.iter().find(|p| p.0 == rule).map_or("", |p| p.1)
 }
@@ -169,8 +200,15 @@ fn found(rule: &str, paragraph: usize, cs: &[char], start: usize, end: usize, de
     Suggested { rule: rule.into(), paragraph, start, end, quote, message, fix: None, catalog_id: None, comment_id: None, note: note(rule) }
 }
 
-/// Looks for the nine patterns in a paper's own words: not its headings, title page, quotations or reference list.
-pub fn check(paras: &[Para]) -> Vec<Suggested> {
+/// Looks for the patterns in a paper's own words: not its headings, title page, quotations or reference list. `patterns` are the course's
+/// settings: one of the nine listed as switched off is skipped (one not listed runs), and the course's own that are on run too.
+pub fn check(paras: &[Para], patterns: &[Pattern]) -> Vec<Suggested> {
+    let on = |rule: &str| !patterns.iter().any(|p| p.builtin.as_deref() == Some(rule) && !p.enabled);
+    let own: Vec<(String, Vec<String>, String)> = patterns
+        .iter()
+        .filter(|p| p.builtin.is_none() && p.enabled && !p.advice.trim().is_empty())
+        .filter_map(|p| Some((own_rule(p.id?), own_phrases(&p.words), format!("{LEAD} {}", p.advice.trim()))))
+        .collect();
     let mut out: Vec<Suggested> = Vec::new();
     let mut not_but: Vec<Suggested> = Vec::new();
     // Every sentence of the paper's own prose: paragraph, start, end, words, and whether it opens with a formal transition.
@@ -198,6 +236,26 @@ pub fn check(paras: &[Para]) -> Vec<Suggested> {
             // A longer phrase found inside a shorter one's place is raised once.
             hits.dedup_by(|b, a| b.0 < a.1);
             out.extend(hits.into_iter().map(|(a, b)| found(rule, i, &cs, a, b, String::new())));
+        }
+        for (rule, phrases, note) in &own {
+            let mut hits: Vec<(usize, usize)> = phrases.iter().flat_map(|ph| find(&lc, ph)).filter(|(a, b)| free(*a, *b)).collect();
+            hits.sort();
+            hits.dedup_by(|b, a| b.0 < a.1);
+            for (a, b) in hits {
+                let quote: String = cs[a..b].iter().collect();
+                out.push(Suggested {
+                    rule: rule.clone(),
+                    paragraph: i,
+                    start: a,
+                    end: b,
+                    message: format!("A pattern of your own: “{quote}”."),
+                    quote,
+                    fix: None,
+                    catalog_id: None,
+                    comment_id: None,
+                    note: Some(note.clone()),
+                });
+            }
         }
 
         let mut hot: Vec<(usize, usize)> = WORDS.iter().flat_map(|w| find(&lc, w)).filter(|(a, b)| free(*a, *b)).collect();
@@ -317,6 +375,7 @@ pub fn check(paras: &[Para]) -> Vec<Suggested> {
         }
     }
 
+    out.retain(|s| s.rule.starts_with("pattern-own-") || on(&s.rule));
     out.sort_by_key(|s| (s.paragraph, s.start, s.end));
     out
 }
@@ -330,7 +389,7 @@ mod tests {
     }
 
     fn rules(texts: &[&str]) -> Vec<String> {
-        check(&paper(texts)).into_iter().map(|s| s.rule).collect()
+        check(&paper(texts), &[]).into_iter().map(|s| s.rule).collect()
     }
 
     #[test]
@@ -370,7 +429,7 @@ mod tests {
 
     #[test]
     fn trailing_ing_phrases_transitions_and_dashes() {
-        let s = check(&paper(&["The scores rose sharply, highlighting the importance of practice."]));
+        let s = check(&paper(&["The scores rose sharply, highlighting the importance of practice."]), &[]);
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].quote, "highlighting the importance of practice");
         assert!(rules(&["Highlighting the point helps readers."]).is_empty());
@@ -393,6 +452,23 @@ mod tests {
     }
 
     #[test]
+    fn own_patterns_run_with_their_advice_and_the_nine_can_be_switched_off() {
+        let text = "In the realm of sport, the Tapestry of practice plays a crucial role. A “tapestry” in a quotation is left alone.";
+        let own = Pattern { id: Some(12), words: " tapestry ;in the  realm of; ; ".into(), advice: "Say this plainly.".into(), enabled: true, ..Default::default() };
+        let s = check(&paper(&[text]), &[own.clone()]);
+        let mine: Vec<_> = s.iter().filter(|x| x.rule == "pattern-own-12").collect();
+        assert_eq!(mine.iter().map(|x| x.quote.as_str()).collect::<Vec<_>>(), ["In the realm of", "Tapestry"]);
+        assert_eq!(mine[0].note.as_deref(), Some(format!("{LEAD} Say this plainly.").as_str()));
+        assert!(mine[1].message.contains("“Tapestry”"));
+        assert!(s.iter().any(|x| x.rule == "pattern-stock"));
+        // Switched off: the course's own pattern, and one of the nine.
+        let off = Pattern { enabled: false, ..own };
+        let stock = Pattern { builtin: Some("pattern-stock".into()), enabled: false, ..Default::default() };
+        assert!(check(&paper(&[text]), &[off, stock]).iter().all(|x| x.rule != "pattern-own-12" && x.rule != "pattern-stock"));
+        assert_eq!(own_phrases("a;; b  c ;’tis"), ["a", "b c", "'tis"]);
+    }
+
+    #[test]
     fn abbreviations_do_not_end_sentences() {
         let cs: Vec<char> = "Lee et al. found it. Dr. Smith agreed, e.g. in 2020. Then J. Kim left.".chars().collect();
         assert_eq!(sentences(&cs).len(), 3);
@@ -402,14 +478,14 @@ mod tests {
     fn headings_titles_and_references_are_left_alone() {
         let mut p = paper(&["Studies Show a Pivotal Landscape", "Body text is plain.", "References", "Studies show (n.d.). A pivotal landscape."]);
         p[0].heading_level = Some(1);
-        assert!(check(&p).is_empty());
+        assert!(check(&p, &[]).is_empty());
     }
 
     #[test]
     fn the_clean_sample_paper_is_quiet() {
         let md = include_str!("../../crates/apa7/tests/fixtures/clean_paper.md");
         let paras: Vec<Para> = md.split("\n\n").map(|t| Para { text: t.trim().trim_start_matches('#').trim().into(), heading_level: t.trim_start().starts_with('#').then_some(1), ..Default::default() }).collect();
-        let found = check(&paras);
+        let found = check(&paras, &[]);
         assert!(found.is_empty(), "{found:#?}");
     }
 
@@ -420,7 +496,7 @@ mod tests {
         let dir = std::env::var("GRADE_TRIAL_DIR").expect("set GRADE_TRIAL_DIR to a folder of .docx files");
         let mut n: std::collections::BTreeMap<String, usize> = Default::default();
         for f in std::fs::read_dir(dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "docx")) {
-            let got = check(&crate::work::read_docx_bytes(&std::fs::read(f.path()).unwrap()).unwrap());
+            let got = check(&crate::work::read_docx_bytes(&std::fs::read(f.path()).unwrap()).unwrap(), &[]);
             println!("a paper: {} findings", got.len());
             got.into_iter().for_each(|s| *n.entry(s.rule).or_default() += 1);
         }

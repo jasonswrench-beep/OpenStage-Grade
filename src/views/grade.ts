@@ -993,7 +993,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const patternsBody = h("div", {},
     h("p", { class: "notice" }, h("strong", {}, "This is not an AI detector. "),
       "It points out writing patterns commonly associated with AI writing and AI editing. A pattern can suggest possible AI use; it never shows that a student used AI, and students write this way on their own too. Do not use it as evidence of academic dishonesty."),
-    h("p", { class: "hint" }, "Each passage comes with writing advice you can put on the paper as a comment. There is no score. Choose a passage to see it."),
+    h("p", { class: "hint" }, "Each passage comes with writing advice you can put on the paper as a comment. There is no score. Choose a passage to see it. To switch patterns off or add your own, go to the Comments page."),
     h("button", { type: "button", class: "small", onclick: () => runPatterns(true) }, "Read again"),
     patternsOut,
   );

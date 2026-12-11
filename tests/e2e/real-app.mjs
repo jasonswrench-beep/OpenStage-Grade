@@ -535,6 +535,17 @@ async function run() {
   check("Its comment goes on the paper and says the pattern does not show AI use", (await invoke("mark_list", { workId: gw.id })).some((m) => m.quote === "Studies show" && m.note.startsWith("This type of writing is commonly associated with AI writing and AI editing. That does not show that AI was used.")));
   check("After the last pattern the panel says finding none proves nothing", await js("document.querySelector('.patterns-findings').innerText.includes('says nothing either way')"));
   check("Nothing marked hidden is showing (Writing patterns)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+  // A pattern of the course's own: found on Read again, and its comment is Grade's opening, then the instructor's advice.
+  const [lead, pats] = await invoke("pattern_list");
+  check("A course has the nine writing patterns", pats.length === 9 && pats.every((x) => x.builtin && x.enabled));
+  const ownPat = await invoke("pattern_save", { pattern: { id: null, builtin: null, words: "helps memory", advice: "Show the numbers behind it.", enabled: true } });
+  await js("[...document.querySelectorAll('.tool-content button')].find(b=>b.offsetParent && b.textContent==='Read again').click(), 1");
+  await settle("[...document.querySelectorAll('.patterns-findings li')].some(l=>l.textContent.includes('of your own'))", 30000);
+  const p1 = await js("return [...document.querySelectorAll('.patterns-findings li')].map(l=>l.textContent)");
+  check("Writing patterns finds a pattern of the course's own", p1.length === 1 && p1[0].includes("A pattern of your own: “helps memory”"), JSON.stringify(p1));
+  await js("[...document.querySelector('.patterns-findings li').querySelectorAll('button')].find(x=>x.textContent==='Comment').click(), 1");
+  await settle("document.querySelector('.patterns-findings').innerText.includes('says nothing either way')");
+  check("Its comment opens with Grade's words, then the instructor's advice", (await invoke("mark_list", { workId: gw.id })).some((m) => m.quote === "helps memory" && m.note === `${lead} Show the numbers behind it.`));
   await railOpen("Grammar check");
   await js("document.querySelector('.file-tabs button').click(), 1");
   await settle("document.querySelectorAll('.grammar-findings li').length > 0", 30000);
@@ -543,6 +554,10 @@ async function run() {
   await settle("document.querySelector('#checks-heading') !== null");
   const checkRows = await js("return [...document.querySelectorAll('section[aria-labelledby=checks-heading] tbody tr')].map(r=>[r.querySelector('select').value, r.querySelector('input[type=text]').value, !!r.querySelector('button.danger')])");
   check("The Comments page lists the built-in checks (no Delete) and the course's own", checkRows.length === 5 && checkRows.slice(0, 4).every((r) => !r[2]) && checkRows[4][0] === "phrase" && checkRows[4][1] === "clear trend" && checkRows[4][2], JSON.stringify(checkRows));
+  const patRows = await js("return [...document.querySelectorAll('section[aria-labelledby=patterns-heading] tbody tr')].map(r=>[r.querySelector('input[type=text]')?.value ?? null, r.querySelector('textarea')?.value ?? null, !!r.querySelector('button.danger')])");
+  check("The Comments page lists the nine patterns (no Delete) and the course's own with its advice", patRows.length === 10 && patRows.slice(0, 9).every((r) => r[0] === null && !r[2]) && patRows[9][0] === "helps memory" && patRows[9][1] === "Show the numbers behind it." && patRows[9][2], JSON.stringify(patRows));
+  check("The patterns section says it is not an AI detector", await js("document.querySelector('section[aria-labelledby=patterns-heading] .hint').textContent.startsWith('This is not an AI detector.')"));
+  await invoke("pattern_delete", { id: ownPat.id });
   await js("document.querySelector('input[aria-label=\"Use check 1\"]').click(), 1");
   await wait(600);
   check("Switching a built-in check off is saved", (await invoke("check_list"))[0].enabled === false);

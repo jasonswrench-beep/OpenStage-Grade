@@ -3,7 +3,7 @@
 // exactly as written, with shortcut codes, tags, ties to a criterion level, usage counts, near-duplicate flags, version history, and CSV
 // import and export. A course may edit its copy of a built-in comment; the shipped text can always be restored.
 
-import { api, CHECK_KINDS, type Check, type Comment, type Rubric } from "../api.ts";
+import { api, CHECK_KINDS, type Check, type Comment, type Pattern, type Rubric } from "../api.ts";
 import { matches } from "../logic.ts";
 import { go } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickSave, status, empty } from "../ui.ts";
@@ -157,8 +157,83 @@ function checksSection(checks: Check[], comments: Comment[], refresh: () => void
   );
 }
 
+/** Writing patterns: the nine that come with Grade (switch off, not change or delete) and the course's own, each with its advice. */
+function patternsSection(lead: string, patterns: Pattern[], refresh: () => void): HTMLElement {
+  const save = async (p: Pattern, said: string) => {
+    try {
+      await api.patternSave(p);
+      status(said);
+    } catch (e) {
+      fail(e);
+      refresh();
+    }
+  };
+  const rows = patterns.map((p, i) => {
+    const n = `pattern ${i + 1}`;
+    const on = h("input", { type: "checkbox", checked: p.enabled, "aria-label": `Use ${n}` });
+    if (p.builtin) {
+      on.addEventListener("change", () => save({ ...p, enabled: on.checked }, on.checked ? `Pattern ${i + 1} is on.` : `Pattern ${i + 1} is off.`));
+      return h("tr", {},
+        h("td", {}, on),
+        h("td", {}, p.words, h("span", { class: "hint" }, " Comes with Grade")),
+        h("td", {}, h("p", { class: "comment-text" }, p.advice)),
+        h("td", { class: "actions" }, ""),
+      );
+    }
+    const words = h("input", { type: "text", value: p.words, "aria-label": `Words, ${n}`, spellcheck: "false" });
+    const advice = h("textarea", { rows: 2, "aria-label": `Advice for the student, ${n}` }, p.advice) as HTMLTextAreaElement;
+    const now = (): Pattern => ({ ...p, enabled: on.checked, words: words.value, advice: advice.value });
+    on.addEventListener("change", () => save(now(), on.checked ? `Pattern ${i + 1} is on.` : `Pattern ${i + 1} is off.`));
+    words.addEventListener("change", () => save(now(), `Pattern ${i + 1} saved.`));
+    advice.addEventListener("change", () => save(now(), `Pattern ${i + 1} saved.`));
+    return h("tr", {},
+      h("td", {}, on),
+      h("td", {}, words),
+      h("td", {}, advice),
+      h("td", { class: "actions" }, h("button", {
+        type: "button", class: "small danger", "aria-label": `Delete ${n}`,
+        onclick: async () => {
+          if (!(await confirmAction("Delete this pattern of your own?"))) return;
+          try {
+            await api.patternDelete(p.id!);
+            status("Pattern deleted.");
+            refresh();
+          } catch (e) { fail(e); }
+        },
+      }, "Delete")),
+    );
+  });
+  const add = async () => {
+    const words = h("input", { type: "text", spellcheck: "false" });
+    const advice = h("textarea", { rows: 3 }) as HTMLTextAreaElement;
+    await dialog("New writing pattern", h("div", {},
+      field("Words", words, "Separate several with semicolons, for example: tapestry; in the realm of. Case does not matter."),
+      field("Advice for the student", advice, `The comment always opens with: “${lead}” Your advice follows.`),
+    ), [
+      { label: "Save", primary: true, run: async () => {
+        await api.patternSave({ id: null, builtin: null, words: words.value, advice: advice.value, enabled: true });
+        status("Pattern added. Writing patterns uses it from now on.");
+        refresh();
+      } },
+      { label: "Cancel", run: () => undefined },
+    ]);
+  };
+  return h("section", { "aria-labelledby": "patterns-heading" },
+    h("h2", { id: "patterns-heading" }, "Patterns for Writing patterns"),
+    h("p", { class: "hint" }, h("strong", {}, "This is not an AI detector. "),
+      `Writing patterns points out writing commonly associated with AI writing and AI editing; a pattern never shows that a student used AI. Switch off any pattern you do not want, or add words of your own with advice for the student. Every comment opens with: “${lead}”`),
+    h("div", { class: "table-wrap" },
+      h("table", { class: "data" },
+        h("thead", {}, h("tr", {}, ["On", "Looks for", "Advice for the student", ""].map((x) => h("th", { scope: "col" }, x)))),
+        h("tbody", {}, rows),
+      ),
+    ),
+    h("div", { class: "button-row" }, h("button", { type: "button", onclick: add }, "New pattern…")),
+  );
+}
+
 export async function commentsView(main: HTMLElement): Promise<void> {
-  const [all, dups, catalog, checks] = await Promise.all([api.commentList(), api.commentDuplicates(), api.commentCatalog(), api.checkList()]);
+  const [all, dups, catalog, checks, [lead, patterns]] = await Promise.all([api.commentList(), api.commentDuplicates(), api.commentCatalog(), api.checkList(), api.patternList()]);
   // The instructor's own comments first (most used first), then the built-in ones in catalog order: subject, section, ID.
   const pos = new Map(catalog.flatMap((s) => s.sections.flatMap((x) => x.ids)).map((id, i) => [id, i]));
   const comments = [...all.filter((c) => !c.catalogId), ...all.filter((c) => c.catalogId).sort((x, y) => (pos.get(x.catalogId!) ?? 0) - (pos.get(y.catalogId!) ?? 0))];
@@ -293,6 +368,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
     ),
     h("p", { class: "hint" }, "Built-in comments cover Grammar, Argument, APA Style (7th edition), MLA Style (9th edition), Chicago Style (18th edition) and Turabian (10th edition), each with a reading pointer to its manual, and General: shorter comments for praise, next steps, course policy, speeches and common problems. Type a slash and a comment's ID as its shortcut, for example /apa-104. Editing a built-in comment changes it for this course only. To import your own, a file needs a Text, Comment or Student comment column; Code or ID, Title or Issue, Section, Tags, Look for and Words are optional, and every sheet of an Excel workbook is read."),
     checksSection(checks, comments, refresh),
+    patternsSection(lead, patterns, refresh),
     h("h2", {}, "Comments"),
     h("div", { class: "lib-filters" }, field("Show", show), field("Section", section), field("Search", search),
       h("label", { class: "check" }, onlyDups, " Only near-duplicates"), h("label", { class: "check" }, onlyEdited, " Only built-in comments edited for this course")),

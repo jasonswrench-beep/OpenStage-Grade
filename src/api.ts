@@ -90,6 +90,8 @@ export interface Finding { rule: string; severity: "error" | "warning" | "note";
 export interface Suggested { rule: string; paragraph: number; start: number; end: number; quote: string; message: string; fix: { start: number; end: number; quote: string; replacement: string } | null; catalogId: string | null; commentId: number | null; note: string | null }
 /** A check the grammar check runs: words to look for, and the library comment it suggests. Built-in ones can be switched off, not deleted. */
 export interface Check { id: number | null; kind: string; words: string; commentId: number | null; builtin: string | null; enabled: boolean }
+/** A writing pattern: one of the nine that come with Grade (switch off only), or one of the course's own with its advice for the student. */
+export interface Pattern { id: number | null; builtin: string | null; words: string; advice: string; enabled: boolean }
 /** What a check looks for, worded as in the comments template's Look for column. */
 export const CHECK_KINDS: { id: string; label: string }[] = [
   { id: "starts", label: "Sentence starts with" },
@@ -192,6 +194,10 @@ export const api = {
   checkList: () => invoke<Check[]>("check_list"),
   checkSave: (check: Check) => invoke<Check>("check_save", { check }),
   checkDelete: (id: number) => invoke<void>("check_delete", { id }),
+  /** The opening Grade puts before the advice in every pattern comment, and the patterns: the nine, then the course's own. */
+  patternList: () => invoke<[string, Pattern[]]>("pattern_list"),
+  patternSave: (pattern: Pattern) => invoke<Pattern>("pattern_save", { pattern }),
+  patternDelete: (id: number) => invoke<void>("pattern_delete", { id }),
   commentCatalog: () => invoke<CatalogSubject[]>("comment_catalog"),
   commentPaletteMap: () => invoke<Record<string, string>>("comment_palette_map"),
   commentCatalogRestore: (id: number) => invoke<Comment>("comment_catalog_restore", { id }),

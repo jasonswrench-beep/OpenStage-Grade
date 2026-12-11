@@ -101,6 +101,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         apa_review,
         grammar_check,
         patterns_check,
+        pattern_list,
+        pattern_save,
+        pattern_delete,
         check_list,
         check_save,
         check_delete,
@@ -1465,16 +1468,32 @@ async fn grammar_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::gramma
 #[tauri::command]
 async fn patterns_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::grammar::Suggested>> {
     let state = app.state::<AppState>();
-    let paragraphs = with(&state, |p| {
+    let (paragraphs, patterns) = with(&state, |p| {
         let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
             return Err("Writing patterns reads Word, text and Markdown files.".into());
         };
-        Ok(paragraphs)
+        Ok((paragraphs, p.pattern_list()?))
     })?;
-    let found = tauri::async_runtime::spawn_blocking(move || crate::patterns::check(&paragraphs))
+    let found = tauri::async_runtime::spawn_blocking(move || crate::patterns::check(&paragraphs, &patterns))
         .await
         .map_err(|_| "Writing patterns could not finish reading this paper. Nothing was changed.".to_string())?;
     with(&state, |p| p.undecided(work_id, found))
+}
+
+/// The writing patterns (the nine, then the course's own), and the opening Grade puts before the advice in every comment.
+#[tauri::command]
+fn pattern_list(state: State<AppState>) -> Result<(String, Vec<crate::patterns::Pattern>)> {
+    with(&state, |p| Ok((crate::patterns::LEAD.to_string(), p.pattern_list()?)))
+}
+
+#[tauri::command]
+fn pattern_save(state: State<AppState>, pattern: crate::patterns::Pattern) -> Result<crate::patterns::Pattern> {
+    with(&state, |p| p.pattern_save(&pattern))
+}
+
+#[tauri::command]
+fn pattern_delete(state: State<AppState>, id: i64) -> Result<()> {
+    with(&state, |p| p.pattern_delete(id))
 }
 
 #[tauri::command]
