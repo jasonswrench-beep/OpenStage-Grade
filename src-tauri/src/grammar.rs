@@ -419,12 +419,13 @@ mod tests {
             ("The authors read the the survey twice.", "The authors read the survey twice.", "GR-091"),
             ("There is alot of research on sleep.", "There is a lot of research on sleep.", "GR-145"),
             ("She would have stayed if she had went home first.", "She would have stayed if she had gone home first.", "GR-026"),
-            ("The teacher recieved an award.", "The teacher received an award.", "GR-091"),
+            ("The teacher recieved an award.", "The teacher received an award.", ""),
         ] {
             let got = run(text);
             assert_eq!(got.len(), 1, "{text}: {got:?}");
             assert_eq!(fixed(text, &got[0]), want);
-            assert_eq!(got[0].catalog_id.as_deref(), Some(id), "{text}");
+            // A misspelling gets the edit only: no comment of its own.
+            assert_eq!(got[0].catalog_id.as_deref(), Some(id).filter(|i| !i.is_empty()), "{text}");
         }
     }
 

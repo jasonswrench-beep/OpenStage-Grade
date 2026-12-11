@@ -517,6 +517,7 @@ async function run() {
   await settle("document.querySelectorAll('.grammar-findings li').length === 4", 30000);
   const g1 = await gItems();
   check("Settled and dismissed suggestions stay away when the paper is checked again", g1.length === 4 && g1[0].includes("received"), JSON.stringify(g1));
+  check("A misspelling offers the edit and no comment", g1[0].includes("Make the edit") && !g1[0].includes("Comment"), g1[0]);
   check("A check of the course's own offers its own comment by shortcut", g1[2].startsWith("“clear trend”") && g1[2].includes("Comment /thesis"), JSON.stringify(g1));
   await gPress(2, "Comment /thesis");
   check("Its comment goes beside the words, byte for byte", (await invoke("mark_list", { workId: gw.id })).some((m) => m.quote === "clear trend" && m.note === thesis));
