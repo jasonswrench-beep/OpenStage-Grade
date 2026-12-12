@@ -81,6 +81,8 @@ pub struct Paragraph {
     /// Whether the paragraph starts a new page (a page break or a section break before it). `None` when the source has no
     /// pages (plain text, Markdown), and the checks that need it are skipped.
     pub new_page: Option<bool>,
+    /// Whether the paragraph is a cell of a table. `None` when the source has no tables (plain text, Markdown).
+    pub in_table: Option<bool>,
 }
 
 impl Paragraph {

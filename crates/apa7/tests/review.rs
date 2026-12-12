@@ -600,3 +600,57 @@ fn the_comma_after_an_italic_journal_title_is_plain() {
     assert!(paper(Some(vec![(title, comma), (comma + 2, comma + 3)])).is_empty(), "title and volume italic, comma plain");
     assert!(paper(None).is_empty(), "plain text says nothing about italics");
 }
+
+#[test]
+fn a_course_named_in_words_and_a_table_are_not_slips() {
+    // "English 101" is a course number as much as "ENG 101"; a month and year is not.
+    let with_course = |line: &str| {
+        let doc = Document::from_text(&CLEAN.replace("PSY 210: Research Methods", line));
+        review_as(&doc, &STUDENT).into_iter().filter(|f| f.rule == "paper.title-page").count()
+    };
+    assert_eq!(with_course("English 101: English Composition"), 0);
+    assert_eq!(with_course("Biology 102: General Biology II"), 0);
+    assert_eq!(with_course("Research Methods"), 1);
+    assert_eq!(with_course("Research Methods, September 2021"), 1);
+    // Table cells may be single-spaced and hold bare numerals; the note under a table is flush left.
+    let mut doc = Document::from_text(CLEAN);
+    let at = doc.paragraphs.iter().position(|p| p.text.starts_with("Delacroix et al. (2021)")).unwrap() + 1;
+    let cell = |t: &str| Paragraph { text: t.into(), line_spacing: Some(1.0), first_line_indent_twips: Some(0), in_table: Some(true), ..Default::default() };
+    doc.paragraphs.insert(at, cell("35S"));
+    doc.paragraphs.insert(at + 1, cell("12 students slept less than six hours on most nights of the week during the term"));
+    doc.paragraphs.insert(at + 2, Paragraph { text: "Note. Counts are from the spring survey of four campuses, collected before the second wave began.".into(), first_line_indent_twips: Some(0), ..Default::default() });
+    let fs = review(&doc);
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}
+
+#[test]
+fn margins_and_the_reference_page_are_checked_where_the_paper_has_pages() {
+    let mut doc = Document::from_text(CLEAN);
+    let l = doc.paragraphs.iter().position(|p| p.text == "References").unwrap();
+    let pick = |d: &Document| review(d).into_iter().filter(|f| f.rule == "format.margins" || f.rule == "format.references-page").map(|f| f.message).collect::<Vec<_>>();
+    assert!(pick(&doc).is_empty());
+    doc.margins = Some(vec![[1440, 1440, 1440, 1440]]);
+    doc.paragraphs[l].new_page = Some(true);
+    assert!(pick(&doc).is_empty());
+    doc.margins = Some(vec![[1440, 1080, 1440, 1440]]);
+    doc.paragraphs[l].new_page = Some(false);
+    assert_eq!(pick(&doc), ["The right margin is 0.75 inch. APA 7 sets 1-inch margins on every side of the page.", "Start the reference list on a new page: put a page break before the label."]);
+}
+
+#[test]
+fn works_with_no_author_are_found_by_their_title() {
+    let doc = Document::from_text(
+        "Spanking at Home\n# Findings\nOne survey linked spanking with an object to abuse (\"Study Shows,\" 2008, para. 8), as did another (as cited in \u{201c}Study Shows,\u{201d} 2008, para. 8). Colorado passed its law the same year (Henchman, 2014; Overview of Amendment 64, 2012; Flatow, 2013).\n# References\nFlatow, N. (2013). Six ways. Think Progress.\nHenchman, J. (2014). Taxing marijuana. Tax Foundation.\nOverview of amendment 64. (2012). Regulate Colorado. https://www.example.org/about\nStudy shows link between spanking and physical abuse. (2008). Child Law Practice, 27(7), 111-112.",
+    );
+    let fs: Vec<Finding> = review(&doc).into_iter().filter(|f| f.rule.starts_with("cite") || f.rule.starts_with("ref")).collect();
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}
+
+#[test]
+fn a_quoted_title_in_a_citation_keeps_its_and_and_its_inside_comma() {
+    let doc = Document::from_text(
+        "Rest and Play\n# Findings\nPlay mattered as much as rest (\"Rest and Play,\" 2019).\n# References\nRest and play in the first year. (2019). Campus Life, 3(1), 4-5.",
+    );
+    let fs: Vec<Finding> = review(&doc).into_iter().filter(|f| f.rule.starts_with("cite") || f.rule.starts_with("ref")).collect();
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}

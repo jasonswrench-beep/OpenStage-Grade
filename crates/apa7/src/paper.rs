@@ -8,6 +8,14 @@ use regex::Regex;
 use std::sync::LazyLock;
 
 static COURSE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b[A-Z]{2,5}[ \u{a0}-]?\d{2,4}[A-Z]?\b").unwrap());
+/// A course number after a subject word: "English 101", "Biology 102".
+static COURSE_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?P<w>\p{Lu}\p{Ll}{2,20})[ \u{a0}-]?\d{3,4}[A-Z]?\b").unwrap());
+const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+
+fn has_course(text: &str) -> bool {
+    COURSE.is_match(text) || COURSE_WORD.captures_iter(text).any(|c| !MONTHS.contains(&&c["w"]))
+}
+
 static DATE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
         r"(?i)\b(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b.*\b\d{4}\b|\b\d{4}-\d{1,2}-\d{1,2}\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b",
@@ -36,7 +44,7 @@ fn title_page(doc: &Document, st: &Structure, want: &PaperType, out: &mut Vec<Fi
         out.push(make("paper.title-page", Some(t), text, whole, format!("No title page was found. It gives {needs}.")));
         return;
     }
-    let course = lines.iter().copied().find(|&i| COURSE.is_match(&doc.paragraphs[i].text));
+    let course = lines.iter().copied().find(|&i| has_course(&doc.paragraphs[i].text));
     if want.professional {
         if let Some(i) = course {
             let p = &doc.paragraphs[i].text;

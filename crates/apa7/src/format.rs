@@ -42,6 +42,12 @@ fn aggregate(
     }
 }
 
+/// Twips as inches for a message: 1080 is "0.75".
+fn inches(t: i32) -> String {
+    let s = format!("{:.2}", f64::from(t) / 1440.0);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 fn centered_bold_problems(p: &Paragraph) -> Vec<&'static str> {
     let mut v = Vec::new();
     if p.alignment.is_some_and(|a| a != Alignment::Center) {
@@ -85,8 +91,9 @@ pub fn check(doc: &Document, st: &Structure, _entries: &[RefEntry], out: &mut Ve
     }
 
     // Double spacing.
+    // A table body may be single-, one-and-a-half- or double-spaced (APA 7, section 2.21).
     let bad: Vec<usize> = nonempty()
-        .filter(|&i| ps[i].line_spacing.is_some_and(|s| (s - 2.0).abs() > 0.1))
+        .filter(|&i| ps[i].in_table != Some(true) && ps[i].line_spacing.is_some_and(|s| (s - 2.0).abs() > 0.1))
         .collect();
     aggregate(doc, out, "format.line-spacing", &bad,
         "This paragraph is not double spaced. APA 7 papers are double spaced throughout, including the title page and reference list.",
@@ -231,8 +238,32 @@ pub fn check(doc: &Document, st: &Structure, _entries: &[RefEntry], out: &mut Ve
         }
     }
 
+    // Margins: 1 inch on every side, give or take a little for rounding in the word processor.
+    if let Some(m) = doc.margins.iter().flatten().find(|m| m.iter().any(|&v| (v - 1440).abs() > 30)) {
+        let off: Vec<String> = ["top", "right", "bottom", "left"]
+            .iter()
+            .zip(m)
+            .filter(|(_, v)| (**v - 1440).abs() > 30)
+            .map(|(side, v)| format!("the {side} margin is {} inch", inches(*v)))
+            .collect();
+        let mut said = off.join(", ");
+        if let Some(c) = said.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        out.push(make("format.margins", None, "", None, format!("{said}. APA 7 sets 1-inch margins on every side of the page.")));
+    }
+
     // References label.
     if let Some(l) = st.refs_label {
+        if ps[l].new_page == Some(false) {
+            out.push(make(
+                "format.references-page",
+                Some(l),
+                &ps[l].text,
+                whole(&ps[l]),
+                "Start the reference list on a new page: put a page break before the label.".to_string(),
+            ));
+        }
         let p = &ps[l];
         let probs = centered_bold_problems(p);
         if !probs.is_empty() {

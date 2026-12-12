@@ -19,7 +19,7 @@ static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PART: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!(
-        r"^(?P<auth>[^\d()]+?)(?P<sep>,\s*|\s+)(?P<years>{YEAR}(?:,\s*{YEAR})*)(?P<rest>.*)$"
+        r"^(?P<auth>[^\d()][^()]*?)(?P<sep>,\s*|\s+)(?P<years>{YEAR}(?:,\s*{YEAR})*)(?P<rest>.*)$"
     ))
     .unwrap()
 });
@@ -244,7 +244,20 @@ struct ParaScan {
 
 fn looks_like_authors(s: &str) -> bool {
     let s = s.trim();
-    if s.is_empty() || s.len() > 150 || s.chars().any(|c| c.is_ascii_digit()) {
+    // A work with no author is cited by its title: ("Study Shows," 2008) or, set in italics, (Overview of Amendment 64, 2012).
+    if s.len() <= 150 && s.starts_with(['"', '\u{201c}']) {
+        let inner = s.trim_matches(|c: char| matches!(c, '"' | '\u{201c}' | '\u{201d}' | ',') || c.is_whitespace());
+        return inner.starts_with(char::is_uppercase) && inner.split_whitespace().count() <= 12;
+    }
+    if s.chars().any(|c| c.is_ascii_digit()) {
+        let toks: Vec<&str> = s.split_whitespace().map(trim_comma).collect();
+        return s.len() <= 150
+            && toks.len() >= 3
+            && is_name_word(toks[0])
+            && !NON_AUTHOR.contains(&toks[0].to_lowercase().as_str())
+            && toks.iter().all(|t| is_name_word(t) || is_particle(t) || is_group_word(t) || t.chars().all(|c| c.is_ascii_digit()));
+    }
+    if s.is_empty() || s.len() > 150 {
         return false;
     }
     let toks: Vec<&str> = s.split_whitespace().collect();
@@ -332,10 +345,17 @@ fn scan_paragraph(
             }
             group.is_citation = true;
             let toks = tokens(&auth_text, body_start + auth.start());
-            let run = analyze_authors(&toks);
+            let mut run = analyze_authors(&toks);
+            // A quoted title is not a list of names: its "and" stays, and its comma goes inside the closing quotation mark.
+            let titled = auth.as_str().trim_start().starts_with(['"', '\u{201c}']);
+            if titled {
+                run.and_word = None;
+                run.amp = None;
+            }
             let unit_end = body_start + body.trim_end().len();
             let has_locator = LOCATOR.is_match(rest);
-            if !c["sep"].contains(',') {
+            let comma_in_quote = titled && auth.as_str().trim_end().trim_end_matches(['"', '\u{201d}']).ends_with(',');
+            if !c["sep"].contains(',') && !comma_in_quote {
                 out.push(make(
                     "cite.missing-comma",
                     Some(para),
@@ -498,6 +518,13 @@ fn check_etal(para: usize, text: &str, out: &mut Vec<Finding>) {
     }
 }
 
+/// Whether quoted words name a work ("Wearing Your Values," "Chocolate Fudge Brownie") rather than quote one: two or more
+/// words, each longer word capitalized.
+fn title_like(inner: &str) -> bool {
+    let ws: Vec<&str> = inner.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+    ws.len() >= 2 && ws.iter().filter(|w| w.chars().count() >= 4).all(|w| w.starts_with(|c: char| c.is_uppercase() || c.is_ascii_digit()))
+}
+
 /// Quotations: page numbers and the 40-word block quote limit.
 fn check_quotes(para: usize, text: &str, scan: &ParaScan, out: &mut Vec<Finding>) {
     for m in QUOTE.find_iter(text) {
@@ -529,6 +556,14 @@ fn check_quotes(para: usize, text: &str, scan: &ParaScan, out: &mut Vec<Finding>
                 }
                 _ => {}
             }
+        }
+        // Only a quotation of a source needs a page: not a title in a citation ("Study Shows," 2008, para. 8), not a title
+        // named in the sentence (a song, an article), and not a word or two in quotation marks unless a citation follows at once.
+        let cited_at_once = text[qe..].trim_start().starts_with('(');
+        let in_group = scan.groups.iter().any(|g| g.start < qs && qe <= g.end);
+        let quoted = inner.trim_start_matches(['"', '\u{201c}']);
+        if in_group || title_like(quoted) || (!cited_at_once && words <= 3) {
+            continue;
         }
         let mut verdict: Option<bool> = None; // Some(true) = has locator
         for g in scan.groups.iter().filter(|g| g.start >= qe && g.start < se) {
@@ -576,6 +611,9 @@ fn run_keys<'a>(run: &'a AuthorRun, abbrs: &'a HashMap<String, String>) -> Vec<&
 fn key_match(run: &AuthorRun, e: &RefEntry, abbrs: &HashMap<String, String>) -> bool {
     let rk = run_keys(run, abbrs);
     e.keys().iter().any(|ek| !ek.is_empty() && rk.contains(ek))
+        // A work with no author is cited by the first words of its title: ("Study Shows," 2008) for
+        // "Study shows link between spanking and physical abuse. (2008)".
+        || (e.is_group && run.full_key.split(' ').count() >= 2 && e.first_key.starts_with(&format!("{} ", run.full_key)))
 }
 
 pub fn check(doc: &Document, st: &Structure, entries: &[RefEntry], out: &mut Vec<Finding>) {

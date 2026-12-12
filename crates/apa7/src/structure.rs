@@ -92,6 +92,9 @@ impl Structure {
             && self.abstract_label.map(|a| a + 1) != Some(i)
             && !t.to_lowercase().starts_with("keywords")
             && !is_appendix_like(t)
+            // Table cells, and the note under a table or figure (flush left, APA 7.14).
+            && p.in_table != Some(true)
+            && !t.starts_with("Note.")
     }
 
     /// Indexes of the reference entry paragraphs.

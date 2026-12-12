@@ -238,7 +238,10 @@ struct Parts {
 
 impl Parts {
     fn body(&self, doc: &Document) -> Vec<usize> {
-        (self.body_start..self.text_end).filter(|&i| !blank(&doc.paragraphs[i]) && !is_heading(&doc.paragraphs[i])).collect()
+        // Table cells are not body paragraphs.
+        (self.body_start..self.text_end)
+            .filter(|&i| !blank(&doc.paragraphs[i]) && !is_heading(&doc.paragraphs[i]) && doc.paragraphs[i].in_table != Some(true))
+            .collect()
     }
 
     /// The paragraphs that may cite sources: the body and the endnotes.

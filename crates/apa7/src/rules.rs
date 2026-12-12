@@ -195,6 +195,18 @@ pub(crate) const RULES: &[RuleInfo] = &[
         "\"References\" label not centered and bold.",
     ),
     r(
+        "format.references-page",
+        Warning,
+        "apa-ref-newpage",
+        "Reference list does not start on a new page.",
+    ),
+    r(
+        "format.margins",
+        Warning,
+        "apa-margins",
+        "Page margins that are not 1 inch.",
+    ),
+    r(
         "format.title",
         Warning,
         "apa-title",

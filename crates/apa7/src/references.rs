@@ -13,6 +13,8 @@ static REF_YEAR: LazyLock<Regex> =
 static PERSON_SEG: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:(?:van|von|de|der|den|da|di|du|la|le|del|della|ten|ter)\s+)*\p{Lu}[^,]{0,60},\s*\p{Lu}\.").unwrap()
 });
+/// A person written without the comma after the surname: "Hicks-Pass. S." or "Reece J., Taylor T.".
+static PERSON_NO_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?P<s>\p{Lu}[\p{L}'’-]+)\.?\s+\p{Lu}\.").unwrap());
 static TITLE_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.\s+\p{Lu}\p{Ll}").unwrap());
 static AUTHOR_SPLIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\.,\s*(?:(?:&|and)\s+)?|\.\s+&\s+").unwrap());
@@ -125,10 +127,13 @@ fn build(doc: &Document, idx: &[usize]) -> RefEntry {
         ),
     };
     let seg = text[..authors_end].trim();
-    let is_group = !PERSON_SEG.is_match(seg);
+    let slip = PERSON_NO_COMMA.captures(seg).filter(|_| !PERSON_SEG.is_match(seg));
+    let is_group = !PERSON_SEG.is_match(seg) && slip.is_none();
     let (first_display, first_key) = if is_group {
         let name = seg.trim_end_matches(['.', ' ']);
         (name.to_string(), normalize_name(name))
+    } else if let Some(c) = &slip {
+        (c["s"].to_string(), normalize_name(&c["s"]))
     } else {
         let sur = seg.split(',').next().unwrap_or("").trim();
         (sur.to_string(), normalize_name(sur))
@@ -420,6 +425,17 @@ mod tests {
         assert!(e.is_group);
         assert_eq!(e.first_key, "american psychological association");
         assert_eq!(e.initials.as_deref(), Some("apa"));
+    }
+
+    #[test]
+    fn a_surname_without_its_comma_is_still_a_person() {
+        // A slip in the entry should not also make every citation of it look unmatched.
+        for (s, sur) in [("Hicks-Pass. S. (2009). A review. Journal, 5(6), 1-9.", "hicks-pass"), ("Reece J., Taylor T., & Campbell, N. (2012). Biology. Pearson.", "reece")] {
+            let e = entry(s);
+            assert!(!e.is_group, "{s}");
+            assert_eq!(e.first_key, sur);
+        }
+        assert!(entry("World Health Organization. (2020). Report.").is_group);
     }
 
     #[test]

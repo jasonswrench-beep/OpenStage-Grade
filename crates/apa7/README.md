@@ -121,6 +121,8 @@ are accepted as 0.5 inch; line spacing within 0.1 of 2.0 counts as double.
 | `format.heading-l1` | Warning | `apa-heading-l1` | Level 1 heading not centered and bold |
 | `format.heading-level` | Warning | `apa-headings` | Level 2 or 3 heading not flush left and bold (Level 3 also italic) |
 | `format.references-label` | Warning | `apa-ref-label` | "References" label not centered and bold |
+| `format.references-page` | Warning | `apa-ref-newpage` | Reference list not starting on a new page (Word papers only) |
+| `format.margins` | Warning | `apa-margins` | Page margins other than 1 inch (Word papers only) |
 | `format.title` | Warning | `apa-title` | Title not centered and bold |
 | `format.justified` | Warning | `apa-left-align` | Justified text (one finding for all) |
 | `paper.title-missing` | Warning | `apa-title` | The paper opens with running text and no title |

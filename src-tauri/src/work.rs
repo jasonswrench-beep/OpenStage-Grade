@@ -32,6 +32,9 @@ pub struct Para {
     /// Whether the paragraph starts a new page (Word files only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_page: Option<bool>,
+    /// Whether the paragraph is a table cell (Word files only).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_table: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -311,6 +314,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
     let mut break_here = false;
     let mut break_next = false;
     let mut carried = false;
+    let mut tables = 0u32;
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match e.name().as_ref() {
@@ -324,6 +328,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                     text.clear();
                 }
                 b"w:pPr" if in_p => in_ppr = true,
+                b"w:tbl" => tables += 1,
                 // A section break in a paragraph's properties: the next section starts on a new page unless it says otherwise.
                 b"w:sectPr" if in_ppr => break_next = true,
                 b"w:rPr" if in_p && !in_ppr => in_rpr = true,
@@ -388,6 +393,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                 b"w:pPr" => in_ppr = false,
                 b"w:rPr" => in_rpr = false,
                 b"w:del" => in_del = in_del.saturating_sub(1),
+                b"w:tbl" => tables = tables.saturating_sub(1),
                 b"w:p" if in_p => {
                     in_p = false;
                     let sid = style_id.clone().or(default_para.clone());
@@ -433,6 +439,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                         italic,
                         italic_spans,
                         new_page: Some(break_here),
+                        in_table: tables > 0,
                     });
                     let last = out.last_mut().unwrap();
                     if last.text.trim().is_empty() {
@@ -538,6 +545,17 @@ pub mod tests {
         let got: Vec<(&str, bool)> = paras.iter().map(|p| (p.text.trim(), p.new_page == Some(true))).collect();
         assert_eq!(got, [("One", false), ("Two", true), ("Three", true), ("Four", true), ("Five", true), ("Six", false), ("Seven", true), ("Eight", false)]);
         assert_eq!(read_margins(&bytes).unwrap(), [[1440, 1152, 1440, 1440], [1440, 1440, 1440, 1440]]);
+    }
+
+    #[test]
+    fn table_cells_are_marked() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.docx");
+        let body = r#"<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>35S</w:t></w:r></w:p></w:tc></w:tr></w:tbl><w:p><w:r><w:t>After</w:t></w:r></w:p>"#;
+        make_docx(&p, body, "");
+        let paras = read_docx(&p).unwrap();
+        assert_eq!(paras.iter().map(|p| (p.text.as_str(), p.in_table)).collect::<Vec<_>>(), [("Before", false), ("35S", true), ("After", false)]);
+        assert_eq!(to_apa(&paras).paragraphs[1].in_table, Some(true));
     }
 
     #[test]
@@ -737,6 +755,7 @@ pub fn apa_findings(ext: &str, bytes: &[u8], paper: &apa7::PaperType) -> Result<
     let mut doc = to_apa(&paragraphs);
     if ext == "docx" {
         doc.headers = Some(read_headers(bytes)?);
+        doc.margins = Some(read_margins(bytes)?);
     }
     Ok(apa7::review_as(&doc, paper))
 }
@@ -772,6 +791,28 @@ mod mla_trial {
             println!("== {} ({} findings)", f.file_name().unwrap().to_string_lossy(), got.len());
             for x in &got {
                 let quote: String = x.paragraph.map(|i| { let s = x.start.unwrap_or(0); let e = x.end.unwrap_or(0); let cs: Vec<char> = paragraphs[i].text.chars().collect(); format!("{}<<{}>>{}", cs[s.saturating_sub(60)..s].iter().collect::<String>(), cs[s..e.min(s + 70)].iter().collect::<String>(), cs[e.min(cs.len())..(e + 40).min(cs.len())].iter().collect::<String>()) }).unwrap_or_default();
+                println!("  {} p{:?} [{}] {}", x.rule, x.paragraph, quote, x.message);
+                *n.entry(x.rule).or_default() += 1;
+            }
+        }
+        println!("{n:#?}");
+    }
+
+    /// Run with APA_TRIAL_DIR set to a folder of APA papers kept in test-data/private, read as student papers.
+    #[test]
+    #[ignore]
+    fn apa_trial_on_private_papers() {
+        let dir = std::env::var("APA_TRIAL_DIR").expect("set APA_TRIAL_DIR to a folder of .docx files");
+        let mut n: std::collections::BTreeMap<&str, usize> = Default::default();
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "docx")).collect();
+        files.sort();
+        for f in files {
+            let bytes = std::fs::read(&f).unwrap();
+            let got = super::apa_findings("docx", &bytes, &apa7::PaperType::default()).unwrap();
+            let super::View::Text { paragraphs, .. } = super::view_bytes("docx", &bytes, None).unwrap() else { panic!() };
+            println!("== {} ({} findings)", f.file_name().unwrap().to_string_lossy(), got.len());
+            for x in &got {
+                let quote: String = x.paragraph.map(|i| { let cs: Vec<char> = paragraphs[i].text.chars().collect(); let s = x.start.unwrap_or(0).min(cs.len()); let e = x.end.unwrap_or(0).clamp(s, cs.len()); format!("{}<<{}>>{}", cs[s.saturating_sub(60)..s].iter().collect::<String>(), cs[s..e.min(s + 70)].iter().collect::<String>(), cs[e..(e + 40).min(cs.len())].iter().collect::<String>()) }).unwrap_or_default();
                 println!("  {} p{:?} [{}] {}", x.rule, x.paragraph, quote, x.message);
                 *n.entry(x.rule).or_default() += 1;
             }
@@ -866,6 +907,8 @@ pub fn to_apa(paras: &[Para]) -> apa7::Document {
                 // Only a Word file says which words are italic.
                 italic_spans: p.italic.map(|_| p.italic_spans.clone()),
                 new_page: p.new_page,
+                // Only a Word file has tables.
+                in_table: p.italic.map(|_| p.in_table),
             })
             .collect(),
         headers: None,
