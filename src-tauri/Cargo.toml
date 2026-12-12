@@ -1,6 +1,6 @@
 [package]
 name = "openstage-grade"
-version = "0.1.1"
+version = "0.2.0"
 edition = "2021"
 license = "Apache-2.0"
 description = "Rubric-based grading of student work that stays on the instructor's own computer"

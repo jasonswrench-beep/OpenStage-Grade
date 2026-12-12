@@ -1,5 +1,31 @@
 # Changes
 
+## 0.2.0
+
+### Grading
+
+- Quick grade, bulk upload of papers with a way to fix a mismatched name, rubric import (Word, Excel, PDF) and rubric reuse.
+- Comments and tracked edits right on a Word paper, in Word-style bubbles, kept in a Word copy of the paper.
+- Each assignment has its own style: APA 7 (student or professional paper), MLA 9, Chicago 18 or Turabian 10, each in
+  notes-and-bibliography or author-date form, or none.
+
+### Comments
+
+- A built-in comment catalog of 710 comments in seven subjects (Grammar, Argument, APA Style, MLA Style, Chicago Style,
+  Turabian and General), with subject and section menus. The former starter comments are the General subject.
+- Style comments name the manual section, so students can look the rule up.
+- A chosen comment says where it went; dialog errors show in the dialog.
+
+### Checks
+
+- Style check for APA 7, MLA 9, Chicago 18 and Turabian 10: paper format, citations, notes, and the reference list,
+  Works Cited or bibliography. Every finding names its manual section and offers a matching comment. Tuned on sample and
+  synthetic papers to keep false alarms down.
+- Grammar check with suggestions to accept or dismiss, and checks of the course's own. Spelling suggestions offer the edit
+  only.
+- Writing patterns: advice on writing habits often associated with AI. It is not an AI detector and gives no score. A
+  course can add its own patterns and switch the built-in nine off.
+
 ## 0.1.1
 
 - The Mac app is now signed with a Developer ID certificate and notarised by Apple, so it opens normally the first time,
