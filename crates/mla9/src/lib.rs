@@ -65,6 +65,7 @@ pub const RULES: &[Rule] = &[
     rule("mla.header.page", Warning, "MLA-002", "No automatic page number in the page header."),
     rule("mla.header.name", Note, "MLA-002", "The page header does not give the surname."),
     rule("mla.format.spacing", Warning, "MLA-003", "Paragraphs that are not double-spaced."),
+    rule("mla.format.margins", Warning, "MLA-003", "Page margins that are not 1 inch."),
     rule("mla.format.font-size", Note, "MLA-003", "Text in a size other than about 12 point."),
     rule("mla.format.indent", Note, "MLA-003", "Body paragraphs without a half-inch first-line indent."),
     rule("mla.format.justified", Note, "MLA-003", "Justified body paragraphs."),
@@ -84,6 +85,7 @@ pub const RULES: &[Rule] = &[
     rule("mla.quote.period", Warning, "MLA-017", "A period before the citation of a short quotation."),
     rule("mla.wc.label", Warning, "MLA-029", "The list is not labelled Works Cited."),
     rule("mla.wc.label-center", Note, "MLA-029", "The Works Cited label is not centered."),
+    rule("mla.wc.new-page", Warning, "MLA-029", "Works Cited does not start on a new page."),
     rule("mla.wc.hanging", Warning, "MLA-030", "Works Cited entries without a hanging indent."),
     rule("mla.wc.spacing", Note, "MLA-030", "Works Cited entries that are not double-spaced."),
     rule("mla.wc.order", Warning, "MLA-031", "Works Cited entries out of alphabetical order."),
@@ -172,6 +174,43 @@ fn blank(p: &Paragraph) -> bool {
     p.text.trim().is_empty()
 }
 
+/// A whole number in words, for sorting: MLA alphabetizes a title that starts with a numeral as if it were spelled out.
+fn number_words(n: u64) -> String {
+    const ONES: [&str; 20] = [
+        "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen",
+        "sixteen", "seventeen", "eighteen", "nineteen",
+    ];
+    const TENS: [&str; 10] = ["", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety"];
+    match n {
+        0..=19 => ONES[n as usize].into(),
+        20..=99 => format!("{}{}", TENS[(n / 10) as usize], if n % 10 > 0 { format!(" {}", ONES[(n % 10) as usize]) } else { String::new() }),
+        100..=999 => format!("{} hundred{}", ONES[(n / 100) as usize], if n % 100 > 0 { format!(" {}", number_words(n % 100)) } else { String::new() }),
+        1000..=999_999 => format!("{} thousand{}", number_words(n / 1000), if n % 1000 > 0 { format!(" {}", number_words(n % 1000)) } else { String::new() }),
+        _ => n.to_string(),
+    }
+}
+
+/// The key an entry sorts by: its folded opening, a leading numeral spelled out.
+fn sort_key(folded: &str) -> String {
+    let digits: String = folded.chars().take_while(char::is_ascii_digit).collect();
+    match digits.parse::<u64>() {
+        Ok(n) if !digits.is_empty() => format!("{}{}", number_words(n), &folded[digits.len()..]),
+        _ => folded.to_string(),
+    }
+}
+
+/// The label of an endnotes section, which comes between the text and Works Cited.
+fn notes_label(text: &str) -> bool {
+    matches!(text.trim().trim_end_matches(':').trim().to_lowercase().as_str(), "notes" | "note" | "endnotes" | "end notes")
+}
+
+static CAPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:Fig\.|Figure|Table|Image|Plate|Ex\.|Example)\s+\d+|^(?:Source|Note):").unwrap());
+
+/// A figure or table caption (Fig. 1. ..., Table 2 ...), which is not a body paragraph.
+fn is_caption(p: &Paragraph) -> bool {
+    CAPTION.is_match(p.text.trim_start())
+}
+
 fn list_label(text: &str) -> bool {
     let t = text.trim().trim_end_matches(':').trim().to_lowercase();
     matches!(
@@ -193,11 +232,20 @@ struct Parts {
     text_end: usize,
     /// Whether the source says how paragraphs are aligned (a Word file).
     formatted: bool,
+    /// The endnotes after the text, before Works Cited: they cite and name sources too.
+    notes: Vec<usize>,
 }
 
 impl Parts {
     fn body(&self, doc: &Document) -> Vec<usize> {
         (self.body_start..self.text_end).filter(|&i| !blank(&doc.paragraphs[i]) && !is_heading(&doc.paragraphs[i])).collect()
+    }
+
+    /// The paragraphs that may cite sources: the body and the endnotes.
+    fn citing(&self, doc: &Document) -> Vec<usize> {
+        let mut v = self.body(doc);
+        v.extend(self.notes.iter().copied().filter(|&i| !blank(&doc.paragraphs[i])));
+        v
     }
 }
 
@@ -206,6 +254,11 @@ fn parts(doc: &Document) -> Parts {
     let mut st = Parts { formatted: ps.iter().any(|p| p.alignment.is_some()), ..Default::default() };
     st.label = ps.iter().rposition(|p| list_label(&p.text));
     st.text_end = st.label.unwrap_or(ps.len());
+    // Endnotes end the text too.
+    if let Some(n) = (0..st.text_end).rev().find(|&i| notes_label(&ps[i].text)) {
+        st.notes = (n + 1..st.text_end).collect();
+        st.text_end = n;
+    }
     if let Some(l) = st.label {
         st.entries = (l + 1..ps.len()).take_while(|&i| !is_heading(&ps[i])).filter(|&i| !blank(&ps[i])).collect();
     }
@@ -229,7 +282,7 @@ fn parts(doc: &Document) -> Parts {
             st.heading = lead;
         }
     }
-    st.body_start = st.title.or(st.heading.last().copied()).map_or(0, |i| i + 1);
+    st.body_start = st.title.or(st.heading.last().copied()).map_or(0, |i| i + 1).min(st.text_end);
     st
 }
 
@@ -320,8 +373,28 @@ fn first_page(doc: &Document, st: &Parts, out: &mut Vec<Finding>) {
     }
 }
 
+/// Twips as inches for a message: 1152 is "0.8".
+fn inches(t: i32) -> String {
+    let s = format!("{:.2}", f64::from(t) / 1440.0);
+    s.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 fn format(doc: &Document, st: &Parts, out: &mut Vec<Finding>) {
     let ps = &doc.paragraphs;
+    // One inch on every side, give or take a little for rounding in the word processor.
+    if let Some(m) = doc.margins.iter().flatten().find(|m| m.iter().any(|&v| (v - 1440).abs() > 30)) {
+        let off: Vec<String> = ["top", "right", "bottom", "left"]
+            .iter()
+            .zip(m)
+            .filter(|(_, v)| (**v - 1440).abs() > 30)
+            .map(|(side, v)| format!("the {side} margin is {} inch", inches(*v)))
+            .collect();
+        let mut said = off.join(", ");
+        if let Some(c) = said.get_mut(0..1) {
+            c.make_ascii_uppercase();
+        }
+        out.push(find("mla.format.margins", None, None, format!("{said}. MLA sets 1-inch margins on every side."), None));
+    }
     let body = st.body(doc);
     let text_paras: Vec<usize> = (0..st.text_end).filter(|&i| !blank(&ps[i])).collect();
     let not_double: Vec<usize> = text_paras.iter().copied().filter(|&i| ps[i].line_spacing.is_some_and(|s| s < 1.9)).collect();
@@ -344,7 +417,7 @@ fn format(doc: &Document, st: &Parts, out: &mut Vec<Finding>) {
             None,
         ));
     }
-    let prose: Vec<usize> = body.iter().copied().filter(|&i| !is_block(&ps[i]) && words(&ps[i].text) >= 12).collect();
+    let prose: Vec<usize> = body.iter().copied().filter(|&i| !is_block(&ps[i]) && !is_caption(&ps[i]) && words(&ps[i].text) >= 12).collect();
     let unindented: Vec<usize> = prose.iter().copied().filter(|&i| ps[i].first_line_indent_twips.is_some_and(|x| !(600..=800).contains(&x))).collect();
     if let Some(&i) = unindented.first() {
         let n = unindented.len();
@@ -382,11 +455,41 @@ struct Entry {
     lead: (usize, usize),
     /// The surname as written (for finding it in the text).
     surname: String,
+    /// The folded titles in the entry (the quoted title, the title after the author), for a citation by short title.
+    titles: Vec<String>,
+    /// Whether the author is a person ("Morrison, Toni."), not a group or government ("United States, Department of ...").
+    personal: bool,
+}
+
+static QUOTED_TITLE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"["“]([^"”]{2,200})["”]"#).unwrap());
+
+/// The titles in an entry's text after its first `skip` bytes: a quoted one, and the words after the author up to the next period.
+fn titles_of(t: &str, skip: usize) -> Vec<String> {
+    let rest = &t[skip.min(t.len())..];
+    let mut out: Vec<String> = QUOTED_TITLE.captures_iter(rest).take(2).map(|c| title_key(c.get(1).unwrap().as_str())).collect();
+    let after = rest.trim_start_matches(|c: char| c == '.' || c == ',' || c.is_whitespace());
+    // The given names end at the first period; the title runs to the next one.
+    let after = after.split_once(". ").map_or(after, |(_, b)| b);
+    if let Some(title) = after.split(['.', ':']).next() {
+        if !title.starts_with(['"', '“']) && words(title) >= 1 {
+            out.push(title_key(title));
+        }
+    }
+    out.retain(|x| !x.is_empty());
+    out
+}
+
+/// Whether Works Cited paragraph `k` (an index into `st.entries`) carries on the entry above it, one split over two paragraphs.
+fn continues(doc: &Document, st: &Parts, k: usize) -> bool {
+    k > 0 && !doc.paragraphs[st.entries[k - 1]].text.trim_end().ends_with(['.', '?', '!'])
 }
 
 fn parse_entries(doc: &Document, st: &Parts) -> Vec<Entry> {
     let mut out: Vec<Entry> = Vec::new();
-    for &i in &st.entries {
+    for (k, &i) in st.entries.iter().enumerate() {
+        if continues(doc, st, k) {
+            continue;
+        }
         let text = &doc.paragraphs[i].text;
         let t = text.trim_start();
         let off = text.len() - t.len();
@@ -394,13 +497,21 @@ fn parse_entries(doc: &Document, st: &Parts) -> Vec<Entry> {
             // "---. Another Title." repeats the author above.
             if let Some(prev) = out.last().cloned() {
                 let end = t.find(|c: char| !matches!(c, '-' | '—' | '–' | '.')).unwrap_or(t.len());
-                out.push(Entry { para: i, lead: (ch(text, off), ch(text, off + end)), ..prev });
+                let mut titles = titles_of(t, end);
+                titles.extend(QUOTED_TITLE.captures(&t[end..]).map(|c| title_key(c.get(1).unwrap().as_str())));
+                if let Some(first) = t[end..].trim_start().split(['.', ':']).next().filter(|x| !x.starts_with(['"', '“'])) {
+                    titles.push(title_key(first));
+                }
+                titles.retain(|x| !x.is_empty());
+                out.push(Entry { para: i, lead: (ch(text, off), ch(text, off + end)), titles, ..prev });
             }
             continue;
         }
         if t.starts_with(['"', '“']) {
-            let close = t[1..].find(['"', '”']).map_or(t.len(), |k| k + 2);
-            out.push(Entry { para: i, key: title_key(&t[..close]), by_author: false, lead: (ch(text, off), ch(text, off + close)), surname: String::new() });
+            let open = t.chars().next().map_or(1, char::len_utf8);
+            let close = t[open..].char_indices().find(|(_, c)| matches!(c, '"' | '”')).map_or(t.len(), |(k, c)| open + k + c.len_utf8());
+            let key = title_key(&t[..close]);
+            out.push(Entry { para: i, titles: vec![key.clone()], key, by_author: false, lead: (ch(text, off), ch(text, off + close)), surname: String::new(), personal: false });
             continue;
         }
         let cut = t.find([',', '.']).unwrap_or(t.len());
@@ -408,7 +519,14 @@ fn parse_entries(doc: &Document, st: &Parts) -> Vec<Entry> {
         // A long first element is a title (a book with no author), not a name.
         let by_author = words(lead) <= 6;
         let key = if by_author { fold(lead) } else { title_key(lead) };
-        out.push(Entry { para: i, key, by_author, lead: (ch(text, off), ch(text, off + cut)), surname: if by_author { lead.trim().to_string() } else { String::new() } });
+        // "Morrison, Toni." and "Eliot, T. S." name a person: a few given names, then a period.
+        let given = t[cut..].strip_prefix(", ").and_then(|r| r.split_once('.').map(|(g, _)| g)).unwrap_or("");
+        let personal = by_author && !given.is_empty() && words(given) <= 4 && given.split_whitespace().all(|w| w.starts_with(char::is_uppercase));
+        let mut titles = titles_of(t, cut);
+        if !by_author {
+            titles.push(key.clone());
+        }
+        out.push(Entry { para: i, key, by_author, lead: (ch(text, off), ch(text, off + cut)), surname: if by_author { lead.trim().to_string() } else { String::new() }, titles, personal });
     }
     out
 }
@@ -421,7 +539,7 @@ static APA_YEAR: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^(?P<a>[^\d]+?),?\s+(?P<y>(?:1[5-9]|20)\d{2}[a-z]?|n\.\s?d\.)(?:,\s*(?:p|pp|para)\.\s*\S+)?$").unwrap());
 static LOC: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?P<sep>,?\s*)(?P<loc>(?P<p>pp?\.\s*)?\d+[a-z]?(?:\s*[-–]\s*\d+)?(?:,\s*\d+(?:\s*[-–]\s*\d+)?)*|(?:pars?|chs?|secs?|lines?|ll?|bk|vol)\.?\s*\d[\d.\-–, ]*|\d{1,2}:\d{2}(?::\d{2})?(?:\s*[-–]\s*\d{1,2}:\d{2}(?::\d{2})?)?)$",
+        r"(?P<sep>,?\s*)(?P<loc>(?P<p>pp?\.\s*)?\d+[a-z]?(?:\s*[-–]\s*\d+)?(?:,\s*\d+(?:\s*[-–]\s*\d+)?)*|(?:pars?|chs?|secs?|lines?|ll?|bk|vol)\.?\s*\d[\d.\-–, ]*|\d{1,2}:\d{2}(?::\d{2})?(?:\s*[-–]\s*\d{1,2}(?::\d{2}){0,2})?(?:,\s*\d{1,2}:\d{2}(?::\d{2})?(?:\s*[-–]\s*\d{1,2}(?::\d{2}){0,2})?)*)$",
     )
     .unwrap()
 });
@@ -453,7 +571,8 @@ fn author_like(a: &str) -> bool {
 fn first_name(a: &str) -> (String, bool) {
     let a = a.trim();
     if a.starts_with(['"', '“']) {
-        return (title_key(a), false);
+        let inner = QUOTED_TITLE.captures(a).map_or(a, |c| c.get(1).unwrap().as_str());
+        return (title_key(inner), false);
     }
     let mut end = a.len();
     for cut in [" and ", " & ", ",", " et al"] {
@@ -464,15 +583,21 @@ fn first_name(a: &str) -> (String, bool) {
     (fold(&a[..end]), true)
 }
 
+/// Whether a citation's author names the entry's author.
+fn author_matches(e: &Entry, name: &str) -> bool {
+    !name.is_empty() && e.by_author && (e.key == name || e.key.starts_with(&format!("{name} ")))
+}
+
+/// Whether a citation's author or short title points to the entry: its author, or the start of one of its titles.
 fn matches(e: &Entry, name: &str, by_author: bool) -> bool {
     if name.is_empty() {
         return false;
     }
-    if by_author && e.by_author {
-        return e.key == name || e.key.starts_with(&format!("{name} "));
+    if by_author && author_matches(e, name) {
+        return true;
     }
-    // A title, or a name that may be the start of a title-first entry.
-    e.key.starts_with(name) || name.starts_with(&e.key)
+    let word_start = |t: &String| t == name || t.starts_with(&format!("{name} "));
+    e.titles.iter().any(word_start) || (!e.by_author && (word_start(&e.key) || name.starts_with(&e.key)))
 }
 
 /// A citation found in the text: where its parentheses are, and each part between semicolons.
@@ -499,7 +624,7 @@ struct Part {
 
 fn citations_in(doc: &Document, st: &Parts, entries: &[Entry]) -> Vec<Cite> {
     let mut out = Vec::new();
-    for i in st.body(doc) {
+    for i in st.citing(doc) {
         let text = &doc.paragraphs[i].text;
         for m in PAREN.captures_iter(text) {
             let inner = m.get(1).unwrap();
@@ -535,11 +660,12 @@ fn citations_in(doc: &Document, st: &Parts, entries: &[Entry]) -> Vec<Cite> {
                     continue;
                 }
                 let (author, loc, sep_at, comma, p_mark) = match LOC.captures(body) {
-                    Some(c) => {
+                    // "ch 297" in "(Wonderlich 297)" is not a chapter: a word locator needs a space or comma before it.
+                    Some(c) if !(c.name("sep").unwrap().as_str().is_empty() && c.name("p").is_none() && c.name("loc").unwrap().as_str().starts_with(char::is_alphabetic)) => {
                         let sep = c.name("sep").unwrap();
                         (body[..sep.start()].trim_end(), Some(c.name("loc").unwrap().as_str().to_string()), sep.start(), sep.as_str().contains(','), c.name("p").is_some())
                     }
-                    None => (body, None, body.len(), false, false),
+                    _ => (body, None, body.len(), false, false),
                 };
                 if !author_like(author) {
                     continue;
@@ -620,7 +746,8 @@ fn citations(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Findin
                 continue;
             }
             let (name, by_author) = first_name(&p.author);
-            let found: Vec<usize> = (0..entries.len()).filter(|&k| matches(&entries[k], &name, by_author)).collect();
+            let whole = fold(&text[p.span.0..p.span.1]);
+            let found: Vec<usize> = (0..entries.len()).filter(|&k| matches(&entries[k], &name, by_author) || entries[k].key == whole).collect();
             for &k in &found {
                 used[k] = true;
             }
@@ -642,21 +769,24 @@ fn citations(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Findin
                 continue;
             }
             let titled = p.author.contains(['"', '“']) || p.author.contains(',');
-            if by_author && !titled && found.len() >= 2 && found.iter().all(|&k| entries[k].by_author) {
+            let by_name: Vec<usize> = found.iter().copied().filter(|&k| author_matches(&entries[k], &name)).collect();
+            if by_author && !titled && by_name.len() >= 2 {
                 out.push(find(
                     "mla.cite.same-author",
                     Some(c.para),
                     cspan(p.author_span),
-                    format!("Works Cited has {} works by {}. Add a short title so readers know which one, as in ({}, \"Short Title\" 12).", found.len(), p.author, p.author),
+                    format!("Works Cited has {} works by {}. Add a short title so readers know which one, as in ({}, \"Short Title\" 12).", by_name.len(), p.author, p.author),
                     None,
                 ));
             }
             // "Vega argues ... (Vega 42)": the name is already in the sentence.
-            if single && by_author && p.loc.is_some() {
-                let before = &text[..c.span.0];
-                let sentence = [". ", "? ", "! "].iter().filter_map(|s| before.rfind(s)).max().map_or(before, |k| &before[k + 2..]);
-                let surname = p.author.split([' ', ',']).next().unwrap_or("");
-                if surname.chars().count() > 1 && sentence.split(|c: char| !c.is_alphanumeric()).any(|w| w == surname) {
+            // Only for a person: "the United States" in a sentence is not the government author named again.
+            if single && by_author && p.loc.is_some() && !by_name.is_empty() && by_name.iter().all(|&k| entries[k].personal) {
+                // Names inside other parentheses, such as an earlier "(qtd. in Copeland 132)", do not count.
+                let before = PAREN.replace_all(&text[..c.span.0], " ");
+                let sentence = [". ", "? ", "! "].iter().filter_map(|s| before.rfind(s)).max().map_or(&*before, |k| &before[k + 2..]);
+                let surname = p.author.split(',').next().unwrap_or("").split(" and ").next().unwrap_or("").split(" et al").next().unwrap_or("").trim();
+                if surname.chars().count() > 1 && format!(" {} ", fold(&sentence)).contains(&format!(" {} ", fold(surname))) {
                     out.push(find(
                         "mla.cite.author-repeated",
                         Some(c.para),
@@ -669,17 +799,20 @@ fn citations(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Findin
         }
     }
     // An entry named in the text ("Vega argues ... (42)") is cited too.
-    let prose: String = st.body(doc).iter().map(|&i| ps[i].text.as_str()).collect::<Vec<_>>().join(" ");
+    let prose: String = st.citing(doc).iter().map(|&i| ps[i].text.as_str()).collect::<Vec<_>>().join(" ");
     let folded = format!(" {} ", fold(&prose));
     for (k, e) in entries.iter().enumerate() {
         if used[k] {
             continue;
         }
-        let named = if e.by_author {
+        let phrase = |k: &str| {
+            let head: Vec<&str> = k.split(' ').take(4).collect();
+            !k.is_empty() && folded.contains(&format!(" {} ", head.join(" ")))
+        };
+        let named = if e.by_author && !e.key.contains(' ') {
             !e.surname.is_empty() && prose.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| w == e.surname || fold(w) == e.key)
         } else {
-            let head: Vec<&str> = e.key.split(' ').take(3).collect();
-            !head.is_empty() && folded.contains(&format!(" {} ", head.join(" ")))
+            phrase(&e.key) || e.titles.iter().any(|t| words(t) >= 2 && phrase(t))
         };
         if !named {
             let text = &ps[e.para].text;
@@ -749,13 +882,14 @@ fn quotations(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Findi
             continue;
         }
         for (s, e) in quoted(text) {
-            let n = words(&text[s..e]);
-            if n > 50 {
+            // A typed line holds about 90 characters, so more than about 380 runs past four lines.
+            let n = text[s..e].chars().count();
+            if n > 380 {
                 out.push(find(
                     "mla.quote.long",
                     Some(i),
                     Some((ch(text, s), ch(text, e))),
-                    format!("This quotation runs {n} words, likely more than four typed lines. Set it off as a block quotation, indented half an inch, with no quotation marks."),
+                    format!("This quotation runs {} words, more than four typed lines. Set it off as a block quotation, indented half an inch, with no quotation marks.", words(&text[s..e])),
                     None,
                 ));
             }
@@ -766,6 +900,11 @@ fn quotations(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Findi
                 continue;
             }
             let all = m.get(0).unwrap();
+            // ". . ." at the end of a quotation is an ellipsis, not the sentence's period.
+            let before = text[..all.start()].trim_end();
+            if before.ends_with(". .") || before.ends_with("..") || before.ends_with('…') {
+                continue;
+            }
             let q = m.get(1).unwrap().as_str();
             out.push(find(
                 "mla.quote.period",
@@ -802,8 +941,11 @@ fn works_cited(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Find
     if ps[l].alignment.is_some_and(|a| a != Alignment::Center) {
         out.push(find("mla.wc.label-center", Some(l), Some(whole(&ps[l].text)), "Center the Works Cited label.".into(), None));
     }
-    let flat: Vec<usize> = st
-        .entries
+    if ps[l].new_page == Some(false) {
+        out.push(find("mla.wc.new-page", Some(l), Some(whole(&ps[l].text)), "Start Works Cited on a new page: put a page break before the label.".into(), None));
+    }
+    let firsts: Vec<usize> = (0..st.entries.len()).filter(|&k| !continues(doc, st, k)).map(|k| st.entries[k]).collect();
+    let flat: Vec<usize> = firsts
         .iter()
         .copied()
         .filter(|&i| ps[i].first_line_indent_twips.is_some() && !(ps[i].first_line_indent_twips.unwrap_or(0) <= -300 || ps[i].hanging_indent_twips.is_some_and(|h| h >= 300)))
@@ -814,7 +956,7 @@ fn works_cited(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Find
             "mla.wc.hanging",
             Some(i),
             Some(whole(&ps[i].text)),
-            format!("{n} of {} entries {} no hanging indent. This is the first.", st.entries.len(), if n == 1 { "has" } else { "have" }),
+            format!("{n} of {} entries {} no hanging indent. This is the first.", firsts.len(), if n == 1 { "has" } else { "have" }),
             None,
         ));
     }
@@ -829,7 +971,7 @@ fn works_cited(doc: &Document, st: &Parts, entries: &[Entry], out: &mut Vec<Find
         if text.starts_with(['-', '—', '–']) {
             continue;
         }
-        let key = if e.by_author { fold(text) } else { title_key(text) };
+        let key = sort_key(&if e.by_author { fold(text) } else { title_key(text) });
         if let Some((p, pi)) = &prev {
             if key < *p {
                 let before: String = ps[*pi].text.trim().chars().take(30).collect();
@@ -906,7 +1048,7 @@ mod tests {
     }
 
     fn doc(texts: &[&str]) -> Document {
-        Document { paragraphs: texts.iter().map(|t| para(t)).collect(), headers: None }
+        Document { paragraphs: texts.iter().map(|t| para(t)).collect(), headers: None, margins: None }
     }
 
     fn rules(d: &Document) -> Vec<&'static str> {
@@ -1004,6 +1146,22 @@ mod tests {
     }
 
     #[test]
+    fn margins_and_works_cited_page() {
+        let mut d = doc(&clean());
+        let l = d.paragraphs.iter().position(|p| p.text == "Works Cited").unwrap();
+        // A plain-text paper says nothing about pages, so neither check runs.
+        assert!(!rules(&d).iter().any(|r| *r == "mla.format.margins" || *r == "mla.wc.new-page"));
+        d.margins = Some(vec![[1440, 1440, 1440, 1440]]);
+        d.paragraphs[l].new_page = Some(true);
+        assert!(!rules(&d).iter().any(|r| *r == "mla.format.margins" || *r == "mla.wc.new-page"));
+        d.margins = Some(vec![[1440, 1152, 1440, 1440]]);
+        d.paragraphs[l].new_page = Some(false);
+        let f = review(&d);
+        assert_eq!(f.iter().find(|x| x.rule == "mla.format.margins").unwrap().message, "The right margin is 0.8 inch. MLA sets 1-inch margins on every side.");
+        assert!(f.iter().any(|x| x.rule == "mla.wc.new-page" && x.paragraph == Some(l)));
+    }
+
+    #[test]
     fn citations_against_works_cited() {
         let mut t = clean();
         t[5] = "Sleep matters (Vega 42). Rest helps too (Okafor and Lee 7). Nobody wrote this (Smith 3).";
@@ -1063,7 +1221,7 @@ mod tests {
         t[5] = "Vega writes that \"sleep is memory's workshop.\" (42). Okafor and Lee agree (7).";
         let f = review(&doc(&t));
         assert_eq!(f.iter().map(|x| (x.rule, x.fix.clone())).collect::<Vec<_>>(), [("mla.quote.period", Some("\" (42).".to_string()))]);
-        let long = format!("Vega writes, \"{}\" (42). Okafor and Lee agree (7).", "sleep shapes memory ".repeat(18).trim_end());
+        let long = format!("Vega writes, \"{}\" (42). Okafor and Lee agree (7).", "sleep shapes memory ".repeat(24).trim_end());
         t[5] = Box::leak(long.into_boxed_str());
         assert_eq!(rules(&doc(&t)), ["mla.quote.long"]);
         let mut d = doc(&clean());
@@ -1072,6 +1230,48 @@ mod tests {
         assert_eq!(got, ["mla.quote.block-marks", "mla.quote.block-citation"]);
         let f = review(&d);
         assert_eq!(f[1].fix.as_deref(), Some(". (Vega 42)"));
+    }
+
+    #[test]
+    fn what_the_test_papers_taught() {
+        // Endnotes and captions are not body paragraphs; citations by short title find their entries; "ch" inside a name is not a
+        // chapter; an ellipsis is not a misplaced period; a numeral sorts as a word; a country named in a sentence is not the author.
+        let t = vec![
+            "Maria Ruiz",
+            "Professor Chen",
+            "English 101",
+            "12 December 2026",
+            "Sleep and Memory",
+            "Vega calls sleep the mind's workshop (Nothing 15), a view shared by others (\"Speak\" 25) and by Wonderlich (Wonderlich 297).",
+            "Fig. 1. A chart of sleep hours (Vega, Nothing 3).",
+            "Most of the studies were done in the United States and published there (United States 61). One writer adds, \"the rest . . .\" (Vega, \"Speak\" 7), and stops.",
+            "Twelve students agreed (\"12 Rested\"). One study is quoted at second hand (qtd. in Lee 4): \"sleep is work\" (Lee 4).",
+            "Notes",
+            "1. A note with no indent at all, which is fine for this check to leave alone because it is an endnote. See also Hinnant.",
+            "Works Cited",
+            "Hinnant, Charles. Sleep Stories. Norton, 2004.",
+            "Lee, Kim. Rest. Norton, 2010.",
+            "\"12 Rested.\" Sleep Weekly, 2 Jan. 2020.",
+            "United States, Department of Health and Human Services. Sleep Data. 2019.",
+            "Vega, Ana. Nothing Ever Dies: Sleep and the Mind. Norton, 2019.",
+            "---. \"Speak of the Night.\" Sleep Review, vol. 2, no. 1, 2020, pp. 20-30.",
+            "Wonderlich, Anna, and Kim Lee. \"Childhood and Sleep",
+            "in Adults.\" Journal of Rest, vol. 3, no. 1, 2021, pp. 290-99.",
+        ];
+        let mut d = doc(&t);
+        for p in d.paragraphs.iter_mut() {
+            p.first_line_indent_twips = Some(720);
+        }
+        d.paragraphs[6].first_line_indent_twips = Some(0);
+        d.paragraphs[10].first_line_indent_twips = Some(0);
+        for i in 12..=19 {
+            d.paragraphs[i].first_line_indent_twips = Some(-720);
+        }
+        d.paragraphs[19].first_line_indent_twips = Some(0);
+        assert!(review(&d).is_empty(), "{:#?}", review(&d));
+        // A page with no author still loses its "p.": (p. 12) becomes (12).
+        let t = ["Sleep matters, a lot more than we think it does in the end (p. 12).", "Works Cited", "Vega, Ana. Sleep. Norton, 2019."];
+        assert!(review(&doc(&t)).iter().any(|f| f.rule == "mla.cite.comma-page"));
     }
 
     #[test]

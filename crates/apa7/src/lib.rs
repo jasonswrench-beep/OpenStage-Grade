@@ -78,6 +78,9 @@ pub struct Paragraph {
     /// The italic stretches of the text, as character ranges (start, end). `None` when the source does not say (plain text,
     /// Markdown), and the checks that need italics are skipped.
     pub italic_spans: Option<Vec<(usize, usize)>>,
+    /// Whether the paragraph starts a new page (a page break or a section break before it). `None` when the source has no
+    /// pages (plain text, Markdown), and the checks that need it are skipped.
+    pub new_page: Option<bool>,
 }
 
 impl Paragraph {
@@ -98,6 +101,9 @@ pub struct Document {
     /// pages (plain text, Markdown), and the header checks are skipped.
     #[serde(default)]
     pub headers: Option<Vec<Header>>,
+    /// The page margins of each section, in twips: top, right, bottom, left. `None` when the source has no pages.
+    #[serde(default)]
+    pub margins: Option<Vec<[i32; 4]>>,
 }
 
 /// One page header.
@@ -147,7 +153,7 @@ impl Document {
                 }
             })
             .collect();
-        Document { paragraphs, headers: None }
+        Document { paragraphs, headers: None, margins: None }
     }
 }
 

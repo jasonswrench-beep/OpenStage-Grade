@@ -29,6 +29,9 @@ pub struct Para {
     /// Italic stretches of the text as character ranges (Word files only).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub italic_spans: Vec<(usize, usize)>,
+    /// Whether the paragraph starts a new page (Word files only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_page: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -303,17 +306,26 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
     let mut run = Props::default();
     let mut runs: Vec<(usize, Props)> = Vec::new(); // characters, run props
     let mut text = String::new();
+    // Page breaks: one before this paragraph's text, and one carried to the next paragraph with text
+    // (a break after the text, a section break, or a break in a blank paragraph).
+    let mut break_here = false;
+    let mut break_next = false;
+    let mut carried = false;
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match e.name().as_ref() {
                 b"w:p" => {
                     in_p = true;
+                    break_here = false;
+                    carried = std::mem::take(&mut break_next);
                     style_id = None;
                     direct = Props::default();
                     runs.clear();
                     text.clear();
                 }
                 b"w:pPr" if in_p => in_ppr = true,
+                // A section break in a paragraph's properties: the next section starts on a new page unless it says otherwise.
+                b"w:sectPr" if in_ppr => break_next = true,
                 b"w:rPr" if in_p && !in_ppr => in_rpr = true,
                 b"w:r" => run = Props::default(),
                 b"w:t" => in_t = true,
@@ -328,6 +340,22 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
             },
             Ok(Event::Empty(e)) => match e.name().as_ref() {
                 b"w:pStyle" if in_ppr => style_id = attr(&e, "w:val"),
+                b"w:pageBreakBefore" if in_ppr => break_here = attr(&e, "w:val").is_none_or(|v| v != "0" && v != "false"),
+                b"w:type" if in_ppr => {
+                    // A section break that does not start a new page.
+                    if attr(&e, "w:val").as_deref() == Some("continuous") {
+                        break_next = false;
+                    }
+                }
+                b"w:br" if in_p && in_del == 0 && attr(&e, "w:type").as_deref() == Some("page") => {
+                    if text.trim().is_empty() {
+                        break_here = true;
+                    } else {
+                        break_next = true;
+                    }
+                    text.push('\n');
+                    runs.push((1, run.clone()));
+                }
                 b"w:tab" if in_p && !in_ppr && in_del == 0 => {
                     text.push('\t');
                     runs.push((1, run.clone()));
@@ -404,7 +432,15 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                         bold,
                         italic,
                         italic_spans,
+                        new_page: Some(break_here),
                     });
+                    let last = out.last_mut().unwrap();
+                    if last.text.trim().is_empty() {
+                        // A blank paragraph passes its breaks on.
+                        break_next |= break_here || carried;
+                    } else {
+                        last.new_page = Some(break_here || carried);
+                    }
                 }
                 _ => {}
             },
@@ -478,6 +514,30 @@ pub mod tests {
         assert_eq!(paras[1].font_size_pt, Some(12.0));
         assert_eq!(paras[2].hanging_indent_twips, Some(720));
         assert_eq!(paras[2].line_spacing, Some(1.0));
+        assert_eq!(paras.iter().map(|p| p.new_page).collect::<Vec<_>>(), [Some(false); 3]);
+    }
+
+    #[test]
+    fn page_breaks_and_margins() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.docx");
+        // A break after the text, a break in a blank paragraph, a break before the text, page-break-before, and a section break.
+        let body = r#"<w:p><w:r><w:t>One</w:t><w:br w:type="page"/></w:r></w:p>
+            <w:p><w:r><w:t>Two</w:t></w:r></w:p>
+            <w:p><w:r><w:br w:type="page"/></w:r></w:p>
+            <w:p><w:r><w:t>Three</w:t></w:r></w:p>
+            <w:p><w:r><w:br w:type="page"/><w:t>Four</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Five</w:t></w:r></w:p>
+            <w:p><w:pPr><w:sectPr><w:pgMar w:top="1440" w:right="1152" w:bottom="1440" w:left="1440"/></w:sectPr></w:pPr><w:r><w:t>Six</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Seven</w:t><w:br/></w:r></w:p>
+            <w:p><w:r><w:t>Eight</w:t></w:r></w:p>
+            <w:sectPr><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"/></w:sectPr>"#;
+        make_docx(&p, body, "");
+        let bytes = std::fs::read(&p).unwrap();
+        let paras = read_docx_bytes(&bytes).unwrap();
+        let got: Vec<(&str, bool)> = paras.iter().map(|p| (p.text.trim(), p.new_page == Some(true))).collect();
+        assert_eq!(got, [("One", false), ("Two", true), ("Three", true), ("Four", true), ("Five", true), ("Six", false), ("Seven", true), ("Eight", false)]);
+        assert_eq!(read_margins(&bytes).unwrap(), [[1440, 1152, 1440, 1440], [1440, 1440, 1440, 1440]]);
     }
 
     #[test]
@@ -513,6 +573,25 @@ pub mod tests {
 
 /// The page headers a Word paper uses: for each section, the header most pages show and, where the first page has its own, that one.
 /// A section without headers of its own carries on with the previous section's, as Word does.
+/// The page margins of each section of a Word paper, in twips: top, right, bottom, left.
+pub fn read_margins(bytes: &[u8]) -> Result<Vec<[i32; 4]>> {
+    let doc = zip_part(bytes, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
+    let mut out = Vec::new();
+    let mut r = Reader::from_str(&doc);
+    loop {
+        match r.read_event() {
+            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"w:pgMar" => {
+                let v = |k: &str| attr(&e, k).and_then(|s| s.parse::<i32>().ok()).unwrap_or(1440);
+                out.push([v("w:top"), v("w:right"), v("w:bottom"), v("w:left")]);
+            }
+            Ok(Event::Eof) => break,
+            Err(e) => return Err(format!("This .docx file could not be read: {e}")),
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
 pub fn read_headers(bytes: &[u8]) -> Result<Vec<apa7::Header>> {
     let doc = zip_part(bytes, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
     let mut targets: HashMap<String, String> = HashMap::new();
@@ -670,8 +749,51 @@ pub fn mla_findings(ext: &str, bytes: &[u8]) -> Result<Vec<mla9::Finding>> {
     let mut doc = to_apa(&paragraphs);
     if ext == "docx" {
         doc.headers = Some(read_headers(bytes)?);
+        doc.margins = Some(read_margins(bytes)?);
     }
     Ok(mla9::review(&doc))
+}
+
+#[cfg(test)]
+mod mla_trial {
+    /// Run with MLA_TRIAL_DIR set to a folder of MLA papers kept in test-data/private, which never leave the computer or the repository.
+    /// Prints each finding with the words it points at, to tune the MLA review.
+    #[test]
+    #[ignore]
+    fn mla_trial_on_private_papers() {
+        let dir = std::env::var("MLA_TRIAL_DIR").expect("set MLA_TRIAL_DIR to a folder of .docx files");
+        let mut n: std::collections::BTreeMap<&str, usize> = Default::default();
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "docx")).collect();
+        files.sort();
+        for f in files {
+            let bytes = std::fs::read(&f).unwrap();
+            let got = super::mla_findings("docx", &bytes).unwrap();
+            let super::View::Text { paragraphs, .. } = super::view_bytes("docx", &bytes, None).unwrap() else { panic!() };
+            println!("== {} ({} findings)", f.file_name().unwrap().to_string_lossy(), got.len());
+            for x in &got {
+                let quote: String = x.paragraph.map(|i| { let s = x.start.unwrap_or(0); let e = x.end.unwrap_or(0); let cs: Vec<char> = paragraphs[i].text.chars().collect(); format!("{}<<{}>>{}", cs[s.saturating_sub(60)..s].iter().collect::<String>(), cs[s..e.min(s + 70)].iter().collect::<String>(), cs[e.min(cs.len())..(e + 40).min(cs.len())].iter().collect::<String>()) }).unwrap_or_default();
+                println!("  {} p{:?} [{}] {}", x.rule, x.paragraph, quote, x.message);
+                *n.entry(x.rule).or_default() += 1;
+            }
+        }
+        println!("{n:#?}");
+    }
+
+    /// Prints every paragraph of the papers named in MLA_SHOW (comma-separated file names) with what the review reads of it.
+    #[test]
+    #[ignore]
+    fn mla_show_paragraphs() {
+        let dir = std::env::var("MLA_TRIAL_DIR").unwrap();
+        for name in std::env::var("MLA_SHOW").unwrap().split(',') {
+            let bytes = std::fs::read(std::path::Path::new(&dir).join(name)).unwrap();
+            let super::View::Text { paragraphs, .. } = super::view_bytes("docx", &bytes, None).unwrap() else { panic!() };
+            println!("== {name} headers {:?}", super::read_headers(&bytes).unwrap());
+            for (i, p) in paragraphs.iter().enumerate() {
+                let t: String = p.text.chars().take(160).collect();
+                println!("{i} [{:?} al={:?} fi={:?} hi={:?} li={:?} sp={:?} sz={:?} b={:?} lvl={:?}] {t}", p.style, p.alignment, p.first_line_indent_twips, p.hanging_indent_twips, p.left_indent_twips, p.line_spacing, p.font_size_pt, p.bold, p.heading_level);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -743,8 +865,10 @@ pub fn to_apa(paras: &[Para]) -> apa7::Document {
                 italic: p.italic,
                 // Only a Word file says which words are italic.
                 italic_spans: p.italic.map(|_| p.italic_spans.clone()),
+                new_page: p.new_page,
             })
             .collect(),
         headers: None,
+        margins: None,
     }
 }

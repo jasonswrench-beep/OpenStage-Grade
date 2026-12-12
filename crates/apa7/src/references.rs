@@ -401,6 +401,7 @@ mod tests {
         let doc = Document {
             paragraphs: vec![Paragraph::new(s)],
             headers: None,
+            margins: None,
         };
         build(&doc, &[0])
     }
