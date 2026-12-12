@@ -61,6 +61,9 @@ fn note_slips_are_found() {
     }
     // Each finding names a section of the Chicago Manual.
     assert!(fs.iter().all(|f| f.message.contains("(section ")), "{}", describe(&doc, &fs));
+    // The "p." message quotes just the page reference.
+    let page = fs.iter().find(|f| f.rule == "cms.notes.page").unwrap();
+    assert!(page.message.contains("(\"p. 50\")"), "{}", page.message);
 }
 
 #[test]
@@ -181,4 +184,39 @@ fn numbers_in_a_run_or_after_a_label_are_left_alone() {
     let two: Vec<&Finding> = fs.iter().filter(|f| f.rule == "cms.format.two-spaces").collect();
     assert_eq!(two.len(), 1, "{}", describe(&doc, &fs));
     assert!(two[0].message.contains("3 times"), "{}", two[0].message);
+}
+
+#[test]
+fn a_page_without_its_comma_and_a_citation_after_the_period() {
+    let mut doc = author_date_paper();
+    doc.paragraphs[2].text = format!("{BODY} Students slept less in exam weeks (Vega 2019 42), and Zhou (2020) found the same in letters. Rest helped. (Zhou 2020, 45)");
+    // A block quotation puts its citation after the final period; that is right.
+    let mut block = w("Rest is not idleness but the ground of every later effort, and the record shows it plainly. (Vega 2019, 50)");
+    block.left_indent_twips = Some(720);
+    block.first_line_indent_twips = Some(0);
+    doc.paragraphs.insert(4, block);
+    let fs = review(&doc, System::AuthorDate);
+    let r = rules(&fs);
+    let comma = fs.iter().find(|f| f.rule == "cms.cite.page-comma").unwrap_or_else(|| panic!("{}", describe(&doc, &fs)));
+    assert_eq!(comma.fix.as_deref(), Some(", "));
+    let after: Vec<&Finding> = fs.iter().filter(|f| f.rule == "cms.cite.after-period").collect();
+    assert_eq!(after.len(), 1, "{}", describe(&doc, &fs));
+    assert_eq!(after[0].fix.as_deref(), Some(" (Zhou 2020, 45)."));
+    // A citation with no comma before the page is still a citation of Vega.
+    assert!(!r.contains(&"cms.list.uncited-ref"), "{}", describe(&doc, &fs));
+}
+
+#[test]
+fn one_author_date_citation_of_a_listed_source_in_a_notes_paper() {
+    let mut doc = notes_paper();
+    doc.paragraphs.push(entry("Hart, Joan. Lost Hours. Norton, 2015."));
+    doc.paragraphs[3].text.push_str(" Hart agreed (Hart 2015, 3).");
+    let fs = review(&doc, System::Notes);
+    let r = rules(&fs);
+    assert!(r.contains(&"cms.system.author-date"), "{}", describe(&doc, &fs));
+    assert!(!r.contains(&"cms.list.uncited-bib"), "Hart is cited, in the wrong system:\n{}", describe(&doc, &fs));
+    // A parenthesis that names no listed author is left alone.
+    let mut doc = notes_paper();
+    doc.paragraphs[3].text.push_str(" Sleep matters (Brown 2015, 3).");
+    assert!(!rules(&review(&doc, System::Notes)).contains(&"cms.system.author-date"));
 }

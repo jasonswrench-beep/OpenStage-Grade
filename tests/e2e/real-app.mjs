@@ -204,7 +204,7 @@ async function run() {
   await invoke("course_create", { dir: fwd(course), name: "E2E Course" });
   const builtIn = await invoke("comment_list");
   const apa104 = builtIn.find((c) => c.catalogId === "APA-104");
-  check("A new course holds the 708 built-in comments, unused, and nothing else", builtIn.length === 708 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
+  check("A new course holds the 710 built-in comments, unused, and nothing else", builtIn.length === 710 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
   check("APA-104 is reachable with its shortcut, subject and section", apa104?.code === "apa-104" && apa104.subject === "APA Style" && apa104.section === "Quotations and paraphrases" && apa104.text.endsWith("See APA Style Manual, sections 8.25–8.26 (7th ed.)."), JSON.stringify(apa104));
   await invoke("sample_file", { kind: "rubric", path: fwd(path.join(inbox, "sample rubric.docx")) });
   const tables = await invoke("rubric_file_tables", { path: fwd(path.join(inbox, "sample rubric.docx")) });
@@ -285,7 +285,7 @@ async function run() {
   check("The former starter comments are built in, under General with their own sections", gen?.code === "gen-001" && gen.section === "Thesis" && gen.title === "Strong thesis", JSON.stringify(gen));
   check("An APA 7 assignment does not offer the other styles' comments", await js("return ![...document.querySelectorAll('#evaluation-panel select[aria-label=\"Comments from\"] option')].some(o=>/MLA|Chicago|Turabian/.test(o.textContent))"));
   await pick('select[aria-label="Comments from"]', "all");
-  // 708 built in and 2 of the course's own, less MLA's 41, Chicago's 122 and Turabian's 62.
+  // 710 built in and 2 of the course's own, less MLA's 41, Chicago's 123 and Turabian's 63.
   check("All comments lists every comment but the other styles', past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 485);
 
   // Style check and Citations.
@@ -420,7 +420,7 @@ async function run() {
   await key("4", "alt");
   await settle("document.querySelector('h1')?.textContent === 'Comment library'");
   const libText = await js("return document.querySelector('main').innerText");
-  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /708 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
+  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /710 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
   check("The library has no separate button to add starter comments", !libText.includes("Add the starter comments"));
   const own = (await invoke("comment_list")).find((c) => c.catalogId === "ARG-001");
   await invoke("comment_save", { comment: { ...own, text: own.text + " Rewritten for this course." } });

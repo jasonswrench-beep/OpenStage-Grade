@@ -90,6 +90,8 @@ pub enum Kind {
     // author-date citations
     CiteComma,
     CitePage,
+    CitePageComma,
+    CiteAfterPeriod,
     CiteAmp,
     CiteEtAl,
     CiteNoEntry,
@@ -220,6 +222,17 @@ static CAPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?:Fig\.|Figure
 
 fn is_caption(p: &Paragraph) -> bool {
     CAPTION.is_match(p.text.trim_start())
+}
+
+/// A note quoted in a message: whole up to 100 characters, else cut at a word near 90 with "…"; no closing period.
+fn clip_note(text: &str) -> String {
+    let t = text.trim().trim_end_matches('.');
+    if t.chars().count() <= 100 {
+        return t.to_string();
+    }
+    let head: String = t.chars().take(90).collect();
+    let cut = head.rfind(' ').unwrap_or(head.len());
+    format!("{}…", head[..cut].trim_end_matches([',', ';', ':', ' ']))
 }
 
 /// The first-line indent Word shows: a hanging indent pulls the first line out whatever the style set.
@@ -533,6 +546,8 @@ pub struct Cite {
     pub comma: Option<(usize, usize)>,
     /// Byte span of "p." or "pp." and the space after it.
     pub p_mark: Option<(usize, usize)>,
+    /// Byte span of the space between the year and a page that has no comma before it: (Trent 2022 69).
+    pub no_page_comma: Option<(usize, usize)>,
     /// Byte span of "&".
     pub amp: Option<(usize, usize)>,
     /// Whether three or more authors are named.
@@ -542,7 +557,7 @@ pub struct Cite {
 static PAREN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([^()]{1,200})\)").unwrap());
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:see also|see|cf\.|e\.g\.,?|compare|as cited in|quoted in)\s+").unwrap());
 static AD_PART: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"^(?P<a>[^\d();]+?)(?P<c>\s*,)?\s+(?P<y>(?:1[5-9]|20)\d{2}[a-z]?|n\.\s?d\.[a-z]?|forthcoming)(?P<r>(?:\s*,\s*[^;]*)?)$").unwrap()
+    Regex::new(r"^(?P<a>[^\d();]+?)(?P<c>\s*,)?\s+(?P<y>(?:1[5-9]|20)\d{2}[a-z]?|n\.\s?d\.[a-z]?|forthcoming)(?:(?P<r>\s*,\s*[^;]*)|(?P<nc>\s+)\d{1,5}(?:[–-]\d{1,5})?)?$").unwrap()
 });
 static YEAR_FIRST: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(?P<y>(?:1[5-9]|20)\d{2}[a-z]?|n\.\s?d\.)(?P<r>(?:\s*,\s*[^;]*)?)$").unwrap());
 static P_MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bpp?\.\s*").unwrap());
@@ -639,6 +654,7 @@ pub fn citations(doc: &Document, st: &Parts) -> Vec<Cite> {
                     narrative: true,
                     comma: None,
                     p_mark,
+                    no_page_comma: None,
                     amp: None,
                     many: false,
                 });
@@ -660,7 +676,7 @@ pub fn citations(doc: &Document, st: &Parts) -> Vec<Cite> {
                 if !authors_like(a.as_str()) {
                     continue;
                 }
-                let r = c.name("r").unwrap();
+                let r = c.name("r");
                 out.push(Cite {
                     para: i,
                     span: (p0, p0 + body.len()),
@@ -669,7 +685,8 @@ pub fn citations(doc: &Document, st: &Parts) -> Vec<Cite> {
                     year: c["y"].to_string(),
                     narrative: false,
                     comma: c.name("c").map(|x| (p0 + x.start(), p0 + x.end())),
-                    p_mark: P_MARK.find(r.as_str()).map(|pm| (p0 + r.start() + pm.start(), p0 + r.start() + pm.end())),
+                    p_mark: r.and_then(|r| P_MARK.find(r.as_str()).map(|pm| (p0 + r.start() + pm.start(), p0 + r.start() + pm.end()))),
+                    no_page_comma: c.name("nc").map(|x| (p0 + x.start(), p0 + x.end())),
                     amp: a.as_str().find(" & ").map(|k| (p0 + a.start() + k + 1, p0 + a.start() + k + 2)),
                     many: many_authors(a.as_str()),
                 });
@@ -869,9 +886,12 @@ fn note_checks(doc: &Document, st: &Parts, s: &Settings, notes: &[NoteInfo], ent
         let num = (k + 1).to_string();
         let at = Some(n.paragraph);
         let span = Some(if numbered { note_span(&ps[n.paragraph].text, n.at) } else { whole(&ps[n.paragraph].text) });
-        let quote: String = n.text.chars().take(90).collect();
-        if NOTE_P.is_match(n.text.split("http").next().unwrap_or(&n.text)) {
-            out.push(hit(Kind::NotePage, at, span).what(num.clone()).more(quote.clone()));
+        let quote = clip_note(&n.text);
+        if let Some(m) = NOTE_P.captures(n.text.split("http").next().unwrap_or(&n.text)).and_then(|c| c.get(1)) {
+            // Quote just the page reference, such as "p. 60" or "pp. 12–14".
+            let rest = &n.text[m.start()..];
+            let end = rest.char_indices().skip(m.len()).find(|&(_, c)| !(c.is_ascii_digit() || c.is_whitespace() || matches!(c, '–' | '-'))).map_or(rest.len(), |(i, _)| i);
+            out.push(hit(Kind::NotePage, at, span).what(num.clone()).more(rest[..end].trim_end_matches(['–', '-']).trim().to_string()));
         }
         if OP_CIT.is_match(&n.text) {
             out.push(hit(Kind::OpCit, at, span).what(num.clone()).more(quote.clone()));
@@ -907,13 +927,20 @@ fn note_checks(doc: &Document, st: &Parts, s: &Settings, notes: &[NoteInfo], ent
     }
 }
 
+/// Whether an author-date citation names one of these entries: by surname, or by title for a work with no author.
+fn cites_entry(c: &Cite, ents: &[Entry]) -> bool {
+    ents.iter().any(|e| e.key == c.first || (e.by_author && e.key.split(' ').next() == Some(c.first.as_str())) || (!e.by_author && e.titles.iter().any(|x| x.starts_with(&c.first))))
+}
+
 fn system_checks(doc: &Document, _st: &Parts, s: &Settings, notes: &[NoteInfo], cites: &[Cite], ents: &[Entry], out: &mut Vec<Hit>) {
     let ps = &doc.paragraphs;
     match s.system {
         System::Notes => {
             let parenthetical: Vec<&Cite> = cites.iter().filter(|c| !c.narrative).collect();
             let ad_list = ents.len() >= 2 && ents.iter().filter(|e| e.year_after_author.is_some()).count() * 2 >= ents.len();
-            if parenthetical.len() >= 2 || (ad_list && notes.is_empty()) {
+            // One is enough when it names an author in the bibliography: (Fischer and Zimmer 2015, 78).
+            let names_entry = parenthetical.iter().any(|c| cites_entry(c, ents));
+            if parenthetical.len() >= 2 || names_entry || (ad_list && notes.is_empty()) {
                 let (p, span, what) = match parenthetical.first() {
                     Some(c) => (Some(c.para), Some((ch(&ps[c.para].text, c.span.0), ch(&ps[c.para].text, c.span.1))), ps[c.para].text[c.span.0..c.span.1].to_string()),
                     None => (None, None, String::new()),
@@ -942,6 +969,20 @@ fn cite_checks(doc: &Document, cites: &[Cite], ents: &[Entry], out: &mut Vec<Hit
         }
         if let Some((a, b)) = c.p_mark {
             out.push(hit(Kind::CitePage, Some(c.para), cs(a, b)).fix("").what(shown));
+        }
+        if let Some((a, b)) = c.no_page_comma {
+            out.push(hit(Kind::CitePageComma, Some(c.para), cs(a, b)).fix(", ").what(shown));
+        }
+        // "...later. (Zeller 2021, 87)": the citation belongs inside the sentence, before the period. A block quotation is the exception.
+        if !c.narrative && !is_block(&ps[c.para]) && t[..c.span.0].ends_with('(') && t[c.span.1..].starts_with(')') {
+            let before = t[..c.span.0 - 1].trim_end();
+            let after = t[c.span.1 + 1..].trim_start();
+            let word = before.trim_end_matches('.').rsplit(|ch: char| !ch.is_alphanumeric()).next().unwrap_or("");
+            let sentence_end = before.ends_with('.') && before.len() + 1 < c.span.0 && word.chars().count() > 2 && !["etc", "al"].contains(&word);
+            if sentence_end && (after.is_empty() || after.starts_with(|ch: char| ch.is_uppercase())) {
+                let dot = before.len() - 1;
+                out.push(hit(Kind::CiteAfterPeriod, Some(c.para), cs(dot, c.span.1 + 1)).fix(format!(" ({}).", shown)).what(shown));
+            }
         }
         if let Some((a, b)) = c.amp {
             out.push(hit(Kind::CiteAmp, Some(c.para), cs(a, b)).fix("and").what(shown));
@@ -1084,11 +1125,14 @@ fn list_checks(doc: &Document, st: &Parts, s: &Settings, notes: &[NoteInfo], ent
             if notes.is_empty() {
                 return;
             }
+            let cites = citations(doc, st);
             for (k, e) in ents.iter().enumerate() {
                 let by_name = e.by_author && notes.iter().any(|n| n.surname.as_ref().is_some_and(|sn| e.key == *sn || e.key.split(' ').any(|w| w == sn)));
                 let by_title = notes.iter().any(|n| n.key.as_ref().is_some_and(|nk| e.titles.iter().any(|t| !t.is_empty() && (t.starts_with(nk.as_str()) || nk.starts_with(t.as_str())))));
                 let named = e.by_author && e.key.len() > 2 && notes.iter().any(|n| fold(&n.text).split(' ').any(|w| w == e.key));
-                if by_name || by_title || named {
+                // A source cited in author-date form in a notes paper is cited, in the wrong system; that finding says so.
+                let in_text = cites.iter().any(|c| !c.narrative && cites_entry(c, std::slice::from_ref(e)));
+                if by_name || by_title || named || in_text {
                     used.insert(k);
                 }
             }
@@ -1096,7 +1140,7 @@ fn list_checks(doc: &Document, st: &Parts, s: &Settings, notes: &[NoteInfo], ent
         System::AuthorDate => {
             let cites = citations(doc, st);
             for (k, e) in ents.iter().enumerate() {
-                if cites.iter().any(|c| e.key == c.first || (e.by_author && e.key.split(' ').next() == Some(c.first.as_str())) || (!e.by_author && e.titles.iter().any(|x| x.starts_with(&c.first)))) {
+                if cites.iter().any(|c| cites_entry(c, std::slice::from_ref(e))) {
                     used.insert(k);
                 }
             }

@@ -148,8 +148,9 @@ impl Props {
     fn over(&self, base: &Props) -> Props {
         Props {
             jc: self.jc.clone().or(base.jc.clone()),
-            first_line: self.first_line.or(base.first_line),
-            hanging: self.hanging.or(base.hanging),
+            // Word keeps one first-line value: an indent or a hanging indent. Setting either replaces both.
+            first_line: if self.first_line.is_some() || self.hanging.is_some() { self.first_line } else { base.first_line },
+            hanging: if self.first_line.is_some() || self.hanging.is_some() { self.hanging } else { base.hanging },
             left: self.left.or(base.left),
             line: self.line.or(base.line),
             font: self.font.clone().or(base.font.clone()),
@@ -533,6 +534,20 @@ pub mod tests {
         assert_eq!(paras[2].hanging_indent_twips, Some(720));
         assert_eq!(paras[2].line_spacing, Some(1.0));
         assert_eq!(paras.iter().map(|p| p.new_page).collect::<Vec<_>>(), [Some(false); 3]);
+    }
+
+    #[test]
+    fn a_paragraphs_own_first_line_replaces_the_styles_hanging_indent() {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("t.docx");
+        let styles = r#"<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:pPr><w:ind w:firstLine="720"/></w:pPr></w:style>
+            <w:style w:type="paragraph" w:styleId="Entry"><w:name w:val="Entry"/><w:basedOn w:val="Normal"/><w:pPr><w:ind w:left="720" w:hanging="720"/></w:pPr></w:style>"#;
+        let body = r#"<w:p><w:pPr><w:pStyle w:val="Entry"/></w:pPr><w:r><w:t>Abel, Ann. Hanging.</w:t></w:r></w:p>
+            <w:p><w:pPr><w:pStyle w:val="Entry"/><w:ind w:firstLine="0" w:left="0"/></w:pPr><w:r><w:t>Baker, Bo. Flat.</w:t></w:r></w:p>"#;
+        make_docx(&p, body, styles);
+        let paras = read_docx(&p).unwrap();
+        assert_eq!((paras[0].hanging_indent_twips, paras[0].left_indent_twips), (Some(720), Some(720)));
+        assert_eq!((paras[1].hanging_indent_twips, paras[1].first_line_indent_twips), (Some(0), Some(0)));
     }
 
     #[test]

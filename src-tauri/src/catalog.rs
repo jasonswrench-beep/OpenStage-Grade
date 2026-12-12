@@ -127,11 +127,11 @@ mod tests {
     #[test]
     fn the_catalog_has_every_subject_and_unique_ids() {
         let e = entries();
-        assert_eq!(e.len(), 708);
+        assert_eq!(e.len(), 710);
         let count = |s: &str| e.iter().filter(|x| x.subject == s).count();
         assert_eq!(
             (count("Grammar"), count("Argument"), count("APA Style"), count("MLA Style"), count("Chicago Style"), count("Turabian"), count("General")),
-            (156, 89, 176, 41, 122, 62, 62)
+            (156, 89, 176, 41, 123, 63, 62)
         );
         let ids: HashSet<String> = e.iter().map(|x| x.id.to_uppercase()).collect();
         assert_eq!(ids.len(), e.len(), "catalog IDs are unique");
