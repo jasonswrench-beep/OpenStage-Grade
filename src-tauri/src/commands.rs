@@ -101,6 +101,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         apa_review,
         grammar_check,
         patterns_check,
+        mla_review,
         pattern_list,
         pattern_save,
         pattern_delete,
@@ -1225,12 +1226,12 @@ pub struct AnnotatedReport {
     comments: usize,
     changes: usize,
     fixes_skipped: usize,
-    /// APA 7 findings kept out of the students' copies because no reviewed catalog comment matches them yet.
+    /// Style check findings (APA 7 or MLA 9) kept out of the students' copies because no reviewed catalog comment matches them yet.
     apa_held: usize,
 }
 
 /// Writes an annotated copy of each student's Word file into `folder`: the rubric feedback as comments at the start, and with `include_apa`
-/// the APA 7 findings as comments on the text they concern and the certain fixes as tracked changes, all under `author`. The copies in the
+/// the Style check findings (APA 7 or MLA 9, as the assignment follows) as comments on the text they concern and the certain fixes as tracked changes, all under `author`. The copies in the
 /// course, and the students' own files, are not changed. A locked course's files are unsealed in memory only.
 #[tauri::command]
 fn export_annotated(state: State<AppState>, assignment_id: i64, folder: String, author: String, include_apa: bool, student_ids: Option<Vec<i64>>) -> Result<AnnotatedReport> {
@@ -1274,6 +1275,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
         let a = p.assignment_get(assignment_id)?;
         // The APA 7 review never reaches a paper written in another style.
         let apa_paper = a.apa_paper().filter(|_| include_apa);
+        let mla = include_apa && a.style == "mla9";
         let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
         let files = p.work_list(a.id)?;
         let mut rep = AnnotatedReport::default();
@@ -1292,7 +1294,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
             }
             let sheet = p.grade_get(a.id, sid)?.recorded();
             let marked = words.iter().any(|w| p.mark_list(w.id).is_ok_and(|v| !v.is_empty()));
-            if !sheet.any_scored() && apa_paper.is_none() && !marked {
+            if !sheet.any_scored() && apa_paper.is_none() && !mla && !marked {
                 rep.skipped.push(format!("{}: nothing scored yet", s.name));
                 continue;
             }
@@ -1308,6 +1310,19 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                     for f in work::apa_findings("docx", &bytes, paper)? {
                         // Students receive only reviewed catalog text (the course's copy); a finding without one stays for the instructor.
                         let Some(text) = apa_student_text(p, f.palette_code.as_deref())? else {
+                            rep.apa_held += 1;
+                            continue;
+                        };
+                        match f.paragraph {
+                            Some(para) => plan.span_notes.push(crate::annotate::SpanNote { paragraph: para, start: f.start, end: f.end, text, fix: f.fix }),
+                            None => plan.start_notes.push(text),
+                        }
+                    }
+                }
+                if mla {
+                    for f in work::mla_findings("docx", &bytes)? {
+                        // Every MLA rule names its catalog comment; the student gets the course's copy of it.
+                        let Some(text) = f.palette_code.map(|id| p.catalog_comment(id)).transpose()?.flatten().map(|c| c.text) else {
                             rep.apa_held += 1;
                             continue;
                         };
@@ -1494,6 +1509,15 @@ fn pattern_save(state: State<AppState>, pattern: crate::patterns::Pattern) -> Re
 #[tauri::command]
 fn pattern_delete(state: State<AppState>, id: i64) -> Result<()> {
     with(&state, |p| p.pattern_delete(id))
+}
+
+/// The MLA 9 review of one work file. Findings are suggestions; nothing is changed.
+#[tauri::command]
+fn mla_review(state: State<AppState>, work_id: i64) -> Result<Vec<mla9::Finding>> {
+    with(&state, |p| {
+        let w = p.work_get(work_id)?;
+        work::mla_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?)
+    })
 }
 
 #[tauri::command]

@@ -4433,6 +4433,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mla9"
+version = "0.1.0"
+dependencies = [
+ "apa7",
+ "regex",
+ "serde",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "moddef"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4967,6 +4977,7 @@ dependencies = [
  "csv",
  "harper-core",
  "llama-cpp-2",
+ "mla9",
  "pdf-extract",
  "pdf-writer",
  "quick-xml 0.37.5",

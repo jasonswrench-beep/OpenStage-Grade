@@ -36,6 +36,7 @@ ttf-parser = "0.25"
 subsetter = "0.2"
 # The APA 7 review (this repository's own crate).
 apa7 = { path = "../crates/apa7" }
+mla9 = { path = "../crates/mla9" }
 # The grammar check. Pinned: its rule names are paired with comments in templates/grammar-map.csv.
 harper-core = { version = "=3.2.0", default-features = false, features = ["concurrent"] }
 

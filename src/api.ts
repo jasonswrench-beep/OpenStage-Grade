@@ -215,6 +215,7 @@ export const api = {
     invoke<AnnotatedReport>("export_annotated", { assignmentId, folder, author, includeApa, studentIds }),
 
   apaReview: (workId: number) => invoke<Finding[]>("apa_review", { workId }),
+  mlaReview: (workId: number) => invoke<Finding[]>("mla_review", { workId }),
   grammarCheck: (workId: number) => invoke<Suggested[]>("grammar_check", { workId }),
   /** Writing patterns commonly associated with AI writing and AI editing. Not an AI detector: patterns suggest, never show, AI use. */
   patternsCheck: (workId: number) => invoke<Suggested[]>("patterns_check", { workId }),

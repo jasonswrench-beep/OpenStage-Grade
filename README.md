@@ -37,8 +37,9 @@ Phase 1:
 - Grade CSV for Canvas, D2L Brightspace, Blackboard and Moodle, from profile files (`profiles/`).
 - Class summary as CSV or tagged PDF.
 - Comment library import and export as CSV, Excel or Word.
-- Style check: each assignment has a style (APA 7 student or professional paper, MLA 9, Chicago 18, Turabian 10, None). APA 7 has an automatic review
-  (`crates/apa7`); the others offer their built-in comments for now. Comments for the other styles are hidden while grading.
+- Style check: each assignment has a style (APA 7 student or professional paper, MLA 9, Chicago 18, Turabian 10, None). APA 7 (`crates/apa7`) and MLA 9
+  (`crates/mla9`) have an automatic review; the others offer their built-in comments for now. Each finding offers a built-in comment
+  that names the section of the style manual to look up. Comments for the other styles are hidden while grading.
 - Grammar check: suggestions found on this computer, each with a correction, a built-in Grammar comment or both, to accept or dismiss one by one.
   `templates/grammar-map.csv` lists the rules it uses and the comment each goes with. It also runs checks of words to look for
   (a sentence that starts with "This" and a verb, or ends with "it", and the course's own), each offering a library comment; they
@@ -63,7 +64,7 @@ From Phase 2, already in:
   AES-256-GCM, under a course key that Argon2id derives the passphrase key for. A forgotten passphrase cannot be recovered. Exports are
   not encrypted.
 - Annotated Word copies: a copy of each student's Word file with the rubric feedback as Word comments at the start and, if chosen,
-  the APA 7 findings as comments on the exact text and the certain fixes as tracked changes, all under the author name from Settings.
+  the Style check findings (APA 7 or MLA 9) as comments on the exact text and the certain fixes as tracked changes, all under the author name from Settings.
   Rejecting every change gives back the student's text. The student's own file is never changed.
 
 From Phase 3, already in:
@@ -93,7 +94,7 @@ npm install
 npm run tauri dev
 ```
 
-Tests: `npm test` (interface logic) and `cargo test` in `src-tauri` and in `crates/apa7`. `src-tauri/tests/acceptance.rs`
+Tests: `npm test` (interface logic) and `cargo test` in `src-tauri`, `crates/apa7` and `crates/mla9`. `src-tauri/tests/acceptance.rs`
 holds the specification's acceptance tests, or says which test covers each one: among them a real process killed mid-grading,
 and a check that the app has no network code.
 

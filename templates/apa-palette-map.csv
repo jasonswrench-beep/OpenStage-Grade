@@ -2,14 +2,14 @@ Palette code,Catalog ID
 apa-missing-ref,APA-115
 apa-uncited-ref,APA-116
 apa-cite-mismatch,APA-117
-apa-no-ref-list,
-apa-ref-label,
+apa-no-ref-list,APA-174
+apa-ref-label,APA-175
 apa-ref-newpage,APA-118
 apa-narrative-and,APA-089
 apa-paren-amp,APA-089
 apa-etal-format,APA-090
 apa-etal,APA-090
-apa-cite-comma,
+apa-cite-comma,APA-176
 apa-quote-page,APA-104
 apa-block-quote,APA-109
 apa-secondary,APA-099
@@ -23,7 +23,7 @@ apa-doi,APA-138
 apa-hanging-indent,APA-119
 apa-ref-amp,APA-126
 apa-ref-authors,APA-127
-apa-double-space,
+apa-double-space,APA-021
 apa-font,APA-017
 apa-indent,APA-020
 apa-left-align,APA-019

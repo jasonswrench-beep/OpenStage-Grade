@@ -662,6 +662,18 @@ pub fn apa_findings(ext: &str, bytes: &[u8], paper: &apa7::PaperType) -> Result<
     Ok(apa7::review_as(&doc, paper))
 }
 
+/// The MLA 9 review of a paper (.docx, .txt or .md).
+pub fn mla_findings(ext: &str, bytes: &[u8]) -> Result<Vec<mla9::Finding>> {
+    let View::Text { paragraphs, .. } = view_bytes(ext, bytes, None)? else {
+        return Err("MLA review reads .docx, .txt and .md files.".into());
+    };
+    let mut doc = to_apa(&paragraphs);
+    if ext == "docx" {
+        doc.headers = Some(read_headers(bytes)?);
+    }
+    Ok(mla9::review(&doc))
+}
+
 #[cfg(test)]
 mod header_tests {
     use super::*;

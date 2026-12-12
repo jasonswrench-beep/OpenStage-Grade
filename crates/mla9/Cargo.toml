@@ -1,0 +1,13 @@
+[package]
+name = "mla9"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "MLA 9 student paper review engine for OpenStage Grade: first-page heading, formatting, citation, quotation and Works Cited checks."
+
+[dependencies]
+apa7 = { path = "../apa7" }
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+unicode-normalization = "0.1"

@@ -129,7 +129,7 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
     h("div", { class: "grid-form" },
       field("Name", name),
       field("Rubric", rubric, "Changing the rubric keeps scores for criteria the two rubrics share only if they are the same rubric."),
-      field("Style", style, "The style manual the papers follow. Style check follows it while grading, and comments for the other styles are hidden. Only APA 7 has an automatic check so far."),
+      field("Style", style, "The style manual the papers follow. Style check follows it while grading, and comments for the other styles are hidden. APA 7 and MLA 9 have an automatic check so far."),
       field("Rounding of totals", rounding),
       field("Decimals shown", decimals),
     ),
@@ -278,14 +278,16 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
 }
 
 function annotatedPanel(a: Assignment): HTMLElement {
-  const apaStyle = a.style === "apa7" || a.style === "apa7pro";
+  // The styles with an automatic Style check, whose findings can go into the copies.
+  const apaStyle = a.style === "apa7" || a.style === "apa7pro" || a.style === "mla9";
+  const styleName = a.style === "mla9" ? "MLA 9" : "APA 7";
   const apa = h("input", { type: "checkbox", checked: apaStyle });
   return h(
     "div",
     { class: "panel" },
     h("h3", {}, "Annotated Word copies"),
     h("p", {}, "A copy of each scored student's Word file with the rubric feedback as comments. The students' own files are not changed."),
-    apaStyle ? h("label", { class: "check" }, apa, " Include APA 7 review comments and suggested fixes (as tracked changes)") : null,
+    apaStyle ? h("label", { class: "check" }, apa, ` Include ${styleName} review comments and suggested fixes (as tracked changes)`) : null,
     h("button", {
       type: "button",
       onclick: async () => {
@@ -313,7 +315,7 @@ function annotatedPanel(a: Assignment): HTMLElement {
             const body = h("div", {});
             if (r.skipped.length) body.append(h("p", {}, "Left out:"), h("ul", {}, r.skipped.map((s) => h("li", {}, s))));
             if (r.fixesSkipped) body.append(h("p", {}, `${r.fixesSkipped} suggested fix(es) were added as comments only, because the text spans formatting or a link.`));
-            if (r.apaHeld) body.append(h("p", {}, `${r.apaHeld} APA 7 finding(s) were kept out of the students' copies because no checked comment for students matches them yet. They are still listed in the Style check panel for you.`));
+            if (r.apaHeld) body.append(h("p", {}, `${r.apaHeld} ${styleName} finding(s) were kept out of the students' copies because no checked comment for students matches them yet. They are still listed in the Style check panel for you.`));
             await dialog("Annotated copies written, with notes", body, [{ label: "OK", primary: true, run: () => undefined }]);
           }
         } catch (e) {

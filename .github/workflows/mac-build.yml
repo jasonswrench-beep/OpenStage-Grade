@@ -45,6 +45,7 @@ jobs:
           workspaces: |
             src-tauri
             crates/apa7
+            crates/mla9
 
       - name: Install interface packages
         run: npm ci
@@ -60,6 +61,10 @@ jobs:
 
       - name: Rust tests (APA 7 review)
         working-directory: crates/apa7
+        run: cargo test
+
+      - name: Rust tests (MLA 9 review)
+        working-directory: crates/mla9
         run: cargo test
 
       - name: Compile the release app (no installer)
