@@ -35,6 +35,9 @@ pub struct Para {
     /// Whether the paragraph is a table cell (Word files only).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_table: bool,
+    /// Footnote and endnote numbers in the paragraph: where each stands (in characters), its id, and whether it is an endnote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub note_refs: Vec<(usize, String, bool)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -315,6 +318,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
     let mut break_next = false;
     let mut carried = false;
     let mut tables = 0u32;
+    let mut note_refs: Vec<(usize, String, bool)> = Vec::new();
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match e.name().as_ref() {
@@ -322,6 +326,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                     in_p = true;
                     break_here = false;
                     carried = std::mem::take(&mut break_next);
+                    note_refs.clear();
                     style_id = None;
                     direct = Props::default();
                     runs.clear();
@@ -345,6 +350,11 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
             },
             Ok(Event::Empty(e)) => match e.name().as_ref() {
                 b"w:pStyle" if in_ppr => style_id = attr(&e, "w:val"),
+                b"w:footnoteReference" | b"w:endnoteReference" if in_p && in_del == 0 => {
+                    if let Some(id) = attr(&e, "w:id") {
+                        note_refs.push((text.chars().count(), id, e.name().as_ref() == b"w:endnoteReference"));
+                    }
+                }
                 b"w:pageBreakBefore" if in_ppr => break_here = attr(&e, "w:val").is_none_or(|v| v != "0" && v != "false"),
                 b"w:type" if in_ppr => {
                     // A section break that does not start a new page.
@@ -440,6 +450,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                         italic_spans,
                         new_page: Some(break_here),
                         in_table: tables > 0,
+                        note_refs: std::mem::take(&mut note_refs),
                     });
                     let last = out.last_mut().unwrap();
                     if last.text.trim().is_empty() {
@@ -548,6 +559,32 @@ pub mod tests {
     }
 
     #[test]
+    fn footnotes_and_endnotes_are_read_with_where_their_numbers_stand() {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let o = zip::write::SimpleFileOptions::default();
+        let w = r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main""#;
+        let parts = [
+            ("word/document.xml", format!(r#"<w:document {w}><w:body><w:p><w:r><w:t>Rest helps.</w:t></w:r><w:r><w:rPr><w:rStyle w:val="FootnoteReference"/></w:rPr><w:footnoteReference w:id="1"/></w:r><w:r><w:t xml:space="preserve"> Sleep too,</w:t></w:r><w:r><w:endnoteReference w:id="2"/></w:r><w:r><w:t xml:space="preserve"> they say.</w:t></w:r></w:p></w:body></w:document>"#)),
+            ("word/footnotes.xml", format!(r#"<w:footnotes {w}><w:footnote w:type="separator" w:id="-1"><w:p><w:r><w:separator/></w:r></w:p></w:footnote><w:footnote w:id="1"><w:p><w:r><w:footnoteRef/></w:r><w:r><w:t xml:space="preserve"> Ana Vega, </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Sleep</w:t></w:r><w:r><w:t xml:space="preserve"> (Norton, 2019), 42.</w:t></w:r></w:p></w:footnote></w:footnotes>"#)),
+            ("word/endnotes.xml", format!(r#"<w:endnotes {w}><w:endnote w:id="2"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t xml:space="preserve"> Vega, </w:t></w:r><w:r><w:rPr><w:i/></w:rPr><w:t>Sleep</w:t></w:r><w:r><w:t>, 44.</w:t></w:r></w:p></w:endnote></w:endnotes>"#)),
+        ];
+        for (name, x) in parts {
+            z.start_file(name, o).unwrap();
+            z.write_all(x.as_bytes()).unwrap();
+        }
+        let bytes = z.finish().unwrap().into_inner();
+        let paras = read_docx_bytes(&bytes).unwrap();
+        assert_eq!(paras[0].text, "Rest helps. Sleep too, they say.");
+        let notes = notes_of(&paras, &bytes).unwrap();
+        assert_eq!(notes.len(), 2);
+        assert_eq!((notes[0].at, notes[0].endnote, notes[0].text.as_str()), (11, false, "Ana Vega, Sleep (Norton, 2019), 42."));
+        assert_eq!((notes[1].at, notes[1].endnote, notes[1].text.as_str()), (22, true, "Vega, Sleep, 44."));
+        let italic = |n: &apa7::Note| n.italic_spans.iter().map(|&(s, e)| n.text.chars().skip(s).take(e - s).collect::<String>()).collect::<Vec<_>>();
+        assert_eq!(italic(&notes[0]), ["Sleep"]);
+        assert_eq!(italic(&notes[1]), ["Sleep"]);
+    }
+
+    #[test]
     fn table_cells_are_marked() {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("t.docx");
@@ -611,6 +648,16 @@ pub fn read_margins(bytes: &[u8]) -> Result<Vec<[i32; 4]>> {
 }
 
 pub fn read_headers(bytes: &[u8]) -> Result<Vec<apa7::Header>> {
+    read_running(bytes, b"w:headerReference")
+}
+
+/// The page footers, read the same way as the headers. Chicago and Turabian allow the page number at the foot of the page.
+pub fn read_footers(bytes: &[u8]) -> Result<Vec<apa7::Header>> {
+    read_running(bytes, b"w:footerReference")
+}
+
+/// The headers (`w:headerReference`) or footers (`w:footerReference`) the paper's sections use.
+fn read_running(bytes: &[u8], reference: &[u8]) -> Result<Vec<apa7::Header>> {
     let doc = zip_part(bytes, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
     let mut targets: HashMap<String, String> = HashMap::new();
     if let Some(rels) = zip_part(bytes, "word/_rels/document.xml.rels")? {
@@ -641,7 +688,7 @@ pub fn read_headers(bytes: &[u8]) -> Result<Vec<apa7::Header>> {
                 }
                 b"w:sectPrChange" => in_old = true,
                 b"w:titlePg" if in_sect && !in_old => title_page = on_off(&e),
-                b"w:headerReference" if in_sect && !in_old => {
+                n if n == reference && in_sect && !in_old => {
                     let part = attr(&e, "r:id").and_then(|id| targets.get(&id).cloned());
                     match attr(&e, "w:type").as_deref() {
                         Some("first") => first = part,
@@ -760,6 +807,70 @@ pub fn apa_findings(ext: &str, bytes: &[u8], paper: &apa7::PaperType) -> Result<
     Ok(apa7::review_as(&doc, paper))
 }
 
+/// A paper read for the Chicago and Turabian reviews: with its headers and footers, margins and notes when it is a Word file.
+fn chicago_document(ext: &str, bytes: &[u8], style: &str) -> Result<apa7::Document> {
+    let View::Text { paragraphs, .. } = view_bytes(ext, bytes, None)? else {
+        return Err(format!("The {style} review reads .docx, .txt and .md files."));
+    };
+    let mut doc = to_apa(&paragraphs);
+    if ext == "docx" {
+        let mut running = read_headers(bytes)?;
+        running.extend(read_footers(bytes)?);
+        doc.headers = Some(running);
+        doc.margins = Some(read_margins(bytes)?);
+        doc.notes = Some(notes_of(&paragraphs, bytes)?);
+    }
+    Ok(doc)
+}
+
+/// The Chicago 18 review of a paper (.docx, .txt or .md) in the assignment's citation system.
+pub fn chicago_findings(ext: &str, bytes: &[u8], system: chicago18::System) -> Result<Vec<chicago18::Finding>> {
+    Ok(chicago18::review(&chicago_document(ext, bytes, "Chicago")?, system))
+}
+
+/// The Turabian 10 review of a paper (.docx, .txt or .md) in the assignment's citation system.
+pub fn turabian_findings(ext: &str, bytes: &[u8], system: chicago18::System) -> Result<Vec<turabian10::Finding>> {
+    Ok(turabian10::review(&chicago_document(ext, bytes, "Turabian")?, system))
+}
+
+/// The citation system an assignment's style names: "…ad" styles use author-date citations.
+pub fn citation_system(style: &str) -> chicago18::System {
+    if style.ends_with("ad") {
+        chicago18::System::AuthorDate
+    } else {
+        chicago18::System::Notes
+    }
+}
+
+/// Whether a style has a review besides APA's: MLA, Chicago and Turabian.
+pub fn has_style_review(style: &str) -> bool {
+    matches!(style, "mla9" | "chicago18" | "chicago18ad" | "turabian10" | "turabian10ad")
+}
+
+/// One finding of the MLA, Chicago or Turabian review, as the annotated paper uses it.
+pub struct StyleFinding {
+    pub paragraph: Option<usize>,
+    pub start: Option<usize>,
+    pub end: Option<usize>,
+    pub palette_code: Option<&'static str>,
+    pub fix: Option<String>,
+}
+
+/// The MLA, Chicago or Turabian review of a paper, for the assignment's style.
+pub fn style_findings(style: &str, ext: &str, bytes: &[u8]) -> Result<Vec<StyleFinding>> {
+    macro_rules! keep {
+        ($v:expr) => {
+            $v.into_iter().map(|f| StyleFinding { paragraph: f.paragraph, start: f.start, end: f.end, palette_code: f.palette_code, fix: f.fix }).collect()
+        };
+    }
+    Ok(match style {
+        "mla9" => keep!(mla_findings(ext, bytes)?),
+        "chicago18" | "chicago18ad" => keep!(chicago_findings(ext, bytes, citation_system(style))?),
+        "turabian10" | "turabian10ad" => keep!(turabian_findings(ext, bytes, citation_system(style))?),
+        _ => vec![],
+    })
+}
+
 /// The MLA 9 review of a paper (.docx, .txt or .md).
 pub fn mla_findings(ext: &str, bytes: &[u8]) -> Result<Vec<mla9::Finding>> {
     let View::Text { paragraphs, .. } = view_bytes(ext, bytes, None)? else {
@@ -820,6 +931,37 @@ mod mla_trial {
         println!("{n:#?}");
     }
 
+    /// Run with CMS_TRIAL_DIR set to a folder of Chicago or Turabian papers kept in test-data/private, and CMS_STYLE set to an
+    /// assignment style (chicago18, chicago18ad, turabian10 or turabian10ad). CMS_FILES may name some of the files, comma-separated.
+    #[test]
+    #[ignore]
+    fn chicago_trial_on_private_papers() {
+        let dir = std::env::var("CMS_TRIAL_DIR").expect("set CMS_TRIAL_DIR to a folder of .docx files");
+        let style = std::env::var("CMS_STYLE").unwrap_or_else(|_| "chicago18".into());
+        let only = std::env::var("CMS_FILES").ok();
+        let mut n: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "docx")).collect();
+        files.retain(|f| only.as_ref().is_none_or(|o| o.split(',').any(|x| f.file_name().is_some_and(|n| n.to_string_lossy() == x))));
+        files.sort();
+        for f in files {
+            let bytes = std::fs::read(&f).unwrap();
+            let system = super::citation_system(&style);
+            let got: Vec<(String, Option<usize>, Option<usize>, Option<usize>, String, Option<String>)> = if style.starts_with("turabian") {
+                super::turabian_findings("docx", &bytes, system).unwrap().into_iter().map(|x| (x.rule.to_string(), x.paragraph, x.start, x.end, x.message, x.fix)).collect()
+            } else {
+                super::chicago_findings("docx", &bytes, system).unwrap().into_iter().map(|x| (x.rule.to_string(), x.paragraph, x.start, x.end, x.message, x.fix)).collect()
+            };
+            let super::View::Text { paragraphs, .. } = super::view_bytes("docx", &bytes, None).unwrap() else { panic!() };
+            println!("== {} ({} findings, {style})", f.file_name().unwrap().to_string_lossy(), got.len());
+            for (rule, para, start, end, message, fix) in &got {
+                let quote: String = para.map(|i| { let cs: Vec<char> = paragraphs[i].text.chars().collect(); let s = start.unwrap_or(0).min(cs.len()); let e = end.unwrap_or(0).clamp(s, cs.len()); format!("{}<<{}>>{}", cs[s.saturating_sub(50)..s].iter().collect::<String>(), cs[s..e.min(s + 70)].iter().collect::<String>(), cs[e..(e + 30).min(cs.len())].iter().collect::<String>()) }).unwrap_or_default();
+                println!("  {rule} p{para:?} [{quote}] {message}{}", fix.as_ref().map(|f| format!(" FIX={f:?}")).unwrap_or_default());
+                *n.entry(rule.clone()).or_default() += 1;
+            }
+        }
+        println!("{n:#?}");
+    }
+
     /// Prints every paragraph of the papers named in MLA_SHOW (comma-separated file names) with what the review reads of it.
     #[test]
     #[ignore]
@@ -831,7 +973,11 @@ mod mla_trial {
             println!("== {name} headers {:?}", super::read_headers(&bytes).unwrap());
             for (i, p) in paragraphs.iter().enumerate() {
                 let t: String = p.text.chars().take(160).collect();
-                println!("{i} [{:?} al={:?} fi={:?} hi={:?} li={:?} sp={:?} sz={:?} b={:?} lvl={:?}] {t}", p.style, p.alignment, p.first_line_indent_twips, p.hanging_indent_twips, p.left_indent_twips, p.line_spacing, p.font_size_pt, p.bold, p.heading_level);
+                println!("{i} [{:?} al={:?} fi={:?} hi={:?} li={:?} sp={:?} sz={:?} b={:?} lvl={:?} pg={:?} n={:?}] {t}", p.style, p.alignment, p.first_line_indent_twips, p.hanging_indent_twips, p.left_indent_twips, p.line_spacing, p.font_size_pt, p.bold, p.heading_level, p.new_page, p.note_refs.iter().map(|r| r.0).collect::<Vec<_>>());
+            }
+            println!("margins {:?}", super::read_margins(&bytes).unwrap());
+            for n in super::notes_of(&paragraphs, &bytes).unwrap() {
+                println!("NOTE p{} at {} end={} [{}] {}", n.paragraph, n.at, n.endnote, n.italic_spans.iter().map(|&(s, e)| n.text.chars().skip(s).take(e - s).collect::<String>()).collect::<Vec<_>>().join("|"), n.text);
             }
         }
     }
@@ -913,5 +1059,75 @@ pub fn to_apa(paras: &[Para]) -> apa7::Document {
             .collect(),
         headers: None,
         margins: None,
+        notes: None,
     }
+}
+
+/// The footnotes and endnotes of a Word paper by (endnote, id): each note's text, without its number, and its italic stretches.
+pub fn read_notes(bytes: &[u8]) -> Result<HashMap<(bool, String), (String, Vec<(usize, usize)>)>> {
+    let mut out = HashMap::new();
+    for (endnote, part, tag) in [(false, "word/footnotes.xml", b"w:footnote".as_slice()), (true, "word/endnotes.xml", b"w:endnote".as_slice())] {
+        let Some(xml) = zip_part(bytes, part)? else { continue };
+        let mut r = Reader::from_str(&xml);
+        let mut cur: Option<String> = None;
+        let mut in_t = false;
+        let mut text = String::new();
+        let mut italic = false;
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        loop {
+            match r.read_event() {
+                Ok(Event::Start(e)) if e.name().as_ref() == tag => {
+                    // The separator lines Word keeps as notes have a type; real notes have none.
+                    cur = if attr(&e, "w:type").is_none_or(|t| t == "normal") { attr(&e, "w:id") } else { None };
+                    text.clear();
+                    spans.clear();
+                }
+                Ok(Event::Start(e)) if e.name().as_ref() == b"w:r" => italic = false,
+                Ok(Event::Empty(e)) if e.name().as_ref() == b"w:i" => italic = attr(&e, "w:val").is_none_or(|v| v != "0" && v != "false"),
+                Ok(Event::Start(e)) if e.name().as_ref() == b"w:t" => in_t = true,
+                Ok(Event::End(e)) if e.name().as_ref() == b"w:t" => in_t = false,
+                Ok(Event::End(e)) if e.name().as_ref() == b"w:p" && cur.is_some() && !text.is_empty() => text.push(' '),
+                Ok(Event::Empty(e)) if e.name().as_ref() == b"w:tab" && cur.is_some() => text.push(' '),
+                Ok(Event::Text(t)) if in_t && cur.is_some() => {
+                    let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                    let at = text.chars().count();
+                    let n = s.chars().count();
+                    if italic && n > 0 {
+                        match spans.last_mut() {
+                            Some(last) if last.1 == at => last.1 += n,
+                            _ => spans.push((at, at + n)),
+                        }
+                    }
+                    text.push_str(&s);
+                }
+                Ok(Event::End(e)) if e.name().as_ref() == tag => {
+                    if let Some(id) = cur.take() {
+                        // Trim the leading space after the number, keeping the italic stretches in step.
+                        let lead = text.chars().take_while(|c| c.is_whitespace()).count();
+                        let kept: String = text.chars().skip(lead).collect::<String>().trim_end().to_string();
+                        let n = kept.chars().count();
+                        let sp = spans.iter().map(|&(s, e)| (s.saturating_sub(lead), e.saturating_sub(lead).min(n))).filter(|(s, e)| s < e).collect();
+                        out.insert((endnote, id), (kept, sp));
+                    }
+                }
+                Ok(Event::Eof) => break,
+                Err(e) => return Err(format!("This .docx file could not be read: {e}")),
+                _ => {}
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The notes of a Word paper in reading order, tied to the paragraphs `paras` were read as.
+pub fn notes_of(paras: &[Para], bytes: &[u8]) -> Result<Vec<apa7::Note>> {
+    let texts = read_notes(bytes)?;
+    Ok(paras
+        .iter()
+        .enumerate()
+        .flat_map(|(i, p)| p.note_refs.iter().map(move |r| (i, r)))
+        .filter_map(|(i, (at, id, endnote))| {
+            texts.get(&(*endnote, id.clone())).map(|(t, sp)| apa7::Note { paragraph: i, at: *at, endnote: *endnote, text: t.clone(), italic_spans: sp.clone() })
+        })
+        .collect())
 }

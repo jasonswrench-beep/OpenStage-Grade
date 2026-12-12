@@ -127,11 +127,11 @@ mod tests {
     #[test]
     fn the_catalog_has_every_subject_and_unique_ids() {
         let e = entries();
-        assert_eq!(e.len(), 655);
+        assert_eq!(e.len(), 708);
         let count = |s: &str| e.iter().filter(|x| x.subject == s).count();
         assert_eq!(
             (count("Grammar"), count("Argument"), count("APA Style"), count("MLA Style"), count("Chicago Style"), count("Turabian"), count("General")),
-            (156, 89, 176, 41, 100, 31, 62)
+            (156, 89, 176, 41, 122, 62, 62)
         );
         let ids: HashSet<String> = e.iter().map(|x| x.id.to_uppercase()).collect();
         assert_eq!(ids.len(), e.len(), "catalog IDs are unique");
@@ -168,6 +168,16 @@ mod tests {
         let oxford = entries().iter().filter(|x| x.text.contains("Also see Oxford Modern English Grammar")).count();
         assert_eq!(oxford, 83);
         assert!(get("GR-001").unwrap().text.ends_with("Also see Oxford Modern English Grammar, section 7.1."));
+    }
+
+    #[test]
+    fn every_chicago_and_turabian_rule_reaches_a_comment_of_its_manual() {
+        for r in chicago18::RULES {
+            assert_eq!(get(r.comment).map(|e| e.subject.as_str()), Some("Chicago Style"), "{} names {}", r.id, r.comment);
+        }
+        for r in turabian10::RULES {
+            assert_eq!(get(r.comment).map(|e| e.subject.as_str()), Some("Turabian"), "{} names {}", r.id, r.comment);
+        }
     }
 
     #[test]

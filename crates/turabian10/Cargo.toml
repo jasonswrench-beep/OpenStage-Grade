@@ -1,0 +1,12 @@
+[package]
+name = "turabian10"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Turabian (10th edition) student paper review engine for OpenStage Grade: paper format, notes and bibliography or author-date, quotations and numbers."
+
+[dependencies]
+apa7 = { path = "../apa7" }
+chicago18 = { path = "../chicago18" }
+serde = { version = "1", features = ["derive"] }

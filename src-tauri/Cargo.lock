@@ -1046,6 +1046,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "chicago18"
+version = "0.1.0"
+dependencies = [
+ "apa7",
+ "regex",
+ "serde",
+ "unicode-normalization",
+]
+
+[[package]]
 name = "chrono"
 version = "0.4.45"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4974,6 +4984,7 @@ dependencies = [
  "apa7",
  "argon2",
  "base64 0.22.1",
+ "chicago18",
  "csv",
  "harper-core",
  "llama-cpp-2",
@@ -4992,6 +5003,7 @@ dependencies = [
  "tauri-plugin-dialog",
  "tempfile",
  "ttf-parser",
+ "turabian10",
  "zeroize",
  "zip 9.9.0",
 ]
@@ -7431,6 +7443,15 @@ name = "ttf-parser"
 version = "0.25.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2df906b07856748fa3f6e0ad0cbaa047052d4a7dd609e231c4f72cee8c36f31"
+
+[[package]]
+name = "turabian10"
+version = "0.1.0"
+dependencies = [
+ "apa7",
+ "chicago18",
+ "serde",
+]
 
 [[package]]
 name = "type-map"

@@ -46,6 +46,8 @@ jobs:
             src-tauri
             crates/apa7
             crates/mla9
+            crates/chicago18
+            crates/turabian10
 
       - name: Install interface packages
         run: npm ci
@@ -65,6 +67,14 @@ jobs:
 
       - name: Rust tests (MLA 9 review)
         working-directory: crates/mla9
+        run: cargo test
+
+      - name: Rust tests (Chicago 18 review)
+        working-directory: crates/chicago18
+        run: cargo test
+
+      - name: Rust tests (Turabian 10 review)
+        working-directory: crates/turabian10
         run: cargo test
 
       - name: Compile the release app (no installer)

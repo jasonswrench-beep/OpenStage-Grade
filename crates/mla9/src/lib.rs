@@ -1051,7 +1051,7 @@ mod tests {
     }
 
     fn doc(texts: &[&str]) -> Document {
-        Document { paragraphs: texts.iter().map(|t| para(t)).collect(), headers: None, margins: None }
+        Document { paragraphs: texts.iter().map(|t| para(t)).collect(), headers: None, margins: None, notes: None }
     }
 
     fn rules(d: &Document) -> Vec<&'static str> {

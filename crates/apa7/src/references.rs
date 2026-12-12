@@ -407,6 +407,7 @@ mod tests {
             paragraphs: vec![Paragraph::new(s)],
             headers: None,
             margins: None,
+            notes: None,
         };
         build(&doc, &[0])
     }

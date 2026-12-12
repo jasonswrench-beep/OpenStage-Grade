@@ -15,7 +15,7 @@ Third-party components built into the program (permissive licences, except the M
 - pdf-writer, subsetter (MIT or Apache 2.0), ttf-parser (MIT or Apache 2.0)
 - For course locking: aes-gcm, argon2, zeroize and their RustCrypto dependencies (MIT or Apache 2.0), subtle (BSD 3-Clause),
   base64 (MIT or Apache 2.0)
-- In the APA 7 review (crates/apa7): regex, unicode-normalization (MIT or Apache 2.0; Unicode tables under the
+- In the style reviews (crates/apa7, mla9, chicago18, turabian10): regex, unicode-normalization (MIT or Apache 2.0; Unicode tables under the
   Unicode-3.0 data licence), aho-corasick, memchr (MIT or Unlicense), tinyvec (MIT, Zlib or Apache 2.0)
 - For the grammar check: harper-core, harper-brill and harper-pos-utils (Apache 2.0, copyright Automattic and the Harper authors), with its word
   list; burn and ndarray (MIT or Apache 2.0); and their dependencies under MIT, Apache 2.0, BSD, Zlib, Unlicense, CC0 and Unicode-3.0 terms.

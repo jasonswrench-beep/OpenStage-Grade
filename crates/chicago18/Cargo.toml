@@ -1,0 +1,13 @@
+[package]
+name = "chicago18"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Chicago Manual of Style (18th edition) review engine for OpenStage Grade: notes and bibliography or author-date, quotations, numbers and manuscript format."
+
+[dependencies]
+apa7 = { path = "../apa7" }
+serde = { version = "1", features = ["derive"] }
+regex = "1"
+unicode-normalization = "0.1"

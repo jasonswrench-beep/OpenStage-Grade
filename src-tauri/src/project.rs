@@ -150,7 +150,8 @@ const MIGRATE_11: &str = "CREATE TABLE patterns (id INTEGER PRIMARY KEY, builtin
 
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
-pub const STYLES: [&str; 6] = ["apa7", "apa7pro", "mla9", "chicago18", "turabian10", "none"];
+/// Chicago and Turabian each have two citation systems: notes and bibliography ("chicago18", "turabian10") and author-date ("…ad").
+pub const STYLES: [&str; 8] = ["apa7", "apa7pro", "mla9", "chicago18", "chicago18ad", "turabian10", "turabian10ad", "none"];
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
@@ -2198,7 +2199,7 @@ mod tests {
     fn a_new_course_holds_the_catalog_and_keeps_edits_through_updates() {
         let (_d, p) = temp();
         let lib = p.comment_list().unwrap();
-        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 655);
+        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 708);
         let apa = p.catalog_comment("apa-104").unwrap().unwrap();
         assert_eq!((apa.code.as_str(), apa.subject.as_str(), apa.section.as_str()), ("apa-104", "APA Style", "Quotations and paraphrases"));
         assert_eq!(apa.text, crate::catalog::get("APA-104").unwrap().text);
@@ -2232,7 +2233,7 @@ mod tests {
         let m2 = p.catalog_comment("MLA-001").unwrap().unwrap();
         assert_eq!(m2.code, "", "the instructor's shortcut is kept");
         assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.code == "mla-001").count(), 1);
-        assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.catalog_id.is_some()).count(), 655, "nothing duplicated or lost");
+        assert_eq!(p.comment_list().unwrap().iter().filter(|c| c.catalog_id.is_some()).count(), 708, "nothing duplicated or lost");
     }
 
     #[test]
@@ -2249,7 +2250,7 @@ mod tests {
         let c = p.catalog_comment("GEN-001").unwrap().unwrap();
         assert_eq!((c.code.as_str(), c.subject.as_str(), c.section.as_str()), ("th-strong", "General", "Thesis"));
         assert!(!c.edited);
-        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 655);
+        assert_eq!(lib.iter().filter(|c| c.catalog_id.is_some()).count(), 708);
     }
 
     fn temp() -> (tempfile::TempDir, Project) {

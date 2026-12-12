@@ -277,7 +277,7 @@ fn formatted(bad: bool) -> Document {
             p.hanging_indent_twips = Some(if bad { 0 } else { 720 });
         }),
     ];
-    let mut doc = Document { paragraphs, headers: None, margins: None };
+    let mut doc = Document { paragraphs, headers: None, margins: None, notes: None };
     if bad {
         for p in &mut doc.paragraphs {
             p.font = Some("Comic Sans MS".into());

@@ -35,7 +35,20 @@ let openTool: ToolId | null = null;
 /** Reading size of the student's work, as a share of the text size. */
 let readingScale = 1;
 /** Citation checks: the APA findings that match in-text citations and reference entries in both directions. */
-const CITATION_RULES = new Set(["cite.missing-reference", "cite.reference-mismatch", "refs.uncited", "refs.missing-list", "mla.cite.missing-entry", "mla.cite.unused-entry", "mla.cite.no-list"]);
+const CITATION_RULES = new Set([
+  "cite.missing-reference", "cite.reference-mismatch", "refs.uncited", "refs.missing-list",
+  "mla.cite.missing-entry", "mla.cite.unused-entry", "mla.cite.no-list",
+  "cms.cite.no-entry", "cms.cite.year", "cms.list.missing", "cms.list.uncited-bib", "cms.list.uncited-ref", "cms.notes.no-entry",
+  "tur.cite.no-entry", "tur.cite.year", "tur.list.missing-bib", "tur.list.missing-ref", "tur.list.uncited-bib", "tur.list.uncited-ref", "tur.notes.no-entry",
+]);
+/** The styles with an automatic review, by their comments' subject. */
+const REVIEWED = new Set(["APA Style", "MLA Style", "Chicago Style", "Turabian"]);
+/** What the source list is called in a style: Works Cited, a bibliography, or a reference list. */
+function listName(styleId: string): { entry: string; cited: string } {
+  if (styleId === "mla9") return { entry: "Works Cited entries", cited: "Every in-text citation found has a Works Cited entry, and every entry is cited or named." };
+  if (styleId === "chicago18" || styleId === "turabian10") return { entry: "bibliography entries", cited: "Every source cited in full in a note has a bibliography entry, and every entry is cited." };
+  return { entry: "reference entries", cited: "Every in-text citation found has a reference entry, and every reference entry is cited." };
+}
 
 function savedState(text: string): void {
   const el = document.getElementById("save-state");
@@ -65,10 +78,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const fileLabel = (w: WorkFile, i: number) => (a.blind ? `Work file ${i + 1}` : w.originalName);
   /** The course's copy of a built-in comment, by catalog ID (any case). */
   const byCatalogId = (id: string) => library.find((c) => c.catalogId?.toLowerCase() === id.toLowerCase()) ?? null;
-  /** The reviewed comment a Style check finding resolves to: an APA 7 palette code through the map, an MLA 9 finding by its catalog ID.
+  /** The reviewed comment a Style check finding resolves to: an APA 7 palette code through the map, an MLA 9, Chicago 18 or Turabian 10 finding by its catalog ID.
    * Null when there is none yet (the finding is for the instructor only). */
-  const forFinding = (code: string | null) => (!code ? null : paletteMap[code] ? byCatalogId(paletteMap[code]) : /^MLA-\d+$/.test(code) ? byCatalogId(code) : null);
-  /** The assignment's style. APA 7 and MLA 9 have an automatic review; the others offer their comments only. */
+  const forFinding = (code: string | null) => (!code ? null : paletteMap[code] ? byCatalogId(paletteMap[code]) : /^(MLA|CHI|TUR)-\d+$/.test(code) ? byCatalogId(code) : null);
+  /** The assignment's style. APA 7, MLA 9, Chicago 18 and Turabian 10 have an automatic review; others offer their comments only. */
   const style = STYLES.find((s) => s.id === a.style) ?? STYLES[0];
   /** Comments for a style these papers do not follow are left out of the menus, lists and searches. */
   const otherStyles = new Set(STYLES.filter((s) => s.subject && s.subject !== style.subject).map((s) => s.subject));
@@ -652,7 +665,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }));
   }
 
-  /** Runs the style's review (APA 7 or MLA 9) once for the file shown and fills both the Style check and the Citations panels. */
+  /** Runs the style's review (APA 7, MLA 9, Chicago 18 or Turabian 10) once for the file shown and fills both the Style check and the Citations panels. */
   async function runApa(again = false): Promise<void> {
     if (findings && !again) return;
     const why = !currentWork ? "There is no work file to review." : currentView?.kind !== "text" ? `The ${style.label} review reads .docx, .txt and .md files. This work file is another kind.` : null;
@@ -664,18 +677,19 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     apaOut.replaceChildren(h("p", { class: "hint" }, "Reviewing…"));
     citeOut.replaceChildren(h("p", { class: "hint" }, "Checking…"));
     try {
-      findings = await (style.subject === "MLA Style" ? api.mlaReview : api.apaReview)(currentWork!.id);
+      const review = { "MLA Style": api.mlaReview, "Chicago Style": api.chicagoReview, Turabian: api.turabianReview }[style.subject ?? ""] ?? api.apaReview;
+      findings = await review(currentWork!.id);
       const own = findings.filter((f) => !CITATION_RULES.has(f.rule));
       const cites = findings.filter((f) => CITATION_RULES.has(f.rule));
       apaOut.replaceChildren(
         h("h3", {}, `${own.length} item${own.length === 1 ? "" : "s"} to review`),
         // Said before the list, so it is not missed below a long one.
         cites.length ? h("p", { class: "hint" }, `Citation and reference matching has ${cites.length} more in Citations.`) : "",
-        own.length ? findingList(own) : h("p", {}, `No ${style.label} style problems were found by the automatic checks. Margins and page breaks are not checked.`),
+        own.length ? findingList(own) : h("p", {}, `No ${style.label} style problems were found by the automatic checks. Some things, such as page breaks, are not checked.`),
       );
       citeOut.replaceChildren(
         h("h3", {}, `${cites.length} item${cites.length === 1 ? "" : "s"} to review`),
-        cites.length ? findingList(cites) : h("p", {}, style.subject === "MLA Style" ? "Every in-text citation found has a Works Cited entry, and every entry is cited or named." : "Every in-text citation found has a reference entry, and every reference entry is cited."),
+        cites.length ? findingList(cites) : h("p", {}, listName(style.id).cited),
       );
       const n = (k: number) => `${k} item${k === 1 ? "" : "s"}`;
       status(`${style.label} review: ${n(own.length)} in Style check and ${n(cites.length)} in Citations. These are suggestions; you decide.`);
@@ -999,7 +1013,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     patternsOut,
   );
   const citationsBody = h("div", {},
-    h("p", { class: "hint" }, style.subject === "MLA Style" ? "Matches in-text citations and Works Cited entries in both directions. Choose a finding to see its passage." : "Matches in-text citations and reference entries in both directions. Choose a finding to see its passage."),
+    h("p", { class: "hint" }, style.id === "chicago18" || style.id === "turabian10"
+      ? "Matches the notes and the bibliography in both directions. Choose a finding to see its passage."
+      : `Matches in-text citations and ${listName(style.id).entry} in both directions. Choose a finding to see its passage.`),
     citeOut,
   );
   /** A style without an automatic review yet: says so, and lists that style's comments. */
@@ -1037,8 +1053,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const tools: { id: ToolId; label: string; icon: string; body: HTMLElement }[] = [
     { id: "rubric", label: "Rubric", icon: "nav-rubrics", body: rubricBody },
     { id: "comments", label: "Comments", icon: "nav-comments", body: commentsBody },
-    // Matching citations to the source list is part of the APA 7 and MLA 9 reviews, so it is offered with those styles only.
-    ...(style.subject === "APA Style" || style.subject === "MLA Style"
+    // Matching citations to the source list is part of the APA, MLA, Chicago and Turabian reviews, so it is offered with those styles only.
+    ...(REVIEWED.has(style.subject ?? "")
       ? [{ id: "apa" as const, label: "Style check", icon: "apa-review", body: apaBody }, { id: "citations" as const, label: "Citations", icon: "file-text", body: citationsBody }]
       : style.subject ? [{ id: "style" as const, label: "Style check", icon: "apa-review", body: styleBody }] : []),
     { id: "grammar", label: "Grammar check", icon: "file-text", body: grammarBody },
@@ -1110,6 +1126,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   showTotal();
   drawComments();
   await showWork(currentWork);
+  // A check whose panel stayed open from the last student runs now that the paper is shown.
+  checkShown();
 
   // ------------------------------------------------------------------ keyboard
   const focusRow = (delta: number) => {

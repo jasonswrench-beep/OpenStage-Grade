@@ -204,7 +204,7 @@ async function run() {
   await invoke("course_create", { dir: fwd(course), name: "E2E Course" });
   const builtIn = await invoke("comment_list");
   const apa104 = builtIn.find((c) => c.catalogId === "APA-104");
-  check("A new course holds the 655 built-in comments, unused, and nothing else", builtIn.length === 655 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
+  check("A new course holds the 708 built-in comments, unused, and nothing else", builtIn.length === 708 && builtIn.every((c) => c.catalogId && c.uses === 0), String(builtIn.length));
   check("APA-104 is reachable with its shortcut, subject and section", apa104?.code === "apa-104" && apa104.subject === "APA Style" && apa104.section === "Quotations and paraphrases" && apa104.text.endsWith("See APA Style Manual, sections 8.25–8.26 (7th ed.)."), JSON.stringify(apa104));
   await invoke("sample_file", { kind: "rubric", path: fwd(path.join(inbox, "sample rubric.docx")) });
   const tables = await invoke("rubric_file_tables", { path: fwd(path.join(inbox, "sample rubric.docx")) });
@@ -285,7 +285,7 @@ async function run() {
   check("The former starter comments are built in, under General with their own sections", gen?.code === "gen-001" && gen.section === "Thesis" && gen.title === "Strong thesis", JSON.stringify(gen));
   check("An APA 7 assignment does not offer the other styles' comments", await js("return ![...document.querySelectorAll('#evaluation-panel select[aria-label=\"Comments from\"] option')].some(o=>/MLA|Chicago|Turabian/.test(o.textContent))"));
   await pick('select[aria-label="Comments from"]', "all");
-  // 655 built in and 2 of the course's own, less MLA's 41, Chicago's 100 and Turabian's 31.
+  // 708 built in and 2 of the course's own, less MLA's 41, Chicago's 122 and Turabian's 62.
   check("All comments lists every comment but the other styles', past the old limit of 200", (await js("return document.querySelectorAll('#evaluation-panel .comment-item').length")) === 485);
 
   // Style check and Citations.
@@ -420,7 +420,7 @@ async function run() {
   await key("4", "alt");
   await settle("document.querySelector('h1')?.textContent === 'Comment library'");
   const libText = await js("return document.querySelector('main').innerText");
-  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /655 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
+  check("The library shows built-in comments with subject, section and ID", libText.includes("Built-in · APA Style › Quotations and paraphrases · APA-104") && /708 built-in and 2 of your own/.test(libText), libText.slice(0, 300));
   check("The library has no separate button to add starter comments", !libText.includes("Add the starter comments"));
   const own = (await invoke("comment_list")).find((c) => c.catalogId === "ARG-001");
   await invoke("comment_save", { comment: { ...own, text: own.text + " Rewritten for this course." } });
@@ -464,13 +464,32 @@ async function run() {
   fs.mkdirSync(path.join(exports, "mla"), { recursive: true });
   const mlaWord = await invoke("export_annotated", { assignmentId: a.id, folder: fwd(path.join(exports, "mla")), author: "E2E Grader", includeApa: true, studentIds: null });
   check("The Word copy of an MLA paper carries the MLA findings, with their fixes as tracked changes, and holds none back", mlaWord.files.length === 1 && mlaWord.changes > 1 && mlaWord.comments > 1 && mlaWord.apaHeld === 0, JSON.stringify(mlaWord));
-  for (const [sid, subject, count] of [["chicago18", "Chicago Style", 100], ["turabian10", "Turabian", 31]]) {
+  // Chicago 18 and Turabian 10, each in both citation systems: their own review, with their own manual's comments.
+  const adaPaper = (await invoke("work_list", { assignmentId: a.id })).find((w) => w.originalName === "Lovelace_Ada_paper.docx").id;
+  for (const [sid, label, prefix, code, command] of [
+    ["chicago18", "Chicago 18, notes and bibliography", "cms.", "CHI", "chicago_review"],
+    ["chicago18ad", "Chicago 18, author-date", "cms.", "CHI", "chicago_review"],
+    ["turabian10", "Turabian 10, notes and bibliography", "tur.", "TUR", "turabian_review"],
+    ["turabian10ad", "Turabian 10, author-date", "tur.", "TUR", "turabian_review"],
+  ]) {
     await invoke("assignment_update", { assignment: { ...asMla, style: sid } });
     await openGrading("Ada Lovelace");
+    const rail = await railNames();
+    // The tool stays open from student to student, and its review runs on the paper shown; open it only if it is closed.
     await js("const b=[...document.querySelectorAll('.evaluation-rail button')].find(x=>x.textContent.includes('Style check')); if(b.getAttribute('aria-expanded')!=='true') b.click(); return 1");
-    await wait(400);
-    const got = await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].filter(x=>x.offsetParent).map(x=>x.textContent)");
-    check(`Style check for ${subject} lists its ${count} comments`, got.length === count && got.every((t) => t.startsWith(subject)), String(got.length));
+    await settle("document.querySelector('.apa-findings')?.innerText.includes('to review')", 30000);
+    const items = await js("return [...document.querySelectorAll('.apa-findings li')].filter(l=>l.offsetParent).map(l=>l.textContent)");
+    check(`Style check for ${label} reviews the paper, with Citations beside it`, rail.includes("Citations") && (await js(`document.querySelector('#tool-heading').textContent === 'Style check: ${label}'`)) && items.length > 0, JSON.stringify([rail, items.slice(0, 3)]));
+    check(`Every ${label} finding offers a built-in ${code} comment`, items.every((t) => new RegExp(`Insert ${code}-\\d{3}`).test(t)), JSON.stringify(items.filter((t) => !t.includes(`Insert ${code}-`))));
+    const found = await invoke(command, { workId: adaPaper });
+    check(`No other style's rule turns up in a ${label} review`, found.length > 0 && found.every((f) => f.rule.startsWith(prefix) && f.message.includes("(section")), JSON.stringify(found.map((f) => f.rule)));
+    if (sid === "chicago18" || sid === "turabian10ad") {
+      // This APA-style paper cites in author-date form, which a notes assignment notices.
+      if (sid === "chicago18") check("A notes-and-bibliography assignment notices author-date citations", found.some((f) => f.rule === "cms.system.author-date"), JSON.stringify(found.map((f) => f.rule)));
+      fs.mkdirSync(path.join(exports, sid), { recursive: true });
+      const word = await invoke("export_annotated", { assignmentId: a.id, folder: fwd(path.join(exports, sid)), author: "E2E Grader", includeApa: true, studentIds: null });
+      check(`The Word copy of a ${label} paper carries its findings and holds none back`, word.files.length === 1 && word.comments > 1 && word.apaHeld === 0, JSON.stringify(word));
+    }
   }
   await invoke("assignment_update", { assignment: { ...asMla, style: "none" } });
   await openGrading("Ada Lovelace");

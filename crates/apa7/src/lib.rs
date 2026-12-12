@@ -106,6 +106,26 @@ pub struct Document {
     /// The page margins of each section, in twips: top, right, bottom, left. `None` when the source has no pages.
     #[serde(default)]
     pub margins: Option<Vec<[i32; 4]>>,
+    /// The footnotes and endnotes, in the order their numbers appear in the text. `None` when the source cannot hold
+    /// notes (plain text, Markdown), and the note checks are skipped.
+    #[serde(default)]
+    pub notes: Option<Vec<Note>>,
+}
+
+/// A footnote or endnote and where its number stands in the text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Note {
+    /// The paragraph that holds the note number.
+    pub paragraph: usize,
+    /// Where the note number stands in that paragraph's text, in characters: the number follows the character before it.
+    pub at: usize,
+    /// An endnote rather than a footnote.
+    pub endnote: bool,
+    /// The note's own text, without its number.
+    pub text: String,
+    /// The italic stretches of the note's text, as character ranges (start, end).
+    #[serde(default)]
+    pub italic_spans: Vec<(usize, usize)>,
 }
 
 /// One page header.
@@ -155,7 +175,7 @@ impl Document {
                 }
             })
             .collect();
-        Document { paragraphs, headers: None, margins: None }
+        Document { paragraphs, headers: None, margins: None, notes: None }
     }
 }
 

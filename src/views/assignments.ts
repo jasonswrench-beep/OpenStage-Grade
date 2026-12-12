@@ -279,8 +279,8 @@ function studentsSection(a: Assignment, rows: OverviewRow[], files: WorkFile[]):
 
 function annotatedPanel(a: Assignment): HTMLElement {
   // The styles with an automatic Style check, whose findings can go into the copies.
-  const apaStyle = a.style === "apa7" || a.style === "apa7pro" || a.style === "mla9";
-  const styleName = a.style === "mla9" ? "MLA 9" : "APA 7";
+  const apaStyle = ["apa7", "apa7pro", "mla9", "chicago18", "chicago18ad", "turabian10", "turabian10ad"].includes(a.style);
+  const styleName = a.style === "mla9" ? "MLA 9" : a.style.startsWith("chicago") ? "Chicago 18" : a.style.startsWith("turabian") ? "Turabian 10" : "APA 7";
   const apa = h("input", { type: "checkbox", checked: apaStyle });
   return h(
     "div",

@@ -16,13 +16,15 @@ export interface Criterion { id: number | null; title: string; description: stri
 export interface Rubric { id: number | null; name: string; weighted: boolean; criteria: Criterion[] }
 export interface RubricSummary { id: number; name: string; criteria: number; max: Milli; weighted: boolean }
 export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean; dual: boolean; dualUse: string; style: string; apaAbstract: boolean; apaRunningHead: boolean }
-/** The styles an assignment can have, with the subject of their built-in comments. Only APA 7 has an automatic review so far. */
+/** The styles an assignment can have, with the subject of their built-in comments. Chicago and Turabian come in both citation systems. */
 export const STYLES: { id: string; label: string; subject: string | null }[] = [
   { id: "apa7", label: "APA 7, student paper", subject: "APA Style" },
   { id: "apa7pro", label: "APA 7, professional paper", subject: "APA Style" },
   { id: "mla9", label: "MLA 9", subject: "MLA Style" },
-  { id: "chicago18", label: "Chicago 18", subject: "Chicago Style" },
-  { id: "turabian10", label: "Turabian 10", subject: "Turabian" },
+  { id: "chicago18", label: "Chicago 18, notes and bibliography", subject: "Chicago Style" },
+  { id: "chicago18ad", label: "Chicago 18, author-date", subject: "Chicago Style" },
+  { id: "turabian10", label: "Turabian 10, notes and bibliography", subject: "Turabian" },
+  { id: "turabian10ad", label: "Turabian 10, author-date", subject: "Turabian" },
   { id: "none", label: "None", subject: null },
 ];
 export interface Student {
@@ -216,6 +218,9 @@ export const api = {
 
   apaReview: (workId: number) => invoke<Finding[]>("apa_review", { workId }),
   mlaReview: (workId: number) => invoke<Finding[]>("mla_review", { workId }),
+  /** The Chicago 18 and Turabian 10 reviews, in the citation system the assignment's style names. */
+  chicagoReview: (workId: number) => invoke<Finding[]>("chicago_review", { workId }),
+  turabianReview: (workId: number) => invoke<Finding[]>("turabian_review", { workId }),
   grammarCheck: (workId: number) => invoke<Suggested[]>("grammar_check", { workId }),
   /** Writing patterns commonly associated with AI writing and AI editing. Not an AI detector: patterns suggest, never show, AI use. */
   patternsCheck: (workId: number) => invoke<Suggested[]>("patterns_check", { workId }),

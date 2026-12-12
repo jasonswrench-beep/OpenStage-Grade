@@ -102,6 +102,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         grammar_check,
         patterns_check,
         mla_review,
+        chicago_review,
+        turabian_review,
         pattern_list,
         pattern_save,
         pattern_delete,
@@ -1275,7 +1277,8 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
         let a = p.assignment_get(assignment_id)?;
         // The APA 7 review never reaches a paper written in another style.
         let apa_paper = a.apa_paper().filter(|_| include_apa);
-        let mla = include_apa && a.style == "mla9";
+        // The MLA, Chicago and Turabian reviews, for an assignment in one of those styles.
+        let other = (include_apa && work::has_style_review(&a.style)).then(|| a.style.clone());
         let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
         let files = p.work_list(a.id)?;
         let mut rep = AnnotatedReport::default();
@@ -1294,7 +1297,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
             }
             let sheet = p.grade_get(a.id, sid)?.recorded();
             let marked = words.iter().any(|w| p.mark_list(w.id).is_ok_and(|v| !v.is_empty()));
-            if !sheet.any_scored() && apa_paper.is_none() && !mla && !marked {
+            if !sheet.any_scored() && apa_paper.is_none() && other.is_none() && !marked {
                 rep.skipped.push(format!("{}: nothing scored yet", s.name));
                 continue;
             }
@@ -1319,9 +1322,9 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                         }
                     }
                 }
-                if mla {
-                    for f in work::mla_findings("docx", &bytes)? {
-                        // Every MLA rule names its catalog comment; the student gets the course's copy of it.
+                if let Some(style) = &other {
+                    for f in work::style_findings(style, "docx", &bytes)? {
+                        // Every MLA, Chicago and Turabian rule names its catalog comment; the student gets the course's copy of it.
                         let Some(text) = f.palette_code.map(|id| p.catalog_comment(id)).transpose()?.flatten().map(|c| c.text) else {
                             rep.apa_held += 1;
                             continue;
@@ -1509,6 +1512,26 @@ fn pattern_save(state: State<AppState>, pattern: crate::patterns::Pattern) -> Re
 #[tauri::command]
 fn pattern_delete(state: State<AppState>, id: i64) -> Result<()> {
     with(&state, |p| p.pattern_delete(id))
+}
+
+/// The Chicago 18 review of one work file, in the citation system the assignment names. Findings are suggestions; nothing is changed.
+#[tauri::command]
+fn chicago_review(state: State<AppState>, work_id: i64) -> Result<Vec<chicago18::Finding>> {
+    with(&state, |p| {
+        let w = p.work_get(work_id)?;
+        let system = work::citation_system(&p.assignment_get(w.assignment_id)?.style);
+        work::chicago_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, system)
+    })
+}
+
+/// The Turabian 10 review of one work file, in the citation system the assignment names. Findings are suggestions; nothing is changed.
+#[tauri::command]
+fn turabian_review(state: State<AppState>, work_id: i64) -> Result<Vec<turabian10::Finding>> {
+    with(&state, |p| {
+        let w = p.work_get(work_id)?;
+        let system = work::citation_system(&p.assignment_get(w.assignment_id)?.style);
+        work::turabian_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, system)
+    })
 }
 
 /// The MLA 9 review of one work file. Findings are suggestions; nothing is changed.
