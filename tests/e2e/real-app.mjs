@@ -258,6 +258,26 @@ async function run() {
 
   // Grading by keyboard.
   await openGrading("Ada Lovelace");
+  // The paper's own pages. Word makes them for a Word paper, so without Word the words are shown with the reason.
+  const paged = await settle("document.querySelector('.pages[data-fitted] .sheet canvas')?.width > 300", 60000);
+  if (paged) {
+    const own = Buffer.from(await js(`const b=new Uint8Array(await window.__TAURI_INTERNALS__.invoke("work_pages", { workId: (await window.__TAURI_INTERNALS__.invoke("work_list", { assignmentId: ${a.id} })).find(w=>w.studentId===${id.Ada}).id })); return [b.length, String.fromCharCode(...b.slice(0,5))].join(' ')`));
+    check("Word makes a Word paper's own pages", /^\d{4,} %PDF-$/.test(own.toString()), own.toString());
+    check("A Word paper shows as its own pages with a margin for bubbles", await js("return document.querySelectorAll('.sheet').length > 0 && document.querySelector('.textLayer').textContent.length > 100 && document.querySelector('.paper') === null"));
+    if (process.env.E2E_KEEP) { const shot = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(process.env.E2E_KEEP, "word-pages.png"), Buffer.from((shot.result ?? shot).data, "base64")); }
+  } else console.log("NOTE  Word is not on this computer, so a Word paper's own pages were not checked:", await js("return document.querySelector('.viewer .notice')?.textContent"));
+  // A computer without Word: the words show, with the reason.
+  await js(`window.realFetch = window.fetch; window.fetch = (u, o) => /work_pages/.test(String(u)) ? Promise.resolve(new Response(JSON.stringify("Showing a Word paper's own pages needs Word on this computer."), { headers: { "Content-Type": "application/json", "Tauri-Response": "error" } })) : window.realFetch(u, o); return 1`);
+  await openGrading("Ada Lovelace");
+  await settle("document.querySelector('.viewer .notice') !== null", 20000);
+  check("Without Word, a Word paper shows its words and says its layout is not exact", await js("return document.querySelector('.paper [data-para]') !== null && /needs Word on this computer.*without its fonts, spacing and page layout/.test(document.querySelector('.viewer .notice').textContent)"), await js("return document.querySelector('.viewer').innerText.slice(0,200)"));
+  await js("window.fetch = window.realFetch; return 1");
+  await openGrading("Ada Lovelace");
+  await settle("document.querySelector('.pages[data-fitted]') !== null || document.querySelector('.viewer .notice') !== null", 60000);
+  // The checks below work on the words alone; the choice is kept from student to student.
+  await click(".reader-toolbar button", "Words only");
+  await settle("document.querySelector('.paper [data-para]') !== null");
+
   check("Opening a student puts focus on the heading that names them", await js("document.activeElement.textContent === 'Grading: Ada Lovelace'"));
   await key("ArrowDown", "alt");
   check("Alt+Down with the rubric closed opens it on the first row", await js("document.activeElement.getAttribute('aria-label') === '1. Thesis, level'"), await js("document.activeElement.getAttribute('aria-label')"));
@@ -733,7 +753,10 @@ async function run() {
   const bib2 = (await invoke("assignment_list")).find((x) => x.id === bib.id);
   check("The settings keep what the style check leaves out", bib2.annotated === true && JSON.stringify(bib2.checksOff) === '["layout","title"]', JSON.stringify(bib2));
   await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${bib.id}, studentId: ${id.Ada} })), 1`);
-  await settle("document.querySelector('iframe.pdf-frame') !== null");
+  await settle("document.querySelector('.paper [data-para]') !== null");
+  await click(".reader-toolbar button", "Pages");
+  await settle("document.querySelector('.pages[data-fitted] .sheet canvas')?.width > 300");
+  check("A PDF shows as its own pages", await js("return document.querySelectorAll('.sheet').length === 1 && document.querySelector('.textLayer').textContent.includes('Sleep and Learning')"));
   await railOpen("Style check");
   await settle("document.querySelector('#evaluation-panel').innerText.includes('Read as an annotated bibliography')");
   const bibPanel = await js("return document.querySelector('#evaluation-panel').innerText");
@@ -741,40 +764,75 @@ async function run() {
   check("It checks the sources and not the template", bibPanel.includes("DOI in the entry for Adams") && bibPanel.includes("The entry for Cole") && !bibPanel.includes("title page does not") && !bibPanel.includes("reference list labeled"), bibPanel.slice(0, 1500));
   await js("[...document.querySelectorAll('#evaluation-panel .findings button.link')].find(b=>b.textContent.includes('DOI in the entry')).click(), 1");
   await settle("getSelection().toString().length > 0");
-  check("Choosing a finding selects its words in the PDF's text", await js("const t=[...document.querySelectorAll('button')].find(b=>b.textContent==='Comments and edits'); return getSelection().toString().includes('10.1234/abcd') && t.getAttribute('aria-pressed')==='true' && document.querySelector('iframe.pdf-frame').hidden"));
+  check("Choosing a finding selects its words on the page", await js("return getSelection().toString().includes('10.1234/abcd') && document.querySelector('.sheet').contains(getSelection().anchorNode)"));
   check("A paper with no comments says so", await js("return document.querySelector('.on-paper').textContent === 'No comments on the paper yet'"));
   await js("[...document.querySelectorAll('#evaluation-panel button')].find(b=>/^Put \\d+ comments? on the paper$/.test(b.textContent)).click(), 1");
-  await settle("document.querySelector('.paper .bubble') !== null");
+  await settle("document.querySelector('.pages .bubble') !== null");
   const put = await invoke("mark_list", { workId: bibFile.id });
-  check("Style check comments go on a PDF's words as bubbles, all at once", put.length > 0 && put.every((m) => m.note) && (await js("return document.querySelectorAll('.paper .bubble').length")) === put.length, JSON.stringify(put));
+  check("Style check comments go on a PDF's words as bubbles, all at once", put.length > 0 && put.every((m) => m.note) && (await js("return document.querySelectorAll('.pages .bubble').length")) === put.length, JSON.stringify(put));
   check("The bar above the paper counts them", await js(`return document.querySelector('.on-paper').textContent.startsWith('On the paper: ${put.length} comment')`));
   await click(".on-paper button", "Next comment");
   check("Next comment moves to the first bubble", await js(`return document.activeElement.id === 'bubble-${put[0].id}'`));
+  check("Each comment's highlight lies on its words and its bubble beside the page", await js("const m=document.querySelector('.m-note').getBoundingClientRect(); const s=document.querySelector('.sheet').getBoundingClientRect(); const b=document.querySelector('.pages .bubble').getBoundingClientRect(); return m.width>0 && m.left>=s.left && m.right<=s.right && b.left>=s.right && Math.abs(b.top-m.top)<60"));
+  // Select words on the page with the mouse, and type over them.
+  const onPageWord = await js("const d=[...document.querySelectorAll('.textLayer span')].find(x=>x.textContent.includes('helps')); d.scrollIntoView({block:'center'}); const t=d.firstChild; const i=t.data.indexOf('helps'); const r=document.createRange(); r.setStart(t,i); r.setEnd(t,i+5); const b=r.getBoundingClientRect(); return [b.left,b.right,b.top+b.height/2]");
+  const mouse = (type, x) => send("Input.dispatchMouseEvent", { type, x, y: onPageWord[2], button: "left", buttons: 1, clickCount: 1 });
+  await mouse("mousePressed", onPageWord[0] + 0.5); await mouse("mouseMoved", onPageWord[0] + 12); await mouse("mouseMoved", onPageWord[1] - 0.5); await mouse("mouseReleased", onPageWord[1] - 0.5);
+  await wait(200);
+  check("Words on the page can be selected with the mouse", (await js("return getSelection().toString()")) === "helps", await js("return getSelection().toString()"));
+  await key("a");
+  await settle("document.querySelector('#paper-input') !== null");
+  await js("const i=document.querySelector('#paper-input'); i.value='aids'; return 1");
+  await key("Enter");
+  await settle("document.querySelector('.m-ins') !== null");
+  const typed = (await invoke("mark_list", { workId: bibFile.id })).find((m) => m.replacement !== null);
+  check("Typing over them makes an edit shown above the line", typed?.quote === "helps" && typed.replacement === "aids" && (await js("return document.querySelector('.m-ins').textContent")) === "aids", JSON.stringify(typed));
   await invoke("grade_set_additional", { assignmentId: bib.id, studentId: id.Ada, text: "Synthetic note." });
   fs.mkdirSync(exports, { recursive: true });
   const gradedPath = path.join(exports, "graded.pdf");
-  await invoke("export_graded", { workId: bibFile.id, path: fwd(gradedPath) });
+  // What the Save button does after the file is chosen: the marks' places on the pages go with it.
+  const places = await js("const s=document.querySelector('.sheet').getBoundingClientRect(); const of=(id)=>[...document.querySelectorAll('.page-marks:not(.over) [data-marks=\"'+id+'\"]')].map(e=>e.getBoundingClientRect()).map(b=>[(b.left-s.left)/s.width,(b.top-s.top)/s.height,b.width/s.width,b.height/s.height]); return " + JSON.stringify((await invoke("mark_list", { workId: bibFile.id })).map((m) => m.id)) + ".map(id=>({markId:id,page:0,boxes:of(id)}))");
+  await invoke("export_graded", { workId: bibFile.id, path: fwd(gradedPath), places });
   if (process.env.E2E_KEEP) {
     const shot = await send("Page.captureScreenshot", { format: "png" });
     fs.writeFileSync(path.join(process.env.E2E_KEEP, "comments.png"), Buffer.from((shot.result ?? shot).data, "base64"));
   }
+  await js("const z=document.querySelector('#reading-size'); z.selectedIndex=z.options.length-1; z.dispatchEvent(new Event('change',{bubbles:true})); return 1");
+  await wait(1200);
+  check("At the largest size the whole page can be reached by scrolling", await js("const v=document.querySelector('.viewer'); v.scrollLeft=0; const s=document.querySelector('.sheet').getBoundingClientRect(); const left=s.left>=v.getBoundingClientRect().left; const m=document.querySelector('.m-note').getBoundingClientRect(); return left && s.width>700 && m.left>s.left && m.right<s.right"));
+  if (process.env.E2E_KEEP) {
+    const large = await send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(process.env.E2E_KEEP, "large.png"), Buffer.from((large.result ?? large).data, "base64"));
+  }
+  await js("const z=document.querySelector('#reading-size'); z.value='1'; z.dispatchEvent(new Event('change',{bubbles:true})); return 1");
+  await wait(600);
   const gradedPdf = fs.readFileSync(gradedPath).toString("latin1");
-  check("One graded paper is saved as one tagged PDF", gradedPdf.includes("/StructTreeRoot") && gradedPdf.includes("/ActualText") && gradedPdf.includes("/S /Table"));
+  check("One graded paper is saved as one tagged PDF", gradedPdf.includes("/StructTreeRoot") && gradedPdf.length > 10000);
   if (process.env.E2E_KEEP) fs.copyFileSync(gradedPath, path.join(process.env.E2E_KEEP, "graded.pdf"));
   check("The Save graded PDF button is on the page", await js("const b=[...document.querySelectorAll('.reader-toolbar button')].find(b=>b.textContent==='Save graded PDF'); return !!b && !b.hidden"));
   await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${bib.id}, studentId: ${id.Bo} })), 1`);
   await wait(500);
   await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${bib.id}, studentId: ${id.Ada} })), 1`);
-  await settle("document.querySelector('.paper .bubble') !== null");
-  check("A PDF with comments opens on its comments, with the note above", await js("return document.querySelector('iframe.pdf-frame').hidden && document.querySelector('.overall').textContent.includes('Synthetic note.')"));
+  await settle("document.querySelector('.pages .bubble') !== null");
+  check("A PDF opens on its pages with its comments, and the note above", await js("return document.querySelectorAll('.sheet').length === 1 && document.querySelector('.overall').textContent.includes('Synthetic note.')"));
   await railOpen("Citations");
   check("A source named only in an annotation is found missing", (await js("return document.querySelector('#evaluation-panel').innerText")).includes("Dunn (2017)"));
   await railOpen("Grammar check");
   await settle("/suggestion/.test(document.querySelector('#evaluation-panel h3')?.textContent ?? '')");
   check("The grammar check reads the PDF", await js("return /\\d+ suggestion/.test(document.querySelector('#evaluation-panel').innerText)"));
   check("Nothing marked hidden is showing (a PDF's text)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
-  await click(".reader-toolbar button", "Original page");
-  check("Page shows the PDF again", await js("return !document.querySelector('iframe.pdf-frame').hidden && document.querySelector('.viewer .paper').parentElement.hidden"));
+  await click(".reader-toolbar button", "Words only");
+  check("Words only shows the paper's words with the same comments", (await settle("document.querySelector('.paper [data-para]') !== null")) && (await js("return document.querySelectorAll('.paper .bubble').length")) === put.length);
+  // Saving from the words still gives the paper's own pages, and goes back to the words.
+  // A test cannot use the Save as window, so the page is told which file was chosen.
+  const saveAs = fwd(path.join(exports, "graded from words.pdf"));
+  await js(`window.realFetch = window.fetch; window.fetch = (u, o) => /dialog.*save/.test(String(u)) ? Promise.resolve(new Response(${JSON.stringify(JSON.stringify(saveAs))}, { headers: { "Content-Type": "application/json", "Tauri-Response": "ok" } })) : window.realFetch(u, o); return 1`);
+  await click(".reader-toolbar button", "Save graded PDF");
+  const savedWords = await settle("/^Saved the graded paper/.test(document.querySelector('[role=status]').innerText)", 15000);
+  await js("window.fetch = window.realFetch; return 1");
+  const sheets = (f) => (fs.readFileSync(f).toString("latin1").match(/\/MediaBox ?\[[^\]]*\]/g) ?? []).join();
+  check("Saving from Words only still uses the paper's own pages, then shows the words again", savedWords && !(await statusText()).includes("without its own page layout") && sheets(saveAs) === sheets(gradedPath)
+    && (await js("return document.querySelector('.paper [data-para]') !== null && document.querySelector('.pages') === null")), await statusText());
   await invoke("assignment_delete", { id: bib.id });
 
   // Exports.

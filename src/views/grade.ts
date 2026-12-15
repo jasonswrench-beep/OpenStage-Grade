@@ -9,6 +9,7 @@ import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches,
 import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, icon, pickSave, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
+import { openPages, type Pages } from "./pages.ts";
 import { createPaper, type Paper, type Sel } from "./paper.ts";
 
 interface Row {
@@ -34,6 +35,8 @@ type ToolId = "rubric" | "comments" | "grammar" | "patterns" | "apa" | "style" |
 let openTool: ToolId | null = null;
 /** Reading size of the student's work, as a share of the text size. */
 let readingScale = 1;
+/** Whether papers are shown as their words alone rather than their own pages; kept while moving between students in this session. */
+let wordsAlone = false;
 /** Citation checks: the APA findings that match in-text citations and reference entries in both directions. */
 const CITATION_RULES = new Set([
   "cite.missing-reference", "cite.reference-mismatch", "refs.uncited", "refs.missing-list",
@@ -511,8 +514,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   let patternsFor: number | null = null;
   let currentWork: WorkFile | null = mine[0] ?? null;
   let currentView: View | null = null;
-  /** For a PDF: shows its page or its text, where a suggestion can be pointed at. */
-  let pdfView: { show: (text: boolean) => Promise<void> } | null = null;
+  /** For a paper with pages of its own: shows those pages, or its words alone. */
+  let pageView: { show: (words: boolean) => Promise<void> } | null = null;
+  /** Done when the pages of the paper shown are ready, or known not to be available. */
+  let pagesReady: Promise<void> = Promise.resolve();
   const isPdf = () => (currentView?.kind === "file" || currentView?.kind === "data") && currentView.mime === "application/pdf";
   /** Whether the checks can read the file shown. */
   const readable = () => currentView?.kind === "text" || isPdf();
@@ -582,24 +587,19 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     onPaper.hidden = !paper;
     onPaper.replaceChildren(
       h("span", {}, any ? `On the paper: ${s(n.comments, "comment")}, ${s(n.edits, "edit")}` : "No comments on the paper yet"),
-      any ? h("button", { type: "button", class: "small", onclick: () => void step(-1) }, "Previous comment") : "",
-      any ? h("button", { type: "button", class: "small", onclick: () => void step(1) }, "Next comment") : "",
+      any ? h("button", { type: "button", class: "small", onclick: () => step(-1) }, "Previous comment") : "",
+      any ? h("button", { type: "button", class: "small", onclick: () => step(1) }, "Next comment") : "",
     );
   }
-  const step = async (by: 1 | -1) => {
-    await toComments();
-    paper?.step(by);
-  };
-  /** A PDF's page cannot hold comments, so its words are brought up before anything is put on them. */
-  const toComments = async () => {
-    if (pdfView) await pdfView.show(true);
-  };
-  function openPaper(w: WorkFile, paragraphs: Para[], marks: Mark[]): Paper {
+  const step = (by: 1 | -1) => paper?.step(by);
+  function openPaper(w: WorkFile, paragraphs: Para[], marks: Mark[], pages: Pages | null = null): Paper {
     return createPaper({
       workId: w.id,
       paragraphs,
       marks,
       viewer,
+      pages,
+      scale: () => readingScale,
       findCode: (code) => library.find((c) => c.code.toLowerCase() === code) ?? byCatalogId(code) ?? forFinding(code),
       onSelect: (sel) => {
         toPaper = sel;
@@ -613,12 +613,14 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
     player = null;
+    paper?.close();
     paper = null;
     toPaper = null;
     paperTools.hidden = true;
-    pdfTools.hidden = true;
+    pageTools.hidden = true;
     onPaper.hidden = true;
-    pdfView = null;
+    pageView = null;
+    pagesReady = Promise.resolve();
     findings = null;
     grammarFor = null;
     grammarOut.replaceChildren();
@@ -644,9 +646,17 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         const marks = await api.markList(w.id);
         if (currentWork?.id !== w.id) return;
         paper = openPaper(w, v.paragraphs, marks);
-        viewer.replaceChildren(overall, paper.el);
+        const holder = h("div", {}, paper.el);
+        const note = h("p", { class: "hint", "aria-live": "polite" });
+        viewer.replaceChildren(overall, note, holder);
         paperTools.hidden = false;
         drawOverall();
+        if (/\.docx$/i.test(w.originalName)) {
+          // Word takes a few seconds, so the words can be read meanwhile.
+          note.textContent = "Word is getting this paper's own pages ready. Its words are shown until then.";
+          pagesReady = showPages(w, v.paragraphs, holder, note);
+          void pagesReady.then(getNextReady);
+        } else note.remove();
       } else if ((v.kind === "file" || v.kind === "stream") && /^(audio|video)\//.test(v.mime)) {
         const src = v.kind === "file" ? convertFileSrc(v.path) : convertFileSrc(v.token, "osgmedia");
         const label = fileLabel(w, mine.indexOf(w));
@@ -677,40 +687,21 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         }
         const label = fileLabel(w, mine.indexOf(w));
         if (v.mime !== "application/pdf") return viewer.replaceChildren(h("img", { src, alt: `${label}, submitted image` }));
-        const page = h("iframe", { src, title: `${label}, PDF`, class: "pdf-frame" });
-        const text = h("div", { hidden: true });
-        // Closed at first, so the page as it was handed in is what shows.
-        overall.open = false;
-        viewer.replaceChildren(overall, page, text);
-        pdfTools.hidden = false;
-        paperTools.hidden = false;
-        pdfView = {
-          show: async (asText) => {
-            page.hidden = asText;
-            text.hidden = !asText;
-            pdfPage.setAttribute("aria-pressed", String(!asText));
-            pdfText.setAttribute("aria-pressed", String(asText));
-          },
-        };
-        let marked: Paper | null = null;
+        const holder = h("div", {});
+        const note = h("p", { class: "hint", "aria-live": "polite" }, "Opening the paper's pages…");
+        viewer.replaceChildren(overall, note, holder);
+        drawOverall();
+        let paragraphs: Para[] = [];
+        let scan = "";
         try {
-          const [paragraphs, marks] = await Promise.all([api.workText(w.id), api.markList(w.id)]);
-          // Another file may have been opened meanwhile.
-          if (currentWork?.id !== w.id) return;
-          marked = paper = openPaper(w, paragraphs, marks);
-          text.replaceChildren(h("p", { class: "hint" }, "The PDF's words, where comments and edits go. Layout and pictures are not shown here; Original page shows the work as it was handed in."), paper.el);
-          drawOverall();
+          paragraphs = await api.workText(w.id);
         } catch (e) {
-          // A scan has no words to comment on; its page is still shown.
-          if (currentWork?.id !== w.id) return;
-          text.replaceChildren(h("p", { class: "notice" }, String(e)));
-          paperTools.hidden = true;
-          drawOverall();
+          // A scan has no words to comment on; its pages are still shown.
+          scan = String(e);
         }
-        pdfPage.setAttribute("aria-pressed", "true");
-        pdfText.setAttribute("aria-pressed", "false");
-        // The page as it was handed in shows first, unless there are comments or edits on the paper, which it cannot show.
-        if (marked?.counts().comments || marked?.counts().edits) await pdfView.show(true);
+        if (currentWork?.id !== w.id) return;
+        pagesReady = showPages(w, paragraphs, holder, note, scan);
+        await pagesReady;
       } else viewer.replaceChildren(h("p", { class: "notice" }, v.kind === "unsupported" ? v.message : "This file cannot be shown here."));
     } catch (e) {
       viewer.replaceChildren(h("p", { class: "notice" }, String(e)));
@@ -719,12 +710,72 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }
   }
 
-  function highlight(f: Finding): void {
-    // A PDF's page cannot be marked, so the passage is shown in its text.
-    if (pdfView) void pdfView.show(true).then(() => mark(f)).catch(fail);
-    else mark(f);
+  /** Shows the paper's own pages, exactly as they were handed in, with the comments and edits on them. Its words alone stay one button away.
+   * When the pages cannot be shown, the words are, and the reason is given. `scan` says why a PDF has no words to mark. */
+  async function showPages(w: WorkFile, paragraphs: Para[], holder: HTMLElement, note: HTMLElement, scan = ""): Promise<void> {
+    const here = () => currentWork?.id === w.id && holder.isConnected;
+    let data: ArrayBuffer | null = null;
+    let words: boolean | null = null;
+    const show = async (asWords: boolean) => {
+      if (!asWords) data ??= await api.workPages(w.id);
+      // Never swap the paper from under a comment being typed.
+      while (here() && paper?.busy()) await new Promise((r) => setTimeout(r, 400));
+      const marks = await api.markList(w.id);
+      if (!here()) return;
+      const pages = asWords ? null : await openPages(data!.slice(0), paragraphs);
+      if (!here()) return pages?.close();
+      paper?.close();
+      toPaper = null;
+      drawTarget();
+      words = asWords;
+      paper = openPaper(w, paragraphs, marks, pages);
+      holder.replaceChildren(paper.el);
+      paperTools.hidden = scan !== "";
+      pageTools.hidden = scan !== "";
+      wholePages.setAttribute("aria-pressed", String(!asWords));
+      wordsOnly.setAttribute("aria-pressed", String(asWords));
+      note.className = "hint";
+      note.textContent = scan || (asWords ? "The paper's words alone. Fonts, spacing and page layout are not shown here; Pages shows the paper as it was handed in." : "");
+      note.hidden = !note.textContent;
+      drawOverall();
+    };
+    try {
+      await show(wordsAlone && !scan);
+      if (!here()) return;
+      pageView = { show: async (asWords) => {
+        if (asWords === words) return;
+        await show(asWords);
+        wordsAlone = asWords;
+      } };
+    } catch (e) {
+      if (!here()) return;
+      if (!paper && paragraphs.length) {
+        paper = openPaper(w, paragraphs, await api.markList(w.id));
+        holder.replaceChildren(paper.el);
+        paperTools.hidden = false;
+        drawOverall();
+      }
+      note.hidden = false;
+      note.className = "notice";
+      note.textContent = `${String(e).replace(/^Error: /, "")} The paper's words are shown instead, without its fonts, spacing and page layout. Open the file in its own program to judge its formatting.`;
+    }
   }
-  function mark(f: Finding): void {
+
+  /** While this paper is read, Word gets the next students' papers ready, one at a time, so they open at once. */
+  let gettingReady = false;
+  async function getNextReady(): Promise<void> {
+    if (gettingReady || wordsAlone) return;
+    gettingReady = true;
+    const next = students.slice(index + 1, index + 21).flatMap((s) => files.filter((f) => f.studentId === s.id && /\.docx$/i.test(f.originalName)));
+    let failed = 0;
+    for (const f of next) {
+      // Another student's page does this for itself.
+      if (!viewer.isConnected || failed > 1) return;
+      await api.workPagesReady(f.id).catch(() => failed++);
+    }
+  }
+
+  function highlight(f: Finding): void {
     // The passage is selected, so a comment chosen next goes on it.
     if (!paper || f.paragraph === null) return;
     paper.show(f.paragraph, f.start, f.end);
@@ -759,7 +810,6 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       if (!paper) return;
       b.disabled = true;
       try {
-        await toComments();
         const added = await paper.placeAll(ready);
         status(added ? `Put ${n(added, "comment")} on the paper. Read each one, and delete any you do not agree with.` : "Those comments are already on the paper.");
       } catch (e) {
@@ -1093,12 +1143,12 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   }
   const fileName = h("span", { class: "filename" });
   const paperTools = h("span", { class: "paper-tools", hidden: true },
-    h("button", { type: "button", class: "small with-icon", title: "Ctrl+Alt+M", onclick: () => void toComments().then(() => paper?.openComment()) }, icon("nav-comments"), "Comment"),
-    h("button", { type: "button", class: "small with-icon", title: "Select words and type, or press Delete", onclick: () => void toComments().then(() => paper?.openEdit()) }, icon("edit"), "Edit"),
+    h("button", { type: "button", class: "small with-icon", title: "Ctrl+Alt+M", onclick: () => paper?.openComment() }, icon("nav-comments"), "Comment"),
+    h("button", { type: "button", class: "small with-icon", title: "Select words and type, or press Delete", onclick: () => paper?.openEdit() }, icon("edit"), "Edit"),
   );
-  const pdfPage = h("button", { type: "button", class: "small", "aria-pressed": "true", onclick: () => void pdfView?.show(false) }, "Original page");
-  const pdfText = h("button", { type: "button", class: "small", "aria-pressed": "false", onclick: () => void pdfView?.show(true).catch(fail) }, "Comments and edits");
-  const pdfTools = h("span", { class: "paper-tools", hidden: true, role: "group", "aria-label": "Show the PDF as" }, pdfPage, pdfText);
+  const wholePages = h("button", { type: "button", class: "small", "aria-pressed": "true", title: "The paper as it was handed in", onclick: () => void pageView?.show(false).catch(fail) }, "Pages");
+  const wordsOnly = h("button", { type: "button", class: "small", "aria-pressed": "false", title: "The paper's words, which can be made larger without scrolling sideways", onclick: () => void pageView?.show(true).catch(fail) }, "Words only");
+  const pageTools = h("span", { class: "paper-tools", hidden: true, role: "group", "aria-label": "Show the paper as" }, wholePages, wordsOnly);
   const fileTabs = mine.length > 1
     ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", "data-work": String(w.id), "aria-pressed": "false", onclick: async () => { await showWork(w); checkShown(); } }, fileLabel(w, i))))
     : null;
@@ -1106,6 +1156,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   sizePick.addEventListener("change", () => {
     readingScale = Number(sizePick.value);
     viewer.style.setProperty("--reading-scale", sizePick.value);
+    paper?.fit();
   });
   /** Saves the paper shown, graded, as one PDF. */
   const saveGraded = h("button", { type: "button", class: "small", hidden: true, title: "The paper with its comments and edits, the rubric and the note, in one PDF", onclick: async () => {
@@ -1117,14 +1168,27 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       const path = await pickSave("Save this graded paper as a PDF", name, ["pdf"]);
       if (!path) return;
       status("Writing the PDF…");
-      await api.exportGraded(w.id, path);
-      status(`Saved the graded paper: ${path}`);
+      await pagesReady;
+      if (currentWork !== w) return status("Another paper is open now, so the PDF was not saved.");
+      // The PDF is always made from the paper's own pages when there are any, whichever way the paper is being read.
+      const alone = wordsAlone;
+      if (pageView && !paper?.places()) {
+        await pageView.show(false);
+        paper?.fit();
+      }
+      const places = paper?.places() ?? null;
+      try {
+        await api.exportGraded(w.id, path, places);
+      } finally {
+        if (alone && currentWork === w) await pageView?.show(true);
+      }
+      status(places ? `Saved the graded paper: ${path}` : `Saved the graded paper, as words without its own page layout: ${path}`);
     } catch (e) {
       fail(e);
     }
   } }, "Save graded PDF");
   const workArea = h("section", { class: "work-viewer", "aria-label": "Student work" },
-    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pdfTools, onPaper, h("span", { class: "reader-end" }, saveGraded, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
+    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pageTools, onPaper, h("span", { class: "reader-end" }, saveGraded, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
     viewer,
   );
 

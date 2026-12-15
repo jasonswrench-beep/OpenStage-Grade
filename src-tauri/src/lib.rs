@@ -14,6 +14,7 @@ pub mod patterns;
 pub mod incoming;
 pub mod media;
 pub mod office;
+pub mod pages;
 pub mod pdf;
 pub mod pdf_text;
 pub mod privacy;

@@ -6,7 +6,7 @@
 
 use crate::project::{err, Mark, Result};
 use crate::work::Para;
-use pdf_writer::types::{ArtifactType, CidFontType, FontFlags, StructRole, SystemInfo, UnicodeCmap};
+use pdf_writer::types::{ArtifactType, BlendMode, CidFontType, FontFlags, StructRole, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -232,6 +232,10 @@ enum Op {
     Text { x: f32, y: f32, font: F, size: f32, glyphs: Vec<u16>, color: (f32, f32, f32) },
     BeginTag { mcid: i32 },
     BeginArtifact,
+    /// Colour laid over a page so the words under it still show.
+    Shade { x: f32, y: f32, w: f32, h: f32, color: (f32, f32, f32) },
+    /// One of the student's own pages, with its lower left corner this far up.
+    Picture { index: usize, y: f32 },
     /// A stretch that says something other than its letters do, such as struck-through words, with what a screen reader should say.
     BeginSaid { text: String },
     End,
@@ -247,9 +251,12 @@ struct Elem {
     parent: Option<usize>,
     kids: Vec<Kid>,
     header_scope: bool,
+    /// What a screen reader says in place of what is drawn.
+    actual: Option<String>,
 }
 
 struct Page {
+    size: (f32, f32),
     ops: Vec<Op>,
     /// For each marked-content id on the page, the structure element it belongs to.
     mc_parent: Vec<usize>,
@@ -273,8 +280,12 @@ impl<'t> Builder<'t> {
     }
 
     fn new_page(&mut self) {
-        self.pages.push(Page { ops: Vec::new(), mc_parent: Vec::new() });
-        self.y = self.t.page.height - self.t.page.margin;
+        self.new_page_of((self.t.page.width, self.t.page.height));
+    }
+
+    fn new_page_of(&mut self, size: (f32, f32)) {
+        self.pages.push(Page { size, ops: Vec::new(), mc_parent: Vec::new() });
+        self.y = size.1 - self.t.page.margin;
     }
 
     fn page(&mut self) -> &mut Page {
@@ -282,7 +293,7 @@ impl<'t> Builder<'t> {
     }
 
     fn elem(&mut self, role: StructRole, parent: usize) -> usize {
-        self.elems.push(Elem { role, parent: Some(parent), kids: Vec::new(), header_scope: false });
+        self.elems.push(Elem { role, parent: Some(parent), kids: Vec::new(), header_scope: false, actual: None });
         let i = self.elems.len() - 1;
         self.elems[parent].kids.push(Kid::Elem(i));
         i
@@ -673,9 +684,144 @@ impl Margin {
     }
 }
 
+/// The paper's marks in reading order, each with the number of its comment if it has one.
+fn numbered(marks: &[Mark]) -> Vec<(&Mark, Option<usize>)> {
+    let mut marks: Vec<&Mark> = marks.iter().collect();
+    marks.sort_by_key(|m| (m.paragraph, m.start, m.end, m.id));
+    let mut n = 0;
+    marks
+        .into_iter()
+        .map(|m| {
+            (m, (!m.note.trim().is_empty()).then(|| {
+                n += 1;
+                n
+            }))
+        })
+        .collect()
+}
+
+const DELETED: &str = "#A61B1B";
+const INSERTED: &str = "#0B5C2E";
+
+/// The student's own pages, each with a margin added on the right for the comments.
+fn layout_pages(b: &mut Builder, pages: &[OwnPage], marks: &[Mark], places: &[Place], form: &Form, parent: usize) {
+    const MARGIN: f32 = 230.0;
+    let t = b.t;
+    let small = t.sizes.small + 0.5;
+    let marks = numbered(marks);
+    let edits = marks.iter().filter(|(m, _)| m.replacement.is_some()).count();
+    let comments = marks.iter().filter(|(_, n)| n.is_some()).count();
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    // A mark whose words could not be found on a page goes with the mark before it.
+    let mut at = 0;
+    let marks: Vec<(&Mark, Option<usize>, usize, Option<&Place>)> = marks
+        .into_iter()
+        .map(|(m, n)| {
+            let p = places.iter().find(|p| Some(p.mark_id) == m.id && p.page < pages.len() && !p.boxes.is_empty());
+            at = p.map_or(at, |p| p.page);
+            (m, n, at, p)
+        })
+        .collect();
+    for (i, page) in pages.iter().enumerate() {
+        let (w, h) = page.size;
+        let height = h.max(300.0);
+        let size = (w + MARGIN, height);
+        b.new_page_of(size);
+        let base = height - h;
+        let mut margin = Margin { x: w + 16.0, width: MARGIN - 28.0, y: height - 24.0, waiting: Default::default() };
+        if i == 0 {
+            let h1 = b.elem(StructRole::H1, parent);
+            let title = format!("{}: {}", form.student, form.assignment);
+            let mut lines: Vec<(String, F, usize, bool)> = b.wrap(&title, F::Bold, small, margin.width).into_iter().map(|l| (l, F::Bold, h1, false)).collect();
+            let p = b.elem(StructRole::P, parent);
+            let about = format!("{} and {} on the paper. The rubric and the note to the student follow it.", count(comments, "comment"), count(edits, "edit"));
+            lines.extend(b.wrap(&about, F::Regular, small, margin.width).into_iter().map(|l| (l, F::Regular, p, false)));
+            lines.last_mut().expect("a line").3 = true;
+            margin.waiting.extend(lines);
+            margin.draw(b);
+        }
+        let e = b.elem(StructRole::P, parent);
+        let words = page.words.split_whitespace().collect::<Vec<_>>().join(" ");
+        b.elems[e].actual = Some(if words.is_empty() { format!("Page {} of the paper, with no words that can be read aloud.", i + 1) } else { format!("Page {} of the paper: {words}", i + 1) });
+        b.tag(e);
+        b.page().ops.push(Op::Picture { index: i, y: base });
+        b.end();
+        let here: Vec<_> = marks.iter().filter(|x| x.2 == i).collect();
+        let boxes = |p: Option<&Place>| -> Vec<(f32, f32, f32, f32)> { p.map(|p| p.boxes.iter().map(|r| (r[0] * w, base + h - (r[1] + r[3]) * h, r[2] * w, r[3] * h)).collect()).unwrap_or_default() };
+        let (shade, deleted, inserted, text) = (rgb("#FFE58A"), rgb(DELETED), rgb(INSERTED), rgb(&t.colors.text));
+        b.artifact(|b| {
+            // A passage that runs over from the page before is marked here too.
+            for p in places.iter().filter(|p| p.page == i) {
+                let Some((m, n, _, _)) = marks.iter().find(|x| x.0.id == Some(p.mark_id)) else { continue };
+                for (x, y, w, h) in boxes(Some(p)) {
+                    if n.is_some() {
+                        b.page().ops.push(Op::Shade { x, y, w: w.max(1.5), h, color: shade });
+                    }
+                    if m.replacement.is_some() && m.end > m.start {
+                        b.page().ops.push(Op::Line { x1: x, y1: y + h * 0.42, x2: x + w, y2: y + h * 0.42, color: deleted });
+                    }
+                }
+            }
+        });
+        for (m, n, _, p) in &here {
+            let spots = boxes(*p);
+            if let (Some(new), Some((x, y, w0, h0))) = (&m.replacement, spots.first().copied()) {
+                let e = b.elem(StructRole::P, parent);
+                b.elems[e].actual = Some(match (m.quote.is_empty(), new.is_empty()) {
+                    (true, _) => format!("Edit: inserted \u{201c}{new}\u{201d}."),
+                    (_, true) => format!("Edit: deleted \u{201c}{}\u{201d}.", m.quote),
+                    _ => format!("Edit: changed \u{201c}{}\u{201d} to \u{201c}{new}\u{201d}.", m.quote),
+                });
+                // New words go above the line, as in marking by hand; a short stroke shows where they belong.
+                let size = (h0 * 0.62).clamp(6.0, 9.0);
+                b.tag(e);
+                let sx = if m.start == m.end { x } else { x + w0 };
+                b.page().ops.push(Op::Line { x1: sx, y1: y, x2: sx, y2: y + h0, color: if new.is_empty() { deleted } else { inserted } });
+                if !new.is_empty() {
+                    let width = b.font(F::Bold).width(new, size);
+                    let x = x.min(w - width - 2.0).max(2.0);
+                    b.text(x, y + h0 + 0.5, F::Bold, size, new, inserted);
+                    b.page().ops.push(Op::Line { x1: x, y1: y + h0 - 0.8, x2: x + width, y2: y + h0 - 0.8, color: inserted });
+                }
+                b.end();
+            }
+            let Some(n) = n else { continue };
+            if let Some((x, y, w0, h0)) = spots.last().copied() {
+                b.artifact(|b| b.text((x + w0 - 4.0).min(w - 14.0), y + h0 - 0.5, F::Bold, 6.5, &format!("[{n}]"), text));
+            }
+            let e = b.elem(StructRole::P, parent);
+            let head = if spots.is_empty() && !m.quote.is_empty() { format!("Comment {n}, on \u{201c}{}\u{201d}", m.quote.chars().take(60).collect::<String>()) } else { format!("Comment {n}") };
+            let mut lines: Vec<(String, F, usize, bool)> = b.wrap(&head, F::Bold, small, margin.width).into_iter().map(|l| (l, F::Bold, e, false)).collect();
+            lines.extend(b.wrap(&m.note, F::Regular, small, margin.width).into_iter().map(|l| (l, F::Regular, e, false)));
+            lines.last_mut().expect("a heading").3 = true;
+            if margin.waiting.is_empty() {
+                if let Some((_, y, _, h0)) = spots.first() {
+                    margin.y = margin.y.min(y + h0 + 2.0);
+                }
+            }
+            margin.waiting.extend(lines);
+            margin.draw(b);
+        }
+        // More comments than fit beside the page go on a page of their own, in columns.
+        while !margin.waiting.is_empty() {
+            b.new_page_of(size);
+            let head = b.elem(StructRole::P, parent);
+            let top = height - t.page.margin;
+            b.tag(head);
+            b.text(t.page.margin, top - small, F::Bold, small, &format!("Comments on page {}, continued", i + 1), text);
+            b.end();
+            let mut x = t.page.margin + 7.0;
+            while x + margin.width <= size.0 - 12.0 && !margin.waiting.is_empty() {
+                margin.x = x;
+                margin.y = top - small * 3.0;
+                margin.draw(b);
+                x += margin.width + 22.0;
+            }
+        }
+    }
+}
+
 fn layout_paper(b: &mut Builder, paper: &MarkedPaper, form: &Form, parent: usize) {
-    const DELETED: &str = "#A61B1B";
-    const INSERTED: &str = "#0B5C2E";
     let t = b.t;
     b.new_page();
     let (x0, size) = (t.page.margin, t.sizes.body + 0.5);
@@ -691,23 +837,12 @@ fn layout_paper(b: &mut Builder, paper: &MarkedPaper, form: &Form, parent: usize
     b.text(x0 + t.sizes.padding * 2.0, top - th + t.sizes.padding + t.sizes.title * 0.3, F::Bold, t.sizes.title, &format!("{}: {}", form.student, form.assignment), rgb(&t.colors.band_text));
     b.end();
     b.y = top - th - t.sizes.padding * 2.0;
-    let mut marks: Vec<&Mark> = paper.marks.iter().collect();
-    marks.sort_by_key(|m| (m.paragraph, m.start, m.end, m.id));
-    let mut n = 0;
-    let marks: Vec<(&Mark, Option<usize>)> = marks
-        .into_iter()
-        .map(|m| {
-            (m, (!m.note.trim().is_empty()).then(|| {
-                n += 1;
-                n
-            }))
-        })
-        .collect();
+    let marks = numbered(&paper.marks);
     let edits = marks.iter().filter(|(m, _)| m.replacement.is_some()).count();
     let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
     let about = format!(
         "{} and {} on the paper. Numbers in brackets lead to the comments beside the text.{} The rubric and the note to the student follow the paper.{}",
-        count(n, "comment"),
+        count(marks.iter().filter(|(_, n)| n.is_some()).count(), "comment"),
         count(edits, "edit"),
         if edits > 0 { " Words taken out are struck through and words put in are underlined." } else { "" },
         if paper.about.is_empty() { String::new() } else { format!(" {}", paper.about) },
@@ -932,30 +1067,166 @@ fn xmp(title: &str, lang: &str) -> Vec<u8> {
 
 /// Lays out and writes one PDF holding the given forms, each starting on a new page.
 pub fn render(template: &Template, forms: &[Form], title: &str) -> Result<Vec<u8>> {
-    write(template, title, |b| {
+    let (bytes, _) = write(template, title, 0, |b| {
         for form in forms {
             let parent = if forms.len() > 1 { b.elem(StructRole::Sect, 0) } else { 0 };
             layout_form(b, form, parent);
         }
-    })
+    })?;
+    Ok(bytes)
 }
 
 /// One graded paper in one PDF: the paper's words with the comments beside them and the edits shown in place, then the grading form
 /// and the note to the student.
 pub fn render_graded(template: &Template, paper: &MarkedPaper, form: &Form, title: &str) -> Result<Vec<u8>> {
-    write(template, title, |b| {
+    let (bytes, _) = write(template, title, 0, |b| {
         let sect = b.elem(StructRole::Sect, 0);
         layout_paper(b, paper, form, sect);
         let sect = b.elem(StructRole::Sect, 0);
         layout_form(b, form, sect);
-    })
+    })?;
+    Ok(bytes)
 }
 
-fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) -> Result<Vec<u8>> {
+/// One graded paper in one PDF, on the student's own pages: each page exactly as it was handed in, with the comments beside it and the
+/// edits marked on it, then the grading form and the note to the student.
+pub fn render_on_pages(template: &Template, own: &[u8], marks: &[Mark], places: &[Place], form: &Form, title: &str) -> Result<Vec<u8>> {
+    let bad = |e: lopdf::Error| format!("The paper's own pages could not be used: {e}");
+    let mut src = lopdf::Document::load_mem(own).map_err(bad)?;
+    if src.is_encrypted() {
+        src.decrypt("").map_err(bad)?;
+    }
+    let words = pdf_extract::extract_text_from_mem_by_pages(own).unwrap_or_default();
+    let mut pages = Vec::new();
+    for (i, id) in src.get_pages().into_values().enumerate() {
+        pages.push(OwnPage::read(&src, id, words.get(i).cloned().unwrap_or_default())?);
+    }
+    if pages.is_empty() {
+        return Err("The paper has no pages.".into());
+    }
+    let (bytes, held) = write(template, title, pages.len(), |b| {
+        let sect = b.elem(StructRole::Sect, 0);
+        layout_pages(b, &pages, marks, places, form, sect);
+        let sect = b.elem(StructRole::Sect, 0);
+        layout_form(b, form, sect);
+    })?;
+    let mut out = lopdf::Document::load_mem(&bytes).map_err(bad)?;
+    // The paper's objects are numbered after the form's, so the two sets do not meet.
+    let shift = out.max_id + 1;
+    for ((n, gen), obj) in std::mem::take(&mut src.objects) {
+        out.objects.insert((n + shift, gen), moved(&obj, shift));
+    }
+    out.max_id = out.objects.keys().map(|k| k.0).max().unwrap_or(shift);
+    for (page, n) in pages.into_iter().zip(held) {
+        let name = |v: &[u8]| lopdf::Object::Name(v.to_vec());
+        let numbers = |v: &[f32]| lopdf::Object::Array(v.iter().map(|x| lopdf::Object::Real(*x)).collect());
+        let mut d = lopdf::Dictionary::new();
+        d.set("Type", name(b"XObject"));
+        d.set("Subtype", name(b"Form"));
+        d.set("BBox", numbers(&page.bbox));
+        d.set("Matrix", numbers(&page.matrix));
+        d.set("Resources", moved(&page.resources, shift));
+        // Keeps a page's own see-through colours apart from what is drawn over it.
+        let mut g = lopdf::Dictionary::new();
+        g.set("S", name(b"Transparency"));
+        d.set("Group", lopdf::Object::Dictionary(g));
+        let mut s = lopdf::Stream::new(d, page.content);
+        let _ = s.compress();
+        out.objects.insert((n, 0), lopdf::Object::Stream(s));
+    }
+    out.prune_objects();
+    let mut done = Vec::new();
+    out.save_to(&mut done).map_err(|e| format!("The PDF could not be written: {e}"))?;
+    Ok(done)
+}
+
+/// The same object with every reference in it moved on by `shift`.
+fn moved(o: &lopdf::Object, shift: u32) -> lopdf::Object {
+    use lopdf::Object;
+    let dict = |d: &lopdf::Dictionary| {
+        let mut n = lopdf::Dictionary::new();
+        for (k, v) in d.iter() {
+            n.set(k.clone(), moved(v, shift));
+        }
+        n
+    };
+    match o {
+        Object::Reference((n, g)) => Object::Reference((n + shift, *g)),
+        Object::Array(a) => Object::Array(a.iter().map(|x| moved(x, shift)).collect()),
+        Object::Dictionary(d) => Object::Dictionary(dict(d)),
+        Object::Stream(s) => {
+            let mut s = s.clone();
+            s.dict = dict(&s.dict);
+            Object::Stream(s)
+        }
+        x => x.clone(),
+    }
+}
+
+/// Where one mark stands: boxes on a page, as shares of the page's width and height from its top left corner.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Place {
+    pub mark_id: i64,
+    pub page: usize,
+    pub boxes: Vec<[f32; 4]>,
+}
+
+/// One of the student's pages: its size as seen, and what is needed to draw it.
+struct OwnPage {
+    size: (f32, f32),
+    bbox: [f32; 4],
+    matrix: [f32; 6],
+    resources: lopdf::Object,
+    content: Vec<u8>,
+    words: String,
+}
+
+impl OwnPage {
+    fn read(doc: &lopdf::Document, id: lopdf::ObjectId, words: String) -> Result<OwnPage> {
+        // A page takes what it does not say itself from the groups it is in.
+        let find = |key: &[u8]| -> Option<lopdf::Object> {
+            let mut at = id;
+            for _ in 0..40 {
+                let d = doc.get_dictionary(at).ok()?;
+                if let Ok(v) = d.get(key) {
+                    return doc.dereference(v).ok().map(|(_, o)| o.clone());
+                }
+                at = d.get(b"Parent").ok()?.as_reference().ok()?;
+            }
+            None
+        };
+        let rect = |key: &[u8]| -> Option<[f32; 4]> {
+            let a = find(key)?;
+            let v: Vec<f32> = a.as_array().ok()?.iter().filter_map(|x| doc.dereference(x).ok().and_then(|(_, o)| o.as_float().ok())).collect();
+            (v.len() == 4).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
+        };
+        let media = rect(b"MediaBox").unwrap_or([0.0, 0.0, 612.0, 792.0]);
+        let b = match rect(b"CropBox") {
+            Some(c) => [c[0].max(media[0]), c[1].max(media[1]), c[2].min(media[2]), c[3].min(media[3])],
+            None => media,
+        };
+        let b = if b[2] - b[0] > 1.0 && b[3] - b[1] > 1.0 { b } else { media };
+        let (w, h) = (b[2] - b[0], b[3] - b[1]);
+        let turn = find(b"Rotate").and_then(|o| o.as_i64().ok()).unwrap_or(0).rem_euclid(360);
+        let (size, matrix) = match turn {
+            90 => ((h, w), [0.0, -1.0, 1.0, 0.0, -b[1], b[2]]),
+            180 => ((w, h), [-1.0, 0.0, 0.0, -1.0, b[2], b[3]]),
+            270 => ((h, w), [0.0, 1.0, -1.0, 0.0, b[3], -b[0]]),
+            _ => ((w, h), [1.0, 0.0, 0.0, 1.0, -b[0], -b[1]]),
+        };
+        let content = doc.get_page_content(id).map_err(|e| format!("A page of the paper could not be read: {e}"))?;
+        let resources = find(b"Resources").unwrap_or_else(|| lopdf::Object::Dictionary(Default::default()));
+        Ok(OwnPage { size, bbox: b, matrix, resources, content, words })
+    }
+}
+
+/// Writes the file, with room held for `own_pages` of the student's pages. Returns the numbers of the objects that hold them.
+fn write(template: &Template, title: &str, own_pages: usize, layout: impl FnOnce(&mut Builder)) -> Result<(Vec<u8>, Vec<u32>)> {
     let regular = find_font(&template.fonts.regular).ok_or("No usable font was found on this computer for the PDF form. The template lists the fonts it looks for.")?;
     let bold = find_font(&template.fonts.bold).unwrap_or_else(|| regular.clone());
     let mut b = Builder { t: template, regular: FontData::load(regular)?, bold: FontData::load(bold)?, pages: Vec::new(), elems: Vec::new(), y: 0.0 };
-    b.elems.push(Elem { role: StructRole::Document, parent: None, kids: Vec::new(), header_scope: false });
+    b.elems.push(Elem { role: StructRole::Document, parent: None, kids: Vec::new(), header_scope: false, actual: None });
     layout(&mut b);
 
     let mut pdf = Pdf::new();
@@ -975,6 +1246,14 @@ fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) ->
     let parent_arrays: Vec<Ref> = b.pages.iter().map(|_| next()).collect();
     let reg = embed(&mut pdf, &mut next, &b.regular)?;
     let bld = embed(&mut pdf, &mut next, &b.bold)?;
+
+    let over = next();
+    pdf.ext_graphics(over).blend_mode(BlendMode::Multiply);
+    // Places held for the student's own pages, filled in once the file is written.
+    let pictures: Vec<Ref> = (0..own_pages).map(|_| next()).collect();
+    for r in &pictures {
+        pdf.form_xobject(*r, b"").bbox(Rect::new(0.0, 0.0, 1.0, 1.0));
+    }
 
     let mut cat = pdf.catalog(catalog);
     cat.pages(page_tree).lang(TextStr(&template.lang)).metadata(meta);
@@ -1013,6 +1292,12 @@ fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) ->
                 Op::BeginArtifact => {
                     c.begin_marked_content_with_properties(Name(b"Artifact")).properties().artifact().kind(ArtifactType::Layout);
                 }
+                Op::Shade { x, y, w, h, color } => {
+                    c.save_state().set_parameters(Name(b"Over")).set_fill_rgb(color.0, color.1, color.2).rect(*x, *y, *w, *h).fill_nonzero().restore_state();
+                }
+                Op::Picture { index, y } => {
+                    c.save_state().transform([1.0, 0.0, 0.0, 1.0, 0.0, *y]).x_object(Name(format!("Page{index}").as_bytes())).restore_state();
+                }
                 Op::BeginSaid { text } => {
                     c.begin_marked_content_with_properties(Name(b"Span")).properties().actual_text(TextStr(text));
                 }
@@ -1025,7 +1310,7 @@ fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) ->
         pdf.stream(content_refs[i], &bytes);
         let mut p = pdf.page(page_refs[i]);
         p.parent(page_tree)
-            .media_box(Rect::new(0.0, 0.0, template.page.width, template.page.height))
+            .media_box(Rect::new(0.0, 0.0, page.size.0, page.size.1))
             .contents(content_refs[i])
             .struct_parents(i as i32);
         p.pair(Name(b"Tabs"), Name(b"S"));
@@ -1034,6 +1319,15 @@ fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) ->
         fonts.pair(Name(b"F1"), reg.type0);
         fonts.pair(Name(b"F2"), bld.type0);
         fonts.finish();
+        res.ext_g_states().pair(Name(b"Over"), over);
+        let own: Vec<usize> = page.ops.iter().filter_map(|o| if let Op::Picture { index, .. } = o { Some(*index) } else { None }).collect();
+        if !own.is_empty() {
+            let mut x = res.x_objects();
+            for i in own {
+                x.pair(Name(format!("Page{i}").as_bytes()), pictures[i]);
+            }
+            x.finish();
+        }
         res.finish();
         p.finish();
         pdf.indirect(parent_arrays[i]).array().items(page.mc_parent.iter().map(|e| elem_refs[*e]));
@@ -1055,6 +1349,9 @@ fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) ->
         let mut s = pdf.struct_element(elem_refs[i]);
         s.kind(e.role);
         s.parent(e.parent.map(|p| elem_refs[p]).unwrap_or(struct_root));
+        if let Some(text) = &e.actual {
+            s.actual_text(TextStr(text));
+        }
         if e.header_scope {
             s.insert(Name(b"A")).dict().pair(Name(b"O"), Name(b"Table")).pair(Name(b"Scope"), Name(b"Column"));
         }
@@ -1072,7 +1369,7 @@ fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) ->
         kids.finish();
         s.finish();
     }
-    Ok(pdf.finish())
+    Ok((pdf.finish(), pictures.iter().map(|r| r.get() as u32).collect()))
 }
 
 fn role_name(r: StructRole) -> &'static str {
@@ -1186,6 +1483,43 @@ mod tests {
         }
         if let Ok(dir) = std::env::var("GRADE_PDF_OUT") {
             std::fs::write(Path::new(&dir).join("sample-graded.pdf"), &bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_graded_paper_keeps_the_students_own_pages() {
+        let t = Template::load(None).unwrap();
+        if find_font(&t.fonts.regular).is_none() {
+            eprintln!("no system font; skipping");
+            return;
+        }
+        // Any PDF stands in for the paper: here, a form.
+        let own = render(&t, &[sample_form("Bo Reyes")], "Paper").unwrap();
+        let count = lopdf::Document::load_mem(&own).unwrap().get_pages().len();
+        let mark = |id: i64, start: usize, note: &str, quote: &str, replacement: Option<&str>| Mark {
+            id: Some(id), work_file_id: 1, paragraph: 0, start, end: start + quote.len(), quote: quote.into(), note: note.into(), replacement: replacement.map(Into::into), comment_id: None,
+        };
+        let mut marks = vec![mark(1, 0, "Name the source.", "Attention", None), mark(2, 20, "", "works", Some("succeeds")), mark(3, 30, "Nowhere on the page.", "lost", None)];
+        marks.extend((0..30).map(|k| mark(10 + k, 40 + k as usize, &format!("Further note {k} with enough words in it to take up two lines."), "x", None)));
+        let place = |id: i64, y: f32| Place { mark_id: id, page: 0, boxes: vec![[0.1, y, 0.12, 0.02]] };
+        let mut places = vec![place(1, 0.3), place(2, 0.4)];
+        places.extend((0..30).map(|k| place(10 + k, 0.5)));
+        let bytes = render_on_pages(&t, &own, &marks, &places, &sample_form("Ada Quill"), "Graded").unwrap();
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        if let Ok(dir) = std::env::var("GRADE_PDF_OUT") {
+            std::fs::write(Path::new(&dir).join("sample-on-pages.pdf"), &bytes).unwrap();
+        }
+        // The paper's pages, at least one page of further comments, and the form's.
+        assert!(doc.get_pages().len() > count * 2, "{}", doc.get_pages().len());
+        let drawn = doc.objects.values().filter(|o| o.as_stream().is_ok_and(|s| s.dict.get(b"Subtype").and_then(|n| n.as_name()).is_ok_and(|n| n == b"Form"))).count();
+        assert_eq!(drawn, count);
+        let first = lopdf::Document::load_mem(&own).unwrap();
+        let page = first.get_page_content(first.get_pages()[&1]).unwrap();
+        assert!(doc.objects.values().any(|o| o.as_stream().is_ok_and(|s| s.decompressed_content().is_ok_and(|c| c.trim_ascii() == page.trim_ascii()))), "the page's own drawing is kept as it was");
+        assert!(doc.catalog().unwrap().has(b"StructTreeRoot"));
+        let text = pdf_extract::extract_text_from_mem(&bytes).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in ["Ada Quill", "32 comments and 1 edit", "Name the source.", "succeeds", "Comment 2, on \u{201c}lost\u{201d}", "Further note 29", "Comments on page 1, continued"] {
+            assert!(text.contains(needle), "missing {needle}");
         }
     }
 

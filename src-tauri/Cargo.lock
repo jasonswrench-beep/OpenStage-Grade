@@ -4988,6 +4988,7 @@ dependencies = [
  "csv",
  "harper-core",
  "llama-cpp-2",
+ "lopdf",
  "mla9",
  "pdf-extract",
  "pdf-writer",

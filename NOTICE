@@ -26,6 +26,8 @@ Third-party components built into the program (permissive licences, except the M
 - For reading rubrics from PDF files: pdf-extract, lopdf, adobe-cmap-parser, type1-encoding-parser, pom, ecb (MIT);
   cff-parser, postscript, euclid, rangemap, weezl, md-5, cbc, aes, block-padding, unicode-bidi, stringprep (MIT or Apache 2.0);
   encoding_rs (MIT or Apache 2.0, with WHATWG data under BSD 3-Clause); regex in the app as well as the APA review
+- For showing papers as they were handed in: pdf.js (pdfjs-dist, Apache 2.0, copyright the Mozilla Foundation). Its fonts, character maps,
+  colour profiles and WebAssembly parts are not included.
 - @tauri-apps/api and @tauri-apps/plugin-dialog (MIT or Apache 2.0)
 
 The word and phrase lists in Writing patterns (src-tauri/src/patterns.rs) draw on the avoid-ai-writing skill by Conor Bronsdon (MIT).

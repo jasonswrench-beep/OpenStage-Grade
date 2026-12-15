@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves } from "../src/logic.ts";
+import { align, letters } from "../src/match.ts";
 
 test("parseMilli matches the Rust parser", () => {
   assert.equal(parseMilli("12.5"), 12500);
@@ -125,4 +126,20 @@ test("a student's name in a comment is noticed as a whole word", () => {
   const whole = [{ name: "Lovelace, Ada", firstName: "", lastName: "" }];
   assert.deepEqual(namesIn("Ada needs a source.", whole), ["Ada"]);
   assert.deepEqual(namesIn("Ms. Lovelace cites well.", whole), ["Lovelace"]);
+});
+
+test("a paper's paragraphs are found on its pages past headers, list numbers, ligatures and broken lines", () => {
+  const text = (s: string, count: "points" | "units") => letters(s, count).map((l) => l.c);
+  const paper = "The first study of sleep. A diﬀerent study found little.";
+  const page = "RUNNING HEAD 4The  first study of 1.sleep. A dif\nferent­ study 5 found little.";
+  const at = align(text(paper, "points"), text(page, "units"));
+  assert.ok([...at].filter((x) => x >= 0).length >= at.length - 2, [...at].join(" "));
+  const own = letters(paper, "points");
+  const shown = letters(page, "units");
+  const i = own.findIndex((l) => l.start === paper.indexOf("sleep"));
+  assert.equal(page.slice(shown[at[i]].start, shown[at[i]].start + 5), "sleep");
+  // Words moved elsewhere on the page are still found, and words not there are left out.
+  const moved = align(text("alpha beta gamma delta epsilon zeta eta theta", "points"), text("epsilon zeta eta theta alpha beta gamma delta", "units"));
+  assert.ok([...moved].every((x) => x >= 0), [...moved].join(" "));
+  assert.ok([...align(text("nothing like it", "points"), text("1234567", "units"))].every((x) => x === -1));
 });

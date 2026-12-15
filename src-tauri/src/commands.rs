@@ -103,6 +103,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         export_grades,
         export_summary,
         export_graded,
+        work_pages,
+        work_pages_ready,
         export_forms,
         export_annotated,
         privacy_status,
@@ -186,6 +188,7 @@ fn course_open(app: AppHandle, state: State<AppState>, dir: String, passphrase: 
 fn course_close(state: State<AppState>) -> Result<()> {
     *state.media.lock().map_err(project::err)? = None;
     *state.course.lock().map_err(project::err)? = None;
+    crate::pages::forget();
     Ok(())
 }
 
@@ -667,6 +670,33 @@ fn work_paragraphs(p: &Project, id: i64) -> Result<Vec<work::Para>> {
 #[tauri::command]
 fn work_text(state: State<AppState>, work_id: i64) -> Result<Vec<work::Para>> {
     with(&state, |p| work_paragraphs(p, work_id))
+}
+
+/// A paper's own pages as a PDF, for the window to show exactly as they were handed in. Word makes the pages of a Word paper.
+#[tauri::command]
+async fn work_pages(app: AppHandle, work_id: i64) -> Result<tauri::ipc::Response> {
+    Ok(tauri::ipc::Response::new(own_pages(&app, work_id).await?))
+}
+
+/// Gets a paper's pages ready ahead of time, so they show at once when it is opened.
+#[tauri::command]
+async fn work_pages_ready(app: AppHandle, work_id: i64) -> Result<()> {
+    own_pages(&app, work_id).await.map(|_| ())
+}
+
+async fn own_pages(app: &AppHandle, work_id: i64) -> Result<Vec<u8>> {
+    let state = app.state::<AppState>();
+    let (kind, bytes, locked) = with(&state, |p| {
+        let w = p.work_get(work_id)?;
+        Ok((work::kind_of(Path::new(&w.original_name)), p.work_bytes(&w)?, p.is_locked()))
+    })?;
+    match kind.as_str() {
+        "pdf" => Ok(bytes),
+        // Word needs a file to open, and a locked course's papers are never written out unsealed.
+        "docx" if locked => Err("This course is locked, so its Word papers are not given to Word.".into()),
+        "docx" => tauri::async_runtime::spawn_blocking(move || crate::pages::of_word(&bytes).map(|p| p.to_vec())).await.map_err(|_| "The paper's pages could not be made.".to_string())?,
+        _ => Err("This file has no pages of its own.".into()),
+    }
 }
 
 /// How many sources were found in a paper of an annotated bibliography assignment.
@@ -1601,14 +1631,20 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
 /// One student's graded paper as one PDF, written where the instructor chose: the paper with its comments and edits, the grading form,
 /// and the note to the student. Nothing in the course changes.
 #[tauri::command]
-fn export_graded(app: AppHandle, state: State<AppState>, work_id: i64, path: String) -> Result<()> {
+async fn export_graded(app: AppHandle, work_id: i64, path: String, places: Option<Vec<pdf::Place>>) -> Result<()> {
+    let state = app.state::<AppState>();
     let template_path = app.path().app_config_dir().ok().map(|d| d.join("grading-form.json"));
     let template = Template::load(template_path.as_deref())?;
-    let bytes = with(&state, |p| graded_pdf(p, &template, work_id))?;
+    // With the marks' places on the paper's own pages, those pages are used; without them, the paper's words are laid out instead.
+    let own = match places {
+        Some(places) => Some((own_pages(&app, work_id).await?, places)),
+        None => None,
+    };
+    let bytes = with(&state, |p| graded_pdf(p, &template, work_id, own.as_ref().map(|(b, l)| (b.as_slice(), l.as_slice()))))?;
     std::fs::write(&path, bytes).map_err(|e| format!("The PDF could not be saved. If it is open in another program, close it there and try again. ({e})"))
 }
 
-pub fn graded_pdf(p: &Project, template: &Template, work_id: i64) -> Result<Vec<u8>> {
+pub fn graded_pdf(p: &Project, template: &Template, work_id: i64, own: Option<(&[u8], &[pdf::Place])>) -> Result<Vec<u8>> {
     let w = p.work_get(work_id)?;
     let a = p.assignment_get(w.assignment_id)?;
     let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
@@ -1621,6 +1657,9 @@ pub fn graded_pdf(p: &Project, template: &Template, work_id: i64) -> Result<Vec<
     let kind = work::kind_of(Path::new(&w.original_name));
     let paragraphs = work::paragraphs_of(&kind, &p.work_bytes(&w)?)?;
     let marks = marks_on(p, work_id, &paragraphs)?;
+    if let Some((pages, places)) = own {
+        return pdf::render_on_pages(template, pages, &marks, places, &form, &format!("{}: {}, graded", form.student, a.name));
+    }
     let about = if kind == "pdf" { "The paper's words are shown here; its own layout and pictures are in the file the student handed in." } else { "" };
     let title = format!("{}: {}, graded", form.student, a.name);
     pdf::render_graded(template, &pdf::MarkedPaper { paragraphs, marks, about: about.into() }, &form, &title)

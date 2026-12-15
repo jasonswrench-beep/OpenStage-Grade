@@ -61,6 +61,8 @@ export type View =
   | { kind: "data"; data: string; mime: string }
   | { kind: "stream"; token: string; mime: string }
   | { kind: "unsupported"; message: string };
+/** Where a mark stands on a page of the paper: boxes as shares of the page, from its top left. */
+export interface Place { markId: number; page: number; boxes: [number, number, number, number][] }
 export interface ScoreRow { criterionId: number; subrowId: number; levelId: number | null; score: Milli | null; comment: string; liberalLevelId: number | null; liberalScore: Milli | null }
 export interface CriterionResult { score: Milli | null; complete: boolean }
 export interface Total { criteria: CriterionResult[]; value: Milli; possible: Milli; weighted: boolean; complete: boolean }
@@ -240,7 +242,11 @@ export const api = {
   exportForms: (assignmentId: number, folder: string, combined: boolean, studentIds: number[] | null) =>
     invoke<{ files: string[] }>("export_forms", { assignmentId, folder, combined, studentIds }),
   /** One graded paper as one PDF: the paper with its comments and edits, the grading form and the note to the student. */
-  exportGraded: (workId: number, path: string) => invoke<void>("export_graded", { workId, path }),
+  exportGraded: (workId: number, path: string, places: Place[] | null) => invoke<void>("export_graded", { workId, path, places }),
+  /** The paper's own pages as a PDF: the file itself, or pages made by Word on this computer. */
+  workPages: (workId: number) => invoke<ArrayBuffer>("work_pages", { workId }),
+  /** Gets those pages ready ahead of time. */
+  workPagesReady: (workId: number) => invoke<void>("work_pages_ready", { workId }),
   exportAnnotated: (assignmentId: number, folder: string, author: string, includeApa: boolean, studentIds: number[] | null) =>
     invoke<AnnotatedReport>("export_annotated", { assignmentId, folder, author, includeApa, studentIds }),
 

@@ -10,9 +10,10 @@
 //
 // Positions are counted in characters (code points) of the paragraph as the file is read, the same count the Rust side uses.
 
-import { api, type Comment, type Mark, type Para } from "../api.ts";
+import { api, type Comment, type Mark, type Para, type Place } from "../api.ts";
 import { dialog, fail, h, status } from "../ui.ts";
 import { codeBeforeCaret, splice } from "../logic.ts";
+import type { Pages } from "./pages.ts";
 
 export interface Sel { paragraph: number; start: number; end: number; quote: string }
 
@@ -26,6 +27,10 @@ export interface PaperOptions {
   findCode(code: string): Comment | null;
   /** Told whenever words on the paper are selected (or the selection is used up), so library comments can go there. */
   onSelect(sel: Sel | null): void;
+  /** The paper's own pages, to put the comments and edits on. Without them the paper's words are laid out instead. */
+  pages?: Pages | null;
+  /** How large to show the pages, as a share of the size that fits. */
+  scale?(): number;
   /** Told whenever a comment or edit is added, changed or taken away. */
   onChange?(): void;
 }
@@ -42,6 +47,14 @@ export interface Paper {
   show(paragraph: number, start: number | null, end: number | null): void;
   openComment(): void;
   openEdit(): void;
+  /** Where the marks stand on the paper's own pages; null when its words are shown instead. */
+  places(): Place[] | null;
+  /** Fits the pages to the room and the reading size. */
+  fit(): void;
+  /** Whether a comment or edit is being typed. */
+  busy(): boolean;
+  /** Stops listening and lets the pages go. */
+  close(): void;
   /** How many comments and how many edits are on the paper. */
   counts(): { comments: number; edits: number };
   /** Moves to the next (1) or previous (-1) comment or edit. */
@@ -58,7 +71,8 @@ export function createPaper(o: PaperOptions): Paper {
   let last: Sel | null = null;
   /** Marks made in this visit, newest last, for Ctrl+Z. */
   const made: number[] = [];
-  const root = h("div", { class: "paper" });
+  const pages = o.pages ?? null;
+  const root = pages ? pages.el : h("div", { class: "paper" });
   let popover: HTMLElement | null = null;
 
   // ---------------------------------------------------------------- drawing
@@ -150,7 +164,8 @@ export function createPaper(o: PaperOptions): Paper {
     const numbers = new Map<number, number>();
     let n = 0;
     for (const m of marks) if (hasNote(m)) numbers.set(m.id!, ++n);
-    root.replaceChildren(...o.paragraphs.map((p, i) => {
+    if (pages) pages.draw(marks, numbers, (m) => bubble(m, numbers.get(m.id!)), control);
+    else root.replaceChildren(...o.paragraphs.map((p, i) => {
       const el = paraEl(p, i);
       const ms = marks.filter((m) => m.paragraph === i);
       fill(el, p.text, ms);
@@ -217,6 +232,13 @@ export function createPaper(o: PaperOptions): Paper {
   }
   /** The words selected on the paper now, trimmed of spaces at either end; a click between words gives an insertion point. */
   function current(): Sel | null {
+    if (pages) {
+      const s = pages.selected();
+      if (s === "apart") status("Select words within one paragraph to comment on them or change them.");
+      if (s === "outside") status("That is not part of the paper's text (a page header or number, say), so it cannot be marked.");
+      if (!s || typeof s === "string") return null;
+      return { ...s, quote: chars(o.paragraphs[s.paragraph].text).slice(s.start, s.end).join("") };
+    }
     const s = getSelection();
     if (!s || !s.rangeCount) return null;
     const r = s.getRangeAt(0);
@@ -235,13 +257,29 @@ export function createPaper(o: PaperOptions): Paper {
     while (start < end && /\s/.test(cs[start])) start++;
     return { paragraph: i, start, end, quote: cs.slice(start, end).join("") };
   }
+  const off = new AbortController();
   document.addEventListener("selectionchange", () => {
-    if (!root.isConnected) return;
+    if (!root.isConnected || !root.offsetWidth) return;
     const s = current();
     if (!s) return;
     last = s;
     o.onSelect(s.start < s.end ? s : null);
+  }, { signal: off.signal });
+  // The pages are fitted, and the marks placed on them, once they are on screen and whenever the room changes.
+  const refit = () => {
+    const keep = o.viewer.scrollTop / Math.max(1, o.viewer.scrollHeight);
+    const first = !root.dataset.fitted;
+    pages?.fit(o.scale?.() ?? 1);
+    if (first) draw();
+    else o.viewer.scrollTop = keep * o.viewer.scrollHeight;
+  };
+  let wide = 0;
+  const resized = new ResizeObserver(() => {
+    if (!root.clientWidth || root.clientWidth === wide) return;
+    wide = root.clientWidth;
+    refit();
   });
+  if (pages) resized.observe(root);
 
   // ---------------------------------------------------------------- saving
   async function save(m: Mark, fresh: boolean): Promise<Mark> {
@@ -272,6 +310,7 @@ export function createPaper(o: PaperOptions): Paper {
   }
   function paraFocus(i: number): void {
     o.viewer.focus({ preventScroll: true });
+    // On its own pages the paper is already showing the place the mark was made.
     root.querySelector(`[data-para="${i}"]`)?.scrollIntoView({ block: "nearest" });
   }
 
@@ -283,9 +322,9 @@ export function createPaper(o: PaperOptions): Paper {
   function place(box: HTMLElement, s: Sel, existing: Mark | null): void {
     const para = root.querySelector<HTMLElement>(`[data-para="${s.paragraph}"]`);
     const shown = existing && root.querySelector(`[data-edit="${existing.id}"]`);
-    const rect = shown ? shown.getBoundingClientRect() : para ? rangeFor(para, s.start, s.end).getBoundingClientRect() : null;
+    const rect = shown ? shown.getBoundingClientRect() : pages ? pages.rect(s) : para ? rangeFor(para, s.start, s.end).getBoundingClientRect() : null;
     const v = o.viewer.getBoundingClientRect();
-    const top = (rect && rect.height ? rect.bottom : (para?.getBoundingClientRect().bottom ?? v.top)) - v.top + o.viewer.scrollTop + 6;
+    const top = (rect && rect.height ? rect.bottom : (para?.getBoundingClientRect().bottom ?? v.top + (pages ? 40 : 0))) - v.top + o.viewer.scrollTop + 6;
     const left = Math.max(8, Math.min((rect?.left ?? v.left) - v.left + o.viewer.scrollLeft, o.viewer.clientWidth - 360));
     box.style.top = `${top}px`;
     box.style.left = `${left}px`;
@@ -402,7 +441,7 @@ export function createPaper(o: PaperOptions): Paper {
 
   // ---------------------------------------------------------------- keys and clicks on the paper
   o.viewer.addEventListener("keydown", (e) => {
-    if (!root.isConnected || popover?.contains(e.target as Node) || (e.target as HTMLElement).closest?.("input, textarea, select, button")) return;
+    if (!root.isConnected || !root.offsetWidth || popover?.contains(e.target as Node) || (e.target as HTMLElement).closest?.("input, textarea, select, button")) return;
     const s = current();
     if (e.ctrlKey && e.altKey && (e.key === "m" || e.key === "M")) {
       e.preventDefault();
@@ -428,9 +467,9 @@ export function createPaper(o: PaperOptions): Paper {
       e.preventDefault();
       openBox("edit", s, e.key, null);
     }
-  });
+  }, { signal: off.signal });
   root.addEventListener("click", (e) => {
-    const hit = (e.target as HTMLElement).closest<HTMLElement>("[data-marks]");
+    const hit = (e.target as HTMLElement).closest<HTMLElement>("[data-marks]") ?? pages?.at(e.clientX, e.clientY);
     if (!hit || getSelection()?.toString()) return;
     const id = hit.dataset.marks!.split(" ")[0];
     const edit = marks.find((m) => String(m.id) === id && isEdit(m));
@@ -471,7 +510,7 @@ export function createPaper(o: PaperOptions): Paper {
     void passage().then((s) => s && openBox("edit", s, s.quote, null));
   }
 
-  draw();
+  if (!pages) draw();
   return {
     el: root,
     selection: () => last,
@@ -491,6 +530,15 @@ export function createPaper(o: PaperOptions): Paper {
       await save({ ...blank(s), note: what.note ?? "", commentId: what.commentId ?? null, replacement: what.replacement ?? null }, true);
     },
     show(paragraph, start, end) {
+      if (pages) {
+        const r = pages.range({ paragraph, start: start ?? 0, end: end ?? start ?? 0 });
+        if (!r) return status("Those words could not be found on the page. Words only shows them.");
+        const sel = getSelection();
+        sel?.removeAllRanges();
+        sel?.addRange(r);
+        r.startContainer.parentElement?.scrollIntoView({ block: "center" });
+        return;
+      }
       const para = root.querySelector<HTMLElement>(`[data-para="${paragraph}"]`);
       if (!para) return;
       const r = start !== null && end !== null ? rangeFor(para, start, end) : rangeFor(para, 0, 0);
@@ -502,6 +550,15 @@ export function createPaper(o: PaperOptions): Paper {
     openComment,
     openEdit,
     counts: () => ({ comments: marks.filter(hasNote).length, edits: marks.filter(isEdit).length }),
+    places: () => (pages ? pages.places(marks) : null),
+    fit: refit,
+    busy: () => popover !== null,
+    close() {
+      off.abort();
+      resized.disconnect();
+      closePopover();
+      pages?.close();
+    },
     step,
     async placeAll(items) {
       let added = 0;

@@ -47,6 +47,8 @@ argon2 = "0.5"
 base64 = "0.22"
 zeroize = "1"
 pdf-extract = "0.12.1"
+# Puts the student's own pages into the graded PDF. The version pdf-extract already brings in.
+lopdf = { version = "0.42", default-features = false, features = ["wasm_js"] }
 regex = "1.13.2"
 
 # Keeps one MPL 2.0 crate out of the build (see crates/colored).
