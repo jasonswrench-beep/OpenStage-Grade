@@ -21,6 +21,8 @@
   many there are and moves between them, and rubric comments and the note show above the paper.
 - Put all the style check's comments on a paper at once, each beside its passage, then change or delete the ones you disagree with.
 - Save graded PDF, on the grading page: the paper's own pages with its comments and edits, the rubric and the note in one PDF.
+- AI suggestions read the whole paper, up to about 45,000 words. A longer one gets no suggestions, so a level is never suggested
+  for a part that was not read.
 - Rubric import reads points that sit in a row of their own, and levels listed from lowest to highest.
 - Saving a comment that seems to name a student on the roster asks first.
 - Courses opened in this version are updated and no longer open in 0.2.0. To copy from a course last used in an earlier

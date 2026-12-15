@@ -90,7 +90,8 @@ From Phase 3, already in:
   The model is Qwen3.5 4B (Apache 2.0), the same file OpenStage Studio uses, run on the computer's processor by llama.cpp.
   "Download the model" in Settings fetches the 2.7 GB file once, using the operating system's own curl program, carries on from
   where it stopped if interrupted, and adds it only if its size and SHA-256 fingerprint match. A copy on a drive can be added
-  instead with Add model file. Suggestions read Word, text and Markdown work.
+  instead with Add model file. Suggestions read Word, PDF, text and Markdown work, always whole: work longer than about 45,000
+  words gets no suggestions.
 
 ## Building
 

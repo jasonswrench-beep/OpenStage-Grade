@@ -248,7 +248,7 @@ Object.assign(handlers, {
   ai_cancel: () => undefined,
   ai_suggest: async () => {
     for (const t of ["Loading the model", "Reading (40%)", "Writing (16 words so far)"]) { emit("ai-progress", t); await wait(200); }
-    return { clipped: false, suggestions: [
+    return { suggestions: [
       { criterionId: 10, subrowId: 100, levelId: 1001, reason: "The opening question is clear but only loosely tied to sleep and memory.", missing: "" },
       { criterionId: 10, subrowId: 101, levelId: 1011, reason: "The thesis is spread over two sentences and never states the claim plainly.", missing: "A one-sentence thesis" },
       { criterionId: 11, subrowId: 0, levelId: null, reason: "The body is not in the file shown.", missing: "The body of the outline" },

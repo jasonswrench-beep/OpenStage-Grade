@@ -31,10 +31,8 @@ pub const MODEL_PAGE: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blo
 /// The same file's direct download address at the same commit, which Download the model in Settings fetches.
 pub const MODEL_DOWNLOAD: &str = "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf";
 
-/// Room for the prompt and the answer, in tokens. About 1.2 GB of memory for this model.
-const CONTEXT: u32 = 8192;
-/// The most of a student's work given to the model, in characters (about 5,000 tokens of English).
-pub const WORK_CHARS: usize = 20_000;
+/// The most room for the prompt and the answer, in tokens: about 45,000 words of English. Only what a paper needs is set aside.
+const MAX_CONTEXT: usize = 65_536;
 
 // ------------------------------------------------------------------------------------------------------------------------------
 // The model file
@@ -294,14 +292,14 @@ fn chat(system: &str, user: &str) -> String {
     format!("<|im_start|>system\n{system}<|im_end|>\n<|im_start|>user\n{user} /no_think<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
 }
 
-/// Shortens the work to `max` characters at a paragraph or word boundary, saying so.
-pub fn clip_work(text: &str, max: usize) -> (String, bool) {
-    if text.chars().count() <= max {
-        return (text.to_string(), false);
+/// The room to set aside for `prompt` tokens and an answer of up to `answer`. Work that does not fit whole is refused, never shortened:
+/// a level must not be suggested for a part that was not read.
+fn room_for(prompt: usize, answer: usize) -> Result<u32> {
+    let need = (prompt + answer + 8).next_multiple_of(1024).max(4096);
+    if need > MAX_CONTEXT {
+        return Err("This work is longer than the AI can read from start to end (about 45,000 words), so it makes no suggestions for it.".into());
     }
-    let cut: String = text.chars().take(max).collect();
-    let at = cut.rfind("\n\n").filter(|&i| i > max / 2).or_else(|| cut.rfind(' ')).unwrap_or(cut.len());
-    (cut[..at].to_string(), true)
+    Ok(need as u32)
 }
 
 fn one_line(s: &str) -> String {
@@ -323,7 +321,7 @@ fn lit(s: &str) -> String {
     o
 }
 
-pub fn levels_prompt(assignment: &str, rows: &[RowIn], work: &str, clipped: bool) -> (String, String) {
+pub fn levels_prompt(assignment: &str, rows: &[RowIn], work: &str) -> (String, String) {
     let mut u = format!("Assignment: {}\n\nRubric rows. For each row, choose the level that best fits the student's work.\n", one_line(assignment));
     for (i, r) in rows.iter().enumerate() {
         u.push_str(&format!("\nRow R{}: {}", i + 1, one_line(&r.title)));
@@ -336,8 +334,7 @@ pub fn levels_prompt(assignment: &str, rows: &[RowIn], work: &str, clipped: bool
         }
     }
     u.push_str(&format!(
-        "\nThe student's work{}:\n<<<WORK\n{work}\nWORK>>>\n\nAnswer with a JSON list, one entry per row in order. \"level\" is the level number, or \"none\" if the work gives no basis to judge. \"reason\" is one short sentence. \"missing\" names anything the row asks for that the work lacks, or is empty.",
-        if clipped { " (shortened to fit; judge only what is shown)" } else { "" }
+        "\nThe student's work, whole:\n<<<WORK\n{work}\nWORK>>>\n\nAnswer with a JSON list, one entry per row in order. \"level\" is the level number, or \"none\" if the work gives no basis to judge. \"reason\" is one short sentence. \"missing\" names anything the row asks for that the work lacks, or is empty."
     ));
     let mut g = String::from("root ::= \"[\" ws");
     for i in 0..rows.len() {
@@ -450,17 +447,14 @@ pub fn generate(path: &Path, prompt: &str, grammar: &str, max_tokens: usize, mut
     let model = model(path)?;
     let threads = std::thread::available_parallelism().map(|n| (n.get() / 2).clamp(1, 8)).unwrap_or(4) as i32;
     const BATCH: usize = 512;
+    let vocab = model.vocab();
+    let tokens = vocab.tokenize(prompt.as_bytes(), vocab.should_add_bos(), true);
     let params = LlamaContextParams::default()
-        .with_n_ctx(NonZeroU32::new(CONTEXT))
+        .with_n_ctx(NonZeroU32::new(room_for(tokens.len(), max_tokens)?))
         .with_n_batch(BATCH as u32)
         .with_n_threads(threads)
         .with_n_threads_batch(threads);
     let mut ctx = model.new_context(backend()?, params).map_err(|e| format!("The AI engine could not start: {e}"))?;
-    let vocab = model.vocab();
-    let tokens = vocab.tokenize(prompt.as_bytes(), vocab.should_add_bos(), true);
-    if tokens.len() + max_tokens + 8 > CONTEXT as usize {
-        return Err("This work is too long for the model to read at once.".into());
-    }
     let mut batch = LlamaBatch::new(BATCH, 1);
     let total = tokens.len();
     for (start, chunk) in tokens.chunks(BATCH).enumerate().map(|(i, c)| (i * BATCH, c)) {
@@ -520,7 +514,7 @@ mod tests {
 
     #[test]
     fn levels_prompt_and_grammar_name_every_row_and_level() {
-        let (p, g) = levels_prompt("Speech 1", &rows(), "My thesis is that sleep matters.", false);
+        let (p, g) = levels_prompt("Speech 1", &rows(), "My thesis is that sleep matters.");
         assert!(p.starts_with("<|im_start|>system\n"));
         assert!(p.ends_with("<|im_start|>assistant\n<think>\n\n</think>\n\n"));
         assert!(p.contains("Row R1: Introduction: Thesis (One \"clear\" sentence)"));
@@ -542,12 +536,14 @@ mod tests {
     }
 
     #[test]
-    fn long_work_is_clipped_at_a_boundary() {
-        let text = "First paragraph here.\n\nSecond paragraph is longer than the rest of it.";
-        let (c, clipped) = clip_work(text, 40);
-        assert!(clipped);
-        assert_eq!(c, "First paragraph here.");
-        assert_eq!(clip_work("short", 40), ("short".to_string(), false));
+    fn work_is_read_whole_or_refused() {
+        assert_eq!(room_for(100, 400).unwrap(), 4096);
+        // A 25,000-character paper with a nine-row rubric.
+        assert_eq!(room_for(9_000, 1_030).unwrap(), 10_240);
+        assert!(room_for(65_000, 1_000).unwrap_err().contains("longer than the AI can read"));
+        // The end of a long paper is in what the model is given.
+        let long = format!("{}The last words.", "A sentence of the paper. ".repeat(4_000));
+        assert!(levels_prompt("Essay", &rows(), &long).0.contains("The last words.\nWORK>>>"));
     }
 
     #[test]
@@ -585,7 +581,7 @@ mod tests {
     fn ai_real_model_suggests_levels() {
         let Ok(path) = std::env::var("GRADE_AI_MODEL") else { return };
         let work = "Sleep and memory. My thesis: adults who sleep seven hours remember more. Body: one study (Lark, 2021) found this.";
-        let (p, g) = levels_prompt("Short essay", &rows(), work, false);
+        let (p, g) = levels_prompt("Short essay", &rows(), work);
         let t = std::time::Instant::now();
         let out = generate(Path::new(&path), &p, &g, 400, |s| eprintln!("{s}")).unwrap();
         eprintln!("OUT {out}\nTIME {:?}", t.elapsed());
@@ -595,5 +591,41 @@ mod tests {
         let para = generate(Path::new(&path), &p, &g, 220, |_| ()).unwrap();
         eprintln!("PARA {para}");
         assert!(para.len() >= 40);
+    }
+
+    /// A long made-up annotated bibliography, with or without the summary at its end: the suggestion for the summary must follow.
+    /// `cargo test ai_long -- --ignored --nocapture`, with GRADE_AI_MODEL pointing at the file. GRADE_AI_TIMES makes the
+    /// paper that many times longer.
+    #[test]
+    #[ignore]
+    fn ai_long_work_is_judged_to_its_end() {
+        let Ok(path) = std::env::var("GRADE_AI_MODEL") else { return };
+        let topics = ["naps", "screen light", "caffeine", "exam weeks", "shift work", "dreams", "exercise", "noise", "diet", "stress", "age", "temperature", "reading", "music", "travel"];
+        let mut work = String::from("Sleep and Learning: An Annotated Bibliography\n\n");
+        let times = std::env::var("GRADE_AI_TIMES").ok().and_then(|t| t.parse().ok()).unwrap_or(1);
+        for (i, t) in topics.iter().cycle().take(topics.len() * times).enumerate() {
+            work.push_str(&format!("Sample, A. ({}). Sleep and {t} in college students. Journal of Samples, {i}(2), 10-25.\n\n", 2005 + i % 20));
+            for part in ["The authors studied", "The study measured", "The results concerned", "The limits involved"] {
+                work.push_str(&format!("{part} how {t} changes the sleep of students over one term, using diaries from {} volunteers and two memory tests. The group that changed its habits with {t} slept longer and recalled more words, although the authors note that {t} was reported by the students themselves. This source helps my project because it ties {t} to learning. ", 40 + i % 15 * 7));
+            }
+            work.push_str("\n\n");
+        }
+        let row = |id: i64, title: &str, top: &str, low: &str| RowIn {
+            criterion_id: id, subrow_id: 0, title: title.into(), description: String::new(),
+            levels: vec![(id * 10 + 1, "Beginning".into(), "5".into(), low.into()), (id * 10 + 2, "Exemplary".into(), "20".into(), top.into())],
+        };
+        let rows = [
+            row(1, "Annotations", "Every source has an annotation that explains it.", "Sources are listed with no annotations."),
+            row(2, "Closing summary", "The paper ends with a section headed Summary that draws the sources together.", "There is no closing summary section."),
+        ];
+        let end = "Summary\n\nTaken together, the sources agree that longer sleep goes with better recall, and they differ on whether screen light or stress matters most. Next I will compare the diary studies with the laboratory studies.";
+        for (with, work) in [(true, format!("{work}{end}")), (false, work.clone())] {
+            let (p, g) = levels_prompt("Annotated bibliography", &rows, &work);
+            let t = std::time::Instant::now();
+            let out = generate(Path::new(&path), &p, &g, 260, |_| ()).unwrap();
+            eprintln!("{} words, {} characters, summary {with}: {:.0} s\n{out}", work.split_whitespace().count(), work.len(), t.elapsed().as_secs_f32());
+            let s = parse_levels(&out, &rows).unwrap();
+            assert_eq!(s[1].level_id == Some(22), with, "the summary's level follows the end of the paper");
+        }
     }
 }

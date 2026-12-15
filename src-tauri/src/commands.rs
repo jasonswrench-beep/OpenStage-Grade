@@ -1933,8 +1933,6 @@ fn ai_cancel() {
 #[serde(rename_all = "camelCase")]
 pub struct AiSuggestions {
     suggestions: Vec<ai::Suggestion>,
-    /// True when the work was too long and only its start was read.
-    clipped: bool,
 }
 
 /// The rubric rows that have levels, for the model.
@@ -1997,11 +1995,9 @@ async fn ai_suggest(app: AppHandle, assignment_id: i64, student_id: i64, work_id
         return Err("The work file has no text to read.".into());
     }
     let max_out = rows.len() * 110 + 40;
-    let budget = ((8192usize.saturating_sub(max_out + 1500)) * 3).clamp(2000, ai::WORK_CHARS);
-    let (work, clipped) = ai::clip_work(&text, budget);
-    let (prompt, grammar) = ai::levels_prompt(&name, &rows, &work, clipped);
+    let (prompt, grammar) = ai::levels_prompt(&name, &rows, &text);
     let out = ai_run(&app, prompt, grammar, max_out).await?;
-    Ok(AiSuggestions { suggestions: ai::parse_levels(&out, &rows)?, clipped })
+    Ok(AiSuggestions { suggestions: ai::parse_levels(&out, &rows)? })
 }
 
 /// Drafts a feedback paragraph from the levels and comments chosen so far. The window shows it for the instructor to edit or discard.

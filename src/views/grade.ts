@@ -1071,7 +1071,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         items.push(item);
       }
       suggestList.replaceChildren(...items);
-      note.textContent = `Suggestions for ${items.length} row${items.length === 1 ? "" : "s"} are below. Nothing changes until you choose Use this level.${r.clipped ? " The work was long, so only its first part was read." : ""}`;
+      note.textContent = `The whole paper was read. Suggestions for ${items.length} row${items.length === 1 ? "" : "s"} are below. Nothing changes until you choose Use this level.`;
     });
     draftBtn.addEventListener("click", async () => {
       await flushSaves();

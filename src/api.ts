@@ -205,7 +205,7 @@ export const api = {
   aiRemove: () => invoke<ModelStatus>("ai_remove"),
   aiCancel: () => invoke<void>("ai_cancel"),
   aiSuggest: (assignmentId: number, studentId: number, workId: number) =>
-    invoke<{ suggestions: AiSuggestion[]; clipped: boolean }>("ai_suggest", { assignmentId, studentId, workId }),
+    invoke<{ suggestions: AiSuggestion[] }>("ai_suggest", { assignmentId, studentId, workId }),
   aiFeedback: (assignmentId: number, studentId: number) => invoke<string>("ai_feedback", { assignmentId, studentId }),
   /** Calls `fn` with each progress message from the local AI (loading, reading, writing). Returns a function that stops listening. */
   onAiProgress: (fn: (text: string) => void) => listen<string>("ai-progress", (e) => fn(e.payload)),
