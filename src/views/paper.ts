@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// The student's Word paper with the instructor's comments and edits on it, as in Word: comments as bubbles in a margin beside their
+// The student's paper (a Word file, or the words of a PDF or text file) with the instructor's comments and edits on it, as in Word: comments as bubbles in a margin beside their
 // paragraph, edits as tracked changes in the text only (struck-through deletions, underlined insertions), so a heavily edited paper
 // keeps its shape. Clicking an edit, or Enter on it, opens a box to change it or take it back. Nothing here changes the student's file; each comment and edit is stored in the course and written into the annotated Word copy.
 //
@@ -26,6 +26,8 @@ export interface PaperOptions {
   findCode(code: string): Comment | null;
   /** Told whenever words on the paper are selected (or the selection is used up), so library comments can go there. */
   onSelect(sel: Sel | null): void;
+  /** Told whenever a comment or edit is added, changed or taken away. */
+  onChange?(): void;
 }
 
 export interface Paper {
@@ -40,7 +42,12 @@ export interface Paper {
   show(paragraph: number, start: number | null, end: number | null): void;
   openComment(): void;
   openEdit(): void;
-  count(): number;
+  /** How many comments and how many edits are on the paper. */
+  counts(): { comments: number; edits: number };
+  /** Moves to the next (1) or previous (-1) comment or edit. */
+  step(by: 1 | -1): void;
+  /** Puts several comments on the paper at once, leaving out ones already there. Returns how many were added. */
+  placeAll(items: { paragraph: number; start: number; end: number; comment: Comment }[]): Promise<number>;
 }
 
 const chars = (s: string) => Array.from(s);
@@ -152,6 +159,22 @@ export function createPaper(o: PaperOptions): Paper {
     const first = root.querySelector<HTMLElement>("[data-edit]");
     if (first) first.tabIndex = 0;
     o.viewer.scrollTop = keep;
+    o.onChange?.();
+  }
+
+  /** The comment or edit last moved to. */
+  let at: number | null = null;
+  function step(by: 1 | -1): void {
+    if (!marks.length) return status("There are no comments or edits on this paper yet.");
+    const i = marks.findIndex((m) => m.id === at);
+    const next = i < 0 ? (by > 0 ? 0 : marks.length - 1) : i + by;
+    if (next < 0 || next >= marks.length) return status(by > 0 ? "This is the last comment or edit." : "This is the first comment or edit.");
+    const m = marks[next];
+    at = m.id;
+    const el = root.querySelector<HTMLElement>(hasNote(m) ? `#bubble-${m.id}` : `[data-edit="${m.id}"]`);
+    el?.focus({ preventScroll: true });
+    el?.scrollIntoView({ block: "center" });
+    status(`${next + 1} of ${marks.length} comments and edits.`);
   }
 
   // ---------------------------------------------------------------- positions
@@ -478,6 +501,23 @@ export function createPaper(o: PaperOptions): Paper {
     },
     openComment,
     openEdit,
-    count: () => marks.length,
+    counts: () => ({ comments: marks.filter(hasNote).length, edits: marks.filter(isEdit).length }),
+    step,
+    async placeAll(items) {
+      let added = 0;
+      try {
+        for (const { paragraph, start, end, comment } of items) {
+          if (marks.some((m) => m.paragraph === paragraph && m.start === start && m.end === end && m.note === comment.text)) continue;
+          const quote = chars(o.paragraphs[paragraph]?.text ?? "").slice(start, end).join("");
+          const saved = await api.markSave({ ...blank({ paragraph, start, end, quote }), note: comment.text, commentId: comment.id });
+          marks.push(saved);
+          made.push(saved.id!);
+          added++;
+        }
+      } finally {
+        draw();
+      }
+      return added;
+    },
   };
 }

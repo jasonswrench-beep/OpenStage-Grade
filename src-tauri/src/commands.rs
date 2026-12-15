@@ -102,6 +102,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         profile_list,
         export_grades,
         export_summary,
+        export_graded,
         export_forms,
         export_annotated,
         privacy_status,
@@ -591,7 +592,26 @@ fn work_view(state: State<AppState>, id: i64) -> Result<View> {
 
 #[tauri::command]
 fn mark_list(state: State<AppState>, work_id: i64) -> Result<Vec<Mark>> {
-    with(&state, |p| p.mark_list(work_id))
+    with(&state, |p| marks_on(p, work_id, &work_paragraphs(p, work_id)?))
+}
+
+/// The comments and edits on a paper, each on the words it was put on. A later version of Grade may break a PDF's text into paragraphs
+/// differently, so a mark whose words are no longer where they were is moved to where those words are now.
+fn marks_on(p: &Project, work_id: i64, paras: &[work::Para]) -> Result<Vec<Mark>> {
+    let mut marks = p.mark_list(work_id)?;
+    for m in &mut marks {
+        let there = |i: usize, start: usize| paras.get(i).is_some_and(|x| x.text.chars().skip(start).take(m.end - m.start).eq(m.quote.chars()));
+        if there(m.paragraph, m.start) {
+            continue;
+        }
+        let found = (!m.quote.trim().is_empty())
+            .then(|| paras.iter().enumerate().filter_map(|(i, x)| x.text.find(&m.quote).map(|b| (i, x.text[..b].chars().count()))).min_by_key(|(i, _)| i.abs_diff(m.paragraph)))
+            .flatten();
+        if let Some((i, start)) = found {
+            (m.paragraph, m.start, m.end) = (i, start, start + m.quote.chars().count());
+        }
+    }
+    Ok(marks)
 }
 
 /// Saves a comment or edit on the paper after checking it against the file: the span must still hold the text it quotes, and an edit
@@ -603,11 +623,12 @@ fn mark_save(state: State<AppState>, mark: Mark) -> Result<Mark> {
 
 pub fn mark_check_and_save(p: &Project, mark: &Mark) -> Result<Mark> {
     let w = p.work_get(mark.work_file_id)?;
-    if work::kind_of(Path::new(&w.original_name)) != "docx" {
-        return Err("Comments and edits on the paper work with Word (.docx) files. For this file, use the note to the student.".into());
+    let kind = work::kind_of(Path::new(&w.original_name));
+    if !["docx", "pdf", "txt", "md"].contains(&kind.as_str()) {
+        return Err("Comments and edits on the paper work with Word, PDF and text files. For this file, use the note to the student.".into());
     }
     let bytes = p.work_bytes(&w)?;
-    let paras = work::read_docx_bytes(&bytes)?;
+    let paras = work::paragraphs_of(&kind, &bytes)?;
     let text = &paras.get(mark.paragraph).ok_or("That paragraph is not in the paper.")?.text;
     let chars: Vec<char> = text.chars().collect();
     if mark.start > mark.end || mark.end > chars.len() {
@@ -617,7 +638,7 @@ pub fn mark_check_and_save(p: &Project, mark: &Mark) -> Result<Mark> {
     if quote != mark.quote {
         return Err("The selection did not match the paper. Select the text again.".into());
     }
-    if mark.replacement.is_some() {
+    if mark.replacement.is_some() && kind == "docx" {
         crate::annotate::edit_fits(&bytes, mark.paragraph, mark.start, mark.end)?;
     }
     p.mark_save(mark)
@@ -1423,7 +1444,10 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                 let bytes = p.work_bytes(w)?;
                 let mut plan = crate::annotate::Plan { author: author.clone(), date: date.clone(), start_notes: start_notes.clone(), span_notes: vec![] };
                 // Comments and edits made on the paper, as they were typed or chosen.
-                for m in p.mark_list(w.id)? {
+                let marks = p.mark_list(w.id)?;
+                // A style suggestion already put on the paper is not added a second time.
+                let on_paper = |para: usize, start: Option<usize>, end: Option<usize>, text: &str| marks.iter().any(|m| m.paragraph == para && Some(m.start) == start && Some(m.end) == end && m.note == text);
+                for m in marks.iter().cloned() {
                     plan.span_notes.push(crate::annotate::SpanNote { paragraph: m.paragraph, start: Some(m.start), end: Some(m.end), text: m.note, fix: m.replacement });
                 }
                 if let Some(paper) = &apa_paper {
@@ -1434,6 +1458,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                             continue;
                         };
                         match f.paragraph {
+                            Some(para) if on_paper(para, f.start, f.end, &text) => {}
                             Some(para) => plan.span_notes.push(crate::annotate::SpanNote { paragraph: para, start: f.start, end: f.end, text, fix: f.fix }),
                             None => plan.start_notes.push(text),
                         }
@@ -1447,6 +1472,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                             continue;
                         };
                         match f.paragraph {
+                            Some(para) if on_paper(para, f.start, f.end, &text) => {}
                             Some(para) => plan.span_notes.push(crate::annotate::SpanNote { paragraph: para, start: f.start, end: f.end, text, fix: f.fix }),
                             None => plan.start_notes.push(text),
                         }
@@ -1570,6 +1596,34 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
         }
     }
     Ok(FormsReport { files })
+}
+
+/// One student's graded paper as one PDF, written where the instructor chose: the paper with its comments and edits, the grading form,
+/// and the note to the student. Nothing in the course changes.
+#[tauri::command]
+fn export_graded(app: AppHandle, state: State<AppState>, work_id: i64, path: String) -> Result<()> {
+    let template_path = app.path().app_config_dir().ok().map(|d| d.join("grading-form.json"));
+    let template = Template::load(template_path.as_deref())?;
+    let bytes = with(&state, |p| graded_pdf(p, &template, work_id))?;
+    std::fs::write(&path, bytes).map_err(|e| format!("The PDF could not be saved. If it is open in another program, close it there and try again. ({e})"))
+}
+
+pub fn graded_pdf(p: &Project, template: &Template, work_id: i64) -> Result<Vec<u8>> {
+    let w = p.work_get(work_id)?;
+    let a = p.assignment_get(w.assignment_id)?;
+    let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
+    let student = p.student_list()?.into_iter().find(|s| s.id == Some(w.student_id)).ok_or("That student is no longer in the course.")?;
+    let mut form = form_for(p, &a, &rubric, &student)?;
+    if a.blind {
+        // Saving a copy to look at must not show whose paper it is.
+        form.student = p.blind_codes(a.id)?.into_iter().find(|c| c.0 == w.student_id).map(|c| c.1).unwrap_or_default();
+    }
+    let kind = work::kind_of(Path::new(&w.original_name));
+    let paragraphs = work::paragraphs_of(&kind, &p.work_bytes(&w)?)?;
+    let marks = marks_on(p, work_id, &paragraphs)?;
+    let about = if kind == "pdf" { "The paper's words are shown here; its own layout and pictures are in the file the student handed in." } else { "" };
+    let title = format!("{}: {}, graded", form.student, a.name);
+    pdf::render_graded(template, &pdf::MarkedPaper { paragraphs, marks, about: about.into() }, &form, &title)
 }
 
 /// The APA 7 review of one work file (.docx, .pdf, .txt, .md). Findings are advice for the instructor; nothing is changed.

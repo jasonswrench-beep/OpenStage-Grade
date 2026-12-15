@@ -453,7 +453,7 @@ async function run() {
   await railOpen("Citations");
   await settle("/APA 7 review:/.test(document.querySelector('[role=status]').innerText)", 10000);
   check("A clean paper typed one paragraph per line has no findings", /0 items in Style check and 0 items in Citations/.test(await statusText()), await statusText());
-  check("The clean paper keeps its paragraphs", (await js("document.querySelectorAll('.doc [data-para]').length")) > 15);
+  check("The clean paper keeps its paragraphs", (await js("document.querySelectorAll('.paper [data-para]').length")) > 15);
   await key("Escape");
   for (const k of ["1", "1", "2", "1"]) { await key("ArrowDown", "alt"); await key(k); }
   await wait(600);
@@ -740,16 +740,41 @@ async function run() {
   check("The style check says how it read the PDF and what it left out", bibPanel.includes("with 2 sources") && bibPanel.includes("Not checked for this assignment: Page layout, Title page and abstract.") && bibPanel.includes("This is a PDF"), bibPanel.slice(0, 900));
   check("It checks the sources and not the template", bibPanel.includes("DOI in the entry for Adams") && bibPanel.includes("The entry for Cole") && !bibPanel.includes("title page does not") && !bibPanel.includes("reference list labeled"), bibPanel.slice(0, 1500));
   await js("[...document.querySelectorAll('#evaluation-panel .findings button.link')].find(b=>b.textContent.includes('DOI in the entry')).click(), 1");
-  await settle("document.querySelector('.viewer mark') !== null");
-  check("Choosing a finding shows its words in the PDF's text", await js("const t=[...document.querySelectorAll('button')].find(b=>b.textContent==='Text'); return document.querySelector('.viewer mark')?.textContent.includes('10.1234/abcd') && t.getAttribute('aria-pressed')==='true' && document.querySelector('iframe.pdf-frame').hidden"), await js("document.querySelector('.viewer mark')?.textContent ?? ''"));
+  await settle("getSelection().toString().length > 0");
+  check("Choosing a finding selects its words in the PDF's text", await js("const t=[...document.querySelectorAll('button')].find(b=>b.textContent==='Comments and edits'); return getSelection().toString().includes('10.1234/abcd') && t.getAttribute('aria-pressed')==='true' && document.querySelector('iframe.pdf-frame').hidden"));
+  check("A paper with no comments says so", await js("return document.querySelector('.on-paper').textContent === 'No comments on the paper yet'"));
+  await js("[...document.querySelectorAll('#evaluation-panel button')].find(b=>/^Put \\d+ comments? on the paper$/.test(b.textContent)).click(), 1");
+  await settle("document.querySelector('.paper .bubble') !== null");
+  const put = await invoke("mark_list", { workId: bibFile.id });
+  check("Style check comments go on a PDF's words as bubbles, all at once", put.length > 0 && put.every((m) => m.note) && (await js("return document.querySelectorAll('.paper .bubble').length")) === put.length, JSON.stringify(put));
+  check("The bar above the paper counts them", await js(`return document.querySelector('.on-paper').textContent.startsWith('On the paper: ${put.length} comment')`));
+  await click(".on-paper button", "Next comment");
+  check("Next comment moves to the first bubble", await js(`return document.activeElement.id === 'bubble-${put[0].id}'`));
+  await invoke("grade_set_additional", { assignmentId: bib.id, studentId: id.Ada, text: "Synthetic note." });
+  fs.mkdirSync(exports, { recursive: true });
+  const gradedPath = path.join(exports, "graded.pdf");
+  await invoke("export_graded", { workId: bibFile.id, path: fwd(gradedPath) });
+  if (process.env.E2E_KEEP) {
+    const shot = await send("Page.captureScreenshot", { format: "png" });
+    fs.writeFileSync(path.join(process.env.E2E_KEEP, "comments.png"), Buffer.from((shot.result ?? shot).data, "base64"));
+  }
+  const gradedPdf = fs.readFileSync(gradedPath).toString("latin1");
+  check("One graded paper is saved as one tagged PDF", gradedPdf.includes("/StructTreeRoot") && gradedPdf.includes("/ActualText") && gradedPdf.includes("/S /Table"));
+  if (process.env.E2E_KEEP) fs.copyFileSync(gradedPath, path.join(process.env.E2E_KEEP, "graded.pdf"));
+  check("The Save graded PDF button is on the page", await js("const b=[...document.querySelectorAll('.reader-toolbar button')].find(b=>b.textContent==='Save graded PDF'); return !!b && !b.hidden"));
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${bib.id}, studentId: ${id.Bo} })), 1`);
+  await wait(500);
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${bib.id}, studentId: ${id.Ada} })), 1`);
+  await settle("document.querySelector('.paper .bubble') !== null");
+  check("A PDF with comments opens on its comments, with the note above", await js("return document.querySelector('iframe.pdf-frame').hidden && document.querySelector('.overall').textContent.includes('Synthetic note.')"));
   await railOpen("Citations");
   check("A source named only in an annotation is found missing", (await js("return document.querySelector('#evaluation-panel').innerText")).includes("Dunn (2017)"));
   await railOpen("Grammar check");
   await settle("/suggestion/.test(document.querySelector('#evaluation-panel h3')?.textContent ?? '')");
   check("The grammar check reads the PDF", await js("return /\\d+ suggestion/.test(document.querySelector('#evaluation-panel').innerText)"));
   check("Nothing marked hidden is showing (a PDF's text)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
-  await click(".reader-toolbar button", "Page");
-  check("Page shows the PDF again", await js("return !document.querySelector('iframe.pdf-frame').hidden && document.querySelector('.viewer article').parentElement.hidden"));
+  await click(".reader-toolbar button", "Original page");
+  check("Page shows the PDF again", await js("return !document.querySelector('iframe.pdf-frame').hidden && document.querySelector('.viewer .paper').parentElement.hidden"));
   await invoke("assignment_delete", { id: bib.id });
 
   // Exports.

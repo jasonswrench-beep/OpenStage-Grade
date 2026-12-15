@@ -239,6 +239,8 @@ export const api = {
   exportSummary: (assignmentId: number, path: string) => invoke<void>("export_summary", { assignmentId, path }),
   exportForms: (assignmentId: number, folder: string, combined: boolean, studentIds: number[] | null) =>
     invoke<{ files: string[] }>("export_forms", { assignmentId, folder, combined, studentIds }),
+  /** One graded paper as one PDF: the paper with its comments and edits, the grading form and the note to the student. */
+  exportGraded: (workId: number, path: string) => invoke<void>("export_graded", { workId, path }),
   exportAnnotated: (assignmentId: number, folder: string, author: string, includeApa: boolean, studentIds: number[] | null) =>
     invoke<AnnotatedReport>("export_annotated", { assignmentId, folder, author, includeApa, studentIds }),
 

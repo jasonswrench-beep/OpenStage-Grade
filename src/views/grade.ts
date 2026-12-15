@@ -4,10 +4,10 @@
 // returns focus to its toolbar button. Every pick and keystroke is saved at once.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
+import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type Mark, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
 import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go, prefs } from "../state.ts";
-import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
+import { fail, field, flushSaves, h, icon, pickSave, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
 import { createPaper, type Paper, type Sel } from "./paper.ts";
 
@@ -100,7 +100,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const mine = files.filter((f) => f.studentId === studentId);
   /** The comment box the instructor last worked in; library comments go there. */
   let target: HTMLTextAreaElement | null = null;
-  /** A Word paper shown with its comments and edits, and the words last selected on it: library comments go there instead. */
+  /** The paper shown with its comments and edits, and the words last selected on it: library comments go there instead. */
   let paper: Paper | null = null;
   let toPaper: Sel | null = null;
   let activeRow: Row | null = rows[0] ?? null;
@@ -234,6 +234,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       if (now && box.value !== now.comment) box.value = now.comment;
       showLib();
       showTotal();
+      drawOverall();
       savedState("Saved");
     };
     select.addEventListener("change", () => {
@@ -339,6 +340,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       queued(key, () => saveFn(text)).then(() => savedState("Saved"), fail);
     };
     box.addEventListener("input", persist);
+    box.addEventListener("input", () => drawOverall());
     box.addEventListener("keydown", (e) => {
       // A slash code followed by Space, Tab or Enter becomes the library comment, exactly as stored.
       if (e.key !== " " && e.key !== "Tab" && e.key !== "Enter") return;
@@ -550,19 +552,63 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     reveal(additional);
     status(`Added ${stamp.trim()} to the note to the student. Type the comment, or a slash and a code.`);
   }
-  /** Paragraphs laid out for reading, each marked with its number so a finding can be shown in it. */
-  function textArticle(paragraphs: Para[]): HTMLElement {
-    return h("article", { class: "doc" }, paragraphs.map((p, i) => {
-      const lvl = p.headingLevel && p.headingLevel <= 5 ? p.headingLevel + 1 : 0;
-      const el = lvl ? h(`h${Math.min(6, lvl)}` as "h2", { "data-para": String(i) }) : h("p", { "data-para": String(i) });
-      el.textContent = p.text;
-      if (p.alignment === "center") el.classList.add("center");
-      if (p.alignment === "right") el.classList.add("right");
-      if ((p.hangingIndentTwips ?? 0) > 0) el.classList.add("hanging");
-      else if ((p.firstLineIndentTwips ?? 0) > 0) el.classList.add("indent");
-      if (p.bold) el.classList.add("bold");
-      return el;
-    }));
+  /** What has been said about the whole paper: each rubric row's level and comment, and the note to the student. Shown above the paper. */
+  const overall = h("details", { class: "overall", open: true });
+  const onPaper = h("span", { class: "on-paper", role: "group", "aria-label": "Comments on this paper" });
+  function drawOverall(): void {
+    const told = rowEls.map(({ r, select }) => ({
+      label: r.label,
+      level: r.levels.find((l) => String(l.id) === select.value)?.label ?? "",
+      score: scoreOf(r)?.score ?? null,
+      max: r.max,
+      text: commentBoxes.get(r.key)!.value,
+    })).filter((x) => x.level || x.score !== null || x.text.trim());
+    const said = told.filter((x) => x.text.trim()).length;
+    const note = additional.value.trim() !== "";
+    const s = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+    overall.hidden = !told.length && !note;
+    overall.replaceChildren(
+      h("summary", {}, `About the whole paper: ${s(said, "rubric comment")}${note ? " and a note to the student" : ""}`),
+      h("dl", {}, told.flatMap((x) => [
+        h("dt", {}, x.label, " ", h("strong", {}, [x.level, x.score !== null ? `${formatMilli(x.score)} of ${formatMilli(x.max)}` : "not scored"].filter(Boolean).join(", "))),
+        x.text.trim() ? h("dd", {}, x.text) : null,
+      ]), note ? [h("dt", {}, "Note to the student"), h("dd", {}, additional.value)] : null),
+      h("div", { class: "button-row" },
+        h("button", { type: "button", class: "small", onclick: () => setTool("rubric") }, "Change rubric comments"),
+        h("button", { type: "button", class: "small", onclick: () => reveal(additional) }, "Change the note")),
+    );
+    const n = paper?.counts() ?? { comments: 0, edits: 0 };
+    const any = n.comments + n.edits > 0;
+    onPaper.hidden = !paper;
+    onPaper.replaceChildren(
+      h("span", {}, any ? `On the paper: ${s(n.comments, "comment")}, ${s(n.edits, "edit")}` : "No comments on the paper yet"),
+      any ? h("button", { type: "button", class: "small", onclick: () => void step(-1) }, "Previous comment") : "",
+      any ? h("button", { type: "button", class: "small", onclick: () => void step(1) }, "Next comment") : "",
+    );
+  }
+  const step = async (by: 1 | -1) => {
+    await toComments();
+    paper?.step(by);
+  };
+  /** A PDF's page cannot hold comments, so its words are brought up before anything is put on them. */
+  const toComments = async () => {
+    if (pdfView) await pdfView.show(true);
+  };
+  function openPaper(w: WorkFile, paragraphs: Para[], marks: Mark[]): Paper {
+    return createPaper({
+      workId: w.id,
+      paragraphs,
+      marks,
+      viewer,
+      findCode: (code) => library.find((c) => c.code.toLowerCase() === code) ?? byCatalogId(code) ?? forFinding(code),
+      onSelect: (sel) => {
+        toPaper = sel;
+        drawTarget();
+      },
+      onChange: () => {
+        if (currentWork?.id === w.id && paper) drawOverall();
+      },
+    });
   }
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
@@ -571,6 +617,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     toPaper = null;
     paperTools.hidden = true;
     pdfTools.hidden = true;
+    onPaper.hidden = true;
     pdfView = null;
     findings = null;
     grammarFor = null;
@@ -592,24 +639,14 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     try {
       currentView = await api.workView(w.id);
       const v = currentView;
-      if (v.kind === "text" && /\.docx$/i.test(w.originalName)) {
-        // A Word paper: comments and edits go on the paper itself, and into the annotated Word copy.
+      if (v.kind === "text") {
+        // Comments and edits go on the paper itself, into the graded PDF and, for a Word paper, into the annotated Word copy.
         const marks = await api.markList(w.id);
-        paper = createPaper({
-          workId: w.id,
-          paragraphs: v.paragraphs,
-          marks,
-          viewer,
-          findCode: (code) => library.find((c) => c.code.toLowerCase() === code) ?? byCatalogId(code) ?? forFinding(code),
-          onSelect: (sel) => {
-            toPaper = sel;
-            drawTarget();
-          },
-        });
-        viewer.replaceChildren(paper.el);
+        if (currentWork?.id !== w.id) return;
+        paper = openPaper(w, v.paragraphs, marks);
+        viewer.replaceChildren(overall, paper.el);
         paperTools.hidden = false;
-      } else if (v.kind === "text") {
-        viewer.replaceChildren(textArticle(v.paragraphs));
+        drawOverall();
       } else if ((v.kind === "file" || v.kind === "stream") && /^(audio|video)\//.test(v.mime)) {
         const src = v.kind === "file" ? convertFileSrc(v.path) : convertFileSrc(v.token, "osgmedia");
         const label = fileLabel(w, mine.indexOf(w));
@@ -642,27 +679,43 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         if (v.mime !== "application/pdf") return viewer.replaceChildren(h("img", { src, alt: `${label}, submitted image` }));
         const page = h("iframe", { src, title: `${label}, PDF`, class: "pdf-frame" });
         const text = h("div", { hidden: true });
-        viewer.replaceChildren(page, text);
+        // Closed at first, so the page as it was handed in is what shows.
+        overall.open = false;
+        viewer.replaceChildren(overall, page, text);
         pdfTools.hidden = false;
-        pdfPage.setAttribute("aria-pressed", "true");
-        pdfText.setAttribute("aria-pressed", "false");
+        paperTools.hidden = false;
         pdfView = {
           show: async (asText) => {
-            if (asText && !text.hasChildNodes()) {
-              const paragraphs = await api.workText(w.id);
-              // Another file may have been opened meanwhile.
-              if (currentWork?.id !== w.id) return;
-              text.replaceChildren(h("p", { class: "hint" }, "The PDF's words, for the checks. Layout, pictures and some line breaks are not shown; Page shows the work as it was handed in."), textArticle(paragraphs));
-            }
             page.hidden = asText;
             text.hidden = !asText;
             pdfPage.setAttribute("aria-pressed", String(!asText));
             pdfText.setAttribute("aria-pressed", String(asText));
           },
         };
+        let marked: Paper | null = null;
+        try {
+          const [paragraphs, marks] = await Promise.all([api.workText(w.id), api.markList(w.id)]);
+          // Another file may have been opened meanwhile.
+          if (currentWork?.id !== w.id) return;
+          marked = paper = openPaper(w, paragraphs, marks);
+          text.replaceChildren(h("p", { class: "hint" }, "The PDF's words, where comments and edits go. Layout and pictures are not shown here; Original page shows the work as it was handed in."), paper.el);
+          drawOverall();
+        } catch (e) {
+          // A scan has no words to comment on; its page is still shown.
+          if (currentWork?.id !== w.id) return;
+          text.replaceChildren(h("p", { class: "notice" }, String(e)));
+          paperTools.hidden = true;
+          drawOverall();
+        }
+        pdfPage.setAttribute("aria-pressed", "true");
+        pdfText.setAttribute("aria-pressed", "false");
+        // The page as it was handed in shows first, unless there are comments or edits on the paper, which it cannot show.
+        if (marked?.counts().comments || marked?.counts().edits) await pdfView.show(true);
       } else viewer.replaceChildren(h("p", { class: "notice" }, v.kind === "unsupported" ? v.message : "This file cannot be shown here."));
     } catch (e) {
       viewer.replaceChildren(h("p", { class: "notice" }, String(e)));
+    } finally {
+      saveGraded.hidden = !readable();
     }
   }
 
@@ -672,32 +725,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     else mark(f);
   }
   function mark(f: Finding): void {
-    if (paper) {
-      // On a Word paper the passage is selected, so a comment chosen next goes on it.
-      if (f.paragraph === null) return;
-      paper.show(f.paragraph, f.start, f.end);
-      status(`Selected in paragraph ${f.paragraph + 1}. Choose a comment to put on it, or type to change it.`);
-      return;
-    }
-    viewer.querySelectorAll("mark").forEach((m) => m.replaceWith(document.createTextNode(m.textContent ?? "")));
-    viewer.querySelectorAll(".flagged").forEach((x) => x.classList.remove("flagged"));
-    if (f.paragraph === null) return;
-    const el = viewer.querySelector<HTMLElement>(`[data-para="${f.paragraph}"]`);
-    if (!el) return;
-    el.normalize();
-    el.classList.add("flagged");
-    const text = el.textContent ?? "";
-    if (f.start !== null && f.end !== null) {
-      const chars = Array.from(text);
-      const before = chars.slice(0, f.start).join("");
-      const mid = chars.slice(f.start, f.end).join("");
-      const after = chars.slice(f.end).join("");
-      el.replaceChildren(before, h("mark", {}, mid), after);
-    }
-    el.scrollIntoView({ block: "center" });
-    // Focus stays on the finding, so say what was marked for anyone not looking at the page.
-    const shown = f.start !== null && f.end !== null ? Array.from(text).slice(f.start, f.end).join("") : "";
-    status(`Shown in paragraph ${f.paragraph + 1}${shown ? `: "${shown.length > 80 ? shown.slice(0, 80) + "…" : shown}"` : ""}.`);
+    // The passage is selected, so a comment chosen next goes on it.
+    if (!paper || f.paragraph === null) return;
+    paper.show(f.paragraph, f.start, f.end);
+    status(`Selected in paragraph ${f.paragraph + 1}. Choose a comment to put on it, or type to change it.`);
   }
 
   function findingList(items: Finding[]): HTMLElement {
@@ -713,6 +744,31 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           : h("span", { class: "hint" }, " For your review: no checked comment for students yet."),
       );
     }));
+  }
+
+  /** Puts the comment for each finding on the paper, beside its words, in one go. */
+  function placeButton(items: Finding[]): HTMLElement | string {
+    const ready = items.flatMap((f) => {
+      const comment = forFinding(f.palette_code);
+      return comment && f.paragraph !== null ? [{ paragraph: f.paragraph, start: f.start ?? 0, end: f.end ?? f.start ?? 0, comment }] : [];
+    });
+    if (!ready.length || !paper) return "";
+    const rest = items.length - ready.length;
+    const n = (k: number, one: string) => `${k} ${one}${k === 1 ? "" : "s"}`;
+    const b = h("button", { type: "button", class: "small", onclick: async () => {
+      if (!paper) return;
+      b.disabled = true;
+      try {
+        await toComments();
+        const added = await paper.placeAll(ready);
+        status(added ? `Put ${n(added, "comment")} on the paper. Read each one, and delete any you do not agree with.` : "Those comments are already on the paper.");
+      } catch (e) {
+        fail(e);
+      } finally {
+        b.disabled = false;
+      }
+    } }, `Put ${n(ready.length, "comment")} on the paper`);
+    return h("div", { class: "button-row" }, b, rest ? h("span", { class: "hint" }, `${n(rest, "item")} stay${rest === 1 ? "s" : ""} in this list only: no passage, or no comment for students yet.`) : "");
   }
 
   /** What the review did not look at, so a short list of findings is not taken for a full check. */
@@ -754,10 +810,12 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         // Said before the list, so it is not missed below a long one.
         cites.length ? h("p", { class: "hint" }, `Citation and reference matching has ${cites.length} more in Citations.`) : "",
         ...scopeNotes(sources),
+        placeButton(own),
         own.length ? findingList(own) : h("p", {}, `No ${style.label} style problems were found by the automatic checks. Some things, such as page breaks, are not checked.`),
       );
       citeOut.replaceChildren(
         h("h3", {}, `${cites.length} item${cites.length === 1 ? "" : "s"} to review`),
+        placeButton(cites),
         cites.length ? findingList(cites) : h("p", {}, a.checksOff.includes("citations") ? "This assignment does not check citations." : a.annotated ? "Every source named in the annotations was found in the bibliography." : listName(style.id).cited),
       );
       const n = (k: number) => `${k} item${k === 1 ? "" : "s"}`;
@@ -1035,11 +1093,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   }
   const fileName = h("span", { class: "filename" });
   const paperTools = h("span", { class: "paper-tools", hidden: true },
-    h("button", { type: "button", class: "small with-icon", title: "Ctrl+Alt+M", onclick: () => paper?.openComment() }, icon("nav-comments"), "Comment"),
-    h("button", { type: "button", class: "small with-icon", title: "Select words and type, or press Delete", onclick: () => paper?.openEdit() }, icon("edit"), "Edit"),
+    h("button", { type: "button", class: "small with-icon", title: "Ctrl+Alt+M", onclick: () => void toComments().then(() => paper?.openComment()) }, icon("nav-comments"), "Comment"),
+    h("button", { type: "button", class: "small with-icon", title: "Select words and type, or press Delete", onclick: () => void toComments().then(() => paper?.openEdit()) }, icon("edit"), "Edit"),
   );
-  const pdfPage = h("button", { type: "button", class: "small", "aria-pressed": "true", onclick: () => void pdfView?.show(false) }, "Page");
-  const pdfText = h("button", { type: "button", class: "small", "aria-pressed": "false", onclick: () => void pdfView?.show(true).catch(fail) }, "Text");
+  const pdfPage = h("button", { type: "button", class: "small", "aria-pressed": "true", onclick: () => void pdfView?.show(false) }, "Original page");
+  const pdfText = h("button", { type: "button", class: "small", "aria-pressed": "false", onclick: () => void pdfView?.show(true).catch(fail) }, "Comments and edits");
   const pdfTools = h("span", { class: "paper-tools", hidden: true, role: "group", "aria-label": "Show the PDF as" }, pdfPage, pdfText);
   const fileTabs = mine.length > 1
     ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", "data-work": String(w.id), "aria-pressed": "false", onclick: async () => { await showWork(w); checkShown(); } }, fileLabel(w, i))))
@@ -1049,8 +1107,24 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     readingScale = Number(sizePick.value);
     viewer.style.setProperty("--reading-scale", sizePick.value);
   });
+  /** Saves the paper shown, graded, as one PDF. */
+  const saveGraded = h("button", { type: "button", class: "small", hidden: true, title: "The paper with its comments and edits, the rubric and the note, in one PDF", onclick: async () => {
+    const w = currentWork;
+    if (!w) return;
+    try {
+      await flushSaves();
+      const name = `${student.name} - ${a.name}${mine.length > 1 ? ` ${mine.indexOf(w) + 1}` : ""} (graded).pdf`.replace(/[\\/:*?"<>|]/g, "_");
+      const path = await pickSave("Save this graded paper as a PDF", name, ["pdf"]);
+      if (!path) return;
+      status("Writing the PDF…");
+      await api.exportGraded(w.id, path);
+      status(`Saved the graded paper: ${path}`);
+    } catch (e) {
+      fail(e);
+    }
+  } }, "Save graded PDF");
   const workArea = h("section", { class: "work-viewer", "aria-label": "Student work" },
-    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pdfTools, h("span", { class: "reader-end" }, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
+    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pdfTools, onPaper, h("span", { class: "reader-end" }, saveGraded, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
     viewer,
   );
 
@@ -1093,7 +1167,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   /** A style without an automatic review yet: says so, and lists that style's comments. */
   const styleList = h("ul", { class: "comment-list", "aria-label": `${style.label} comments` });
   const styleBody = h("div", {},
-    h("p", { class: "notice" }, `Grade has no automatic ${style.label} check yet. These are the built-in ${style.label} comments; select words on a Word paper, then choose one to put it there.`),
+    h("p", { class: "notice" }, `Grade has no automatic ${style.label} check yet. These are the built-in ${style.label} comments; select words on the paper, then choose one to put it there.`),
     makeTargetLine(),
     styleList,
   );

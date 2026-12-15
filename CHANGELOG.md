@@ -13,6 +13,11 @@
   and says how many sources it found.
 - The style, citation, grammar and writing pattern checks, and AI suggestions, read PDFs. Text shows the PDF's words and where
   a suggestion is. Layout is not checked in a PDF, and a scan has no words to read.
+- Comments and edits go on PDF and text papers too, as bubbles beside the words. A PDF opens on its original page until it has
+  some. The bar above a paper says how many there are and moves between them, and rubric comments and the note show above the paper.
+- Put all the style check's comments on a paper at once, each beside its passage, then change or delete the ones you disagree with.
+- Save graded PDF, on the grading page: the paper with its comments and edits, the rubric and the note in one PDF.
+- Rubric import reads points that sit in a row of their own, and levels listed from lowest to highest.
 - Saving a comment that seems to name a student on the roster asks first.
 - Courses opened in this version are updated and no longer open in 0.2.0. To copy from a course last used in an earlier
   version, open it once in this one first.

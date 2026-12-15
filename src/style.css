@@ -381,6 +381,15 @@ html.large-text .grade-score { margin-left: 0; }
   border-radius: 8px; box-shadow: 0 6px 20px #00000033; padding: 0.6rem 0.75rem; display: flex; flex-direction: column; gap: 0.4rem; }
 .popover input, .popover textarea { width: 100%; }
 .paper-tools { display: inline-flex; gap: 0.4rem; }
+.paper-tools button[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); font-weight: 600; text-decoration: underline; }
+.on-paper { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; font-weight: 600; }
+.reader-end button { margin-right: 0.75rem; }
+/* What was said about the whole paper, above it. */
+.overall { max-width: 76rem; margin: 0 auto 1rem; padding: 0.6rem 1rem; background: var(--bg); border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; }
+.overall summary { font-weight: 600; cursor: pointer; }
+.overall dl { margin: 0.6rem 0; }
+.overall dt { margin-top: 0.5rem; }
+.overall dd { margin: 0.1rem 0 0 1rem; white-space: pre-wrap; }
 @media (max-width: 900px) {
   .paper { grid-template-columns: minmax(0, 1fr); }
   .paper .ptext { padding: 0 1.25rem 0.85em; }

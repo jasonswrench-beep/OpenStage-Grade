@@ -4,7 +4,8 @@
 //! language, the title shown in the window, real text with a Unicode map, an embedded font subset, and decoration (bands, rules, repeated
 //! header rows) marked as artifacts so screen readers skip it.
 
-use crate::project::{err, Result};
+use crate::project::{err, Mark, Result};
+use crate::work::Para;
 use pdf_writer::types::{ArtifactType, CidFontType, FontFlags, StructRole, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use serde::Deserialize;
@@ -231,6 +232,8 @@ enum Op {
     Text { x: f32, y: f32, font: F, size: f32, glyphs: Vec<u16>, color: (f32, f32, f32) },
     BeginTag { mcid: i32 },
     BeginArtifact,
+    /// A stretch that says something other than its letters do, such as struck-through words, with what a screen reader should say.
+    BeginSaid { text: String },
     End,
 }
 
@@ -580,6 +583,263 @@ fn layout_form(b: &mut Builder, form: &Form, parent: usize) {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------------
+// The paper with its comments and edits
+
+/// The paper's paragraphs and the comments and edits on them.
+pub struct MarkedPaper {
+    pub paragraphs: Vec<Para>,
+    pub marks: Vec<Mark>,
+    /// Said under the title, such as that a PDF's layout is not shown.
+    pub about: String,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Ink {
+    Plain,
+    Deleted,
+    Inserted,
+    /// The number that leads to a comment in the margin.
+    Number,
+}
+
+/// One character of a marked paragraph, how it is drawn, and the comment whose number ends here.
+#[derive(Clone, Copy)]
+struct Drawn {
+    c: char,
+    ink: Ink,
+    shaded: bool,
+    comment: Option<usize>,
+}
+
+/// The paragraph's characters with its edits in place and a number after each commented passage. `numbers` pairs marks with numbers.
+fn drawn(text: &str, marks: &[(&Mark, Option<usize>)]) -> Vec<Drawn> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = Vec::new();
+    let put = |out: &mut Vec<Drawn>, s: &str, ink: Ink, shaded: bool| out.extend(s.chars().map(|c| Drawn { c, ink, shaded, comment: None }));
+    for pos in 0..=chars.len() {
+        for (m, n) in marks.iter().filter(|(m, _)| m.end.min(chars.len()) == pos) {
+            if let Some(r) = &m.replacement {
+                put(&mut out, r, Ink::Inserted, n.is_some());
+            }
+            if let Some(n) = n {
+                let from = out.len();
+                put(&mut out, &format!("[{n}]"), Ink::Number, false);
+                out[from].comment = Some(*n);
+            }
+        }
+        if let Some(c) = chars.get(pos) {
+            let inside = |m: &Mark| m.start <= pos && pos < m.end;
+            let deleted = marks.iter().any(|(m, _)| m.replacement.is_some() && inside(m));
+            let shaded = marks.iter().any(|(m, n)| n.is_some() && inside(m));
+            let c = if matches!(c, '\n' | '\r' | '\t') { ' ' } else { *c };
+            out.push(Drawn { c, ink: if deleted { Ink::Deleted } else { Ink::Plain }, shaded, comment: None });
+        }
+    }
+    out
+}
+
+/// Comments waiting to be drawn in the margin, with how far down the page the margin is filled.
+struct Margin {
+    x: f32,
+    width: f32,
+    y: f32,
+    /// Each line, whether it is a heading, the element it belongs to, and whether a gap follows it.
+    waiting: std::collections::VecDeque<(String, F, usize, bool)>,
+}
+
+impl Margin {
+    fn draw(&mut self, b: &mut Builder) {
+        let size = b.t.sizes.small + 0.5;
+        let lead = Builder::leading(size);
+        let (text, rule) = (rgb(&b.t.colors.text), rgb(&b.t.colors.band));
+        while self.y - lead >= b.bottom() {
+            let Some((line, font, e, last)) = self.waiting.pop_front() else { return };
+            let (x, top) = (self.x, self.y);
+            b.artifact(|b| b.page().ops.push(Op::Fill { x: x - 7.0, y: top - lead, w: 2.5, h: lead, color: rule }));
+            self.y -= lead;
+            b.tag(e);
+            b.text(x, self.y + size * 0.25, font, size, &line, text);
+            b.end();
+            if last {
+                self.y -= size * 0.8;
+            }
+        }
+    }
+
+    fn next_page(&mut self, b: &mut Builder) {
+        b.new_page();
+        self.y = b.y;
+        self.draw(b);
+    }
+}
+
+fn layout_paper(b: &mut Builder, paper: &MarkedPaper, form: &Form, parent: usize) {
+    const DELETED: &str = "#A61B1B";
+    const INSERTED: &str = "#0B5C2E";
+    let t = b.t;
+    b.new_page();
+    let (x0, size) = (t.page.margin, t.sizes.body + 0.5);
+    let lead = size * 1.4;
+    let gap = 26.0;
+    let left = (b.body_width() - gap) * 0.66;
+    // The title in a band, then what is on the paper.
+    let th = Builder::leading(t.sizes.title) + 2.0 * t.sizes.padding;
+    let top = b.y;
+    b.band(x0, top, b.body_width(), th);
+    let h1 = b.elem(StructRole::H1, parent);
+    b.tag(h1);
+    b.text(x0 + t.sizes.padding * 2.0, top - th + t.sizes.padding + t.sizes.title * 0.3, F::Bold, t.sizes.title, &format!("{}: {}", form.student, form.assignment), rgb(&t.colors.band_text));
+    b.end();
+    b.y = top - th - t.sizes.padding * 2.0;
+    let mut marks: Vec<&Mark> = paper.marks.iter().collect();
+    marks.sort_by_key(|m| (m.paragraph, m.start, m.end, m.id));
+    let mut n = 0;
+    let marks: Vec<(&Mark, Option<usize>)> = marks
+        .into_iter()
+        .map(|m| {
+            (m, (!m.note.trim().is_empty()).then(|| {
+                n += 1;
+                n
+            }))
+        })
+        .collect();
+    let edits = marks.iter().filter(|(m, _)| m.replacement.is_some()).count();
+    let count = |n: usize, one: &str| format!("{n} {one}{}", if n == 1 { "" } else { "s" });
+    let about = format!(
+        "{} and {} on the paper. Numbers in brackets lead to the comments beside the text.{} The rubric and the note to the student follow the paper.{}",
+        count(n, "comment"),
+        count(edits, "edit"),
+        if edits > 0 { " Words taken out are struck through and words put in are underlined." } else { "" },
+        if paper.about.is_empty() { String::new() } else { format!(" {}", paper.about) },
+    );
+    let p = b.elem(StructRole::P, parent);
+    for line in b.wrap(&about, F::Regular, t.sizes.small, b.body_width()) {
+        b.y -= Builder::leading(t.sizes.small);
+        b.tag(p);
+        b.text(x0, b.y + t.sizes.small * 0.25, F::Regular, t.sizes.small, &line, rgb(&t.colors.text));
+        b.end();
+    }
+    b.y -= t.sizes.padding * 3.0;
+
+    let mut margin = Margin { x: x0 + left + gap, width: b.body_width() - left - gap, y: b.y, waiting: Default::default() };
+    for (i, para) in paper.paragraphs.iter().enumerate() {
+        let own: Vec<(&Mark, Option<usize>)> = marks.iter().filter(|(m, _)| m.paragraph == i).copied().collect();
+        if para.text.trim().is_empty() && own.is_empty() {
+            continue;
+        }
+        let heading = para.heading_level.is_some();
+        let font = if heading || para.bold == Some(true) { F::Bold } else { F::Regular };
+        let hang = para.hanging_indent_twips.unwrap_or(0) > 0;
+        let first = !hang && para.first_line_indent_twips.unwrap_or(0) > 0;
+        let letters = drawn(&para.text, &own);
+        let widths: Vec<f32> = {
+            let fd = b.font(font);
+            letters.iter().map(|d| fd.width(d.c.encode_utf8(&mut [0; 4]), size)).collect()
+        };
+        let e = b.elem(if heading { StructRole::H2 } else { StructRole::P }, parent);
+        // Where each line starts and ends, broken at spaces, or inside a word longer than the line.
+        let mut lines: Vec<(usize, usize, f32)> = Vec::new();
+        let mut at = 0;
+        while at < letters.len() {
+            let indent = if (hang && !lines.is_empty()) || (first && lines.is_empty()) { 24.0 } else { 0.0 };
+            let (mut end, mut w, mut space) = (at, 0.0, None);
+            while end < letters.len() && (w + widths[end] <= left - indent || end == at) {
+                w += widths[end];
+                if letters[end].c == ' ' {
+                    space = Some(end + 1);
+                }
+                end += 1;
+            }
+            if end < letters.len() && letters[end].c != ' ' {
+                end = space.unwrap_or(end);
+            }
+            lines.push((at, end, indent));
+            at = end;
+            while at < letters.len() && letters[at].c == ' ' && letters[at].comment.is_none() && letters[at].ink == Ink::Plain {
+                at += 1;
+            }
+        }
+        for (from, to, indent) in lines {
+            if b.y - lead < b.bottom() {
+                margin.next_page(b);
+            }
+            let line_top = b.y;
+            b.y -= lead;
+            let y = b.y + size * 0.35;
+            let total: f32 = widths[from..to].iter().sum();
+            let mut x = x0 + indent + if para.alignment.as_deref() == Some("center") { ((left - indent - total) / 2.0).max(0.0) } else { 0.0 };
+            // Runs drawn alike, with where each starts.
+            let mut runs: Vec<(usize, usize, f32, f32)> = Vec::new();
+            for k in from..to {
+                match runs.last_mut() {
+                    Some(r) if letters[r.0].ink == letters[k].ink && letters[r.0].shaded == letters[k].shaded => {
+                        r.1 = k + 1;
+                        r.3 += widths[k];
+                    }
+                    _ => runs.push((k, k + 1, x, widths[k])),
+                }
+                x += widths[k];
+            }
+            let shade = rgb(&t.colors.subtle_fill);
+            b.artifact(|b| {
+                for (k, _, x, w) in runs.iter().filter(|r| letters[r.0].shaded) {
+                    let _ = k;
+                    b.page().ops.push(Op::Fill { x: *x, y: y - size * 0.28, w: *w, h: size * 1.2, color: shade });
+                }
+            });
+            b.tag(e);
+            for (k, end, x, _) in &runs {
+                let s: String = letters[*k..*end].iter().map(|d| d.c).collect();
+                let ink = letters[*k].ink;
+                let (said, color) = match ink {
+                    Ink::Plain => (None, rgb(&t.colors.text)),
+                    Ink::Deleted => (Some(format!("[deleted: {s}]")), rgb(DELETED)),
+                    Ink::Inserted => (Some(format!("[inserted: {s}]")), rgb(INSERTED)),
+                    Ink::Number => (Some(format!(" [comment {}] ", s.trim_matches(['[', ']']))), rgb(&t.colors.text)),
+                };
+                let spoken = said.is_some();
+                if let Some(text) = said {
+                    b.page().ops.push(Op::BeginSaid { text });
+                }
+                b.text(*x, y, font, size, &s, color);
+                if spoken {
+                    b.end();
+                }
+            }
+            b.end();
+            b.artifact(|b| {
+                for (k, _, x, w) in &runs {
+                    let (at, color) = match letters[*k].ink {
+                        Ink::Deleted => (y + size * 0.28, rgb(DELETED)),
+                        Ink::Inserted => (y - size * 0.15, rgb(INSERTED)),
+                        _ => continue,
+                    };
+                    b.page().ops.push(Op::Line { x1: *x, y1: at, x2: x + w, y2: at, color });
+                }
+            });
+            // The comments whose numbers stand on this line start beside it, or under the comment above.
+            for n in letters[from..to].iter().filter_map(|d| d.comment) {
+                let Some((m, _)) = own.iter().find(|(_, k)| *k == Some(n)) else { continue };
+                let small = t.sizes.small + 0.5;
+                let c = b.elem(StructRole::P, parent);
+                let mut text: Vec<(String, F, usize, bool)> = vec![(format!("Comment {n}"), F::Bold, c, false)];
+                text.extend(b.wrap(&m.note, F::Regular, small, margin.width).into_iter().map(|l| (l, F::Regular, c, false)));
+                text.last_mut().expect("a heading").3 = true;
+                if margin.waiting.is_empty() {
+                    margin.y = margin.y.min(line_top);
+                }
+                margin.waiting.extend(text);
+                margin.draw(b);
+            }
+        }
+        b.y -= size * 0.7;
+    }
+    while !margin.waiting.is_empty() {
+        margin.next_page(b);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------------
 // Writing the file
 
 struct Embedded {
@@ -672,14 +932,31 @@ fn xmp(title: &str, lang: &str) -> Vec<u8> {
 
 /// Lays out and writes one PDF holding the given forms, each starting on a new page.
 pub fn render(template: &Template, forms: &[Form], title: &str) -> Result<Vec<u8>> {
+    write(template, title, |b| {
+        for form in forms {
+            let parent = if forms.len() > 1 { b.elem(StructRole::Sect, 0) } else { 0 };
+            layout_form(b, form, parent);
+        }
+    })
+}
+
+/// One graded paper in one PDF: the paper's words with the comments beside them and the edits shown in place, then the grading form
+/// and the note to the student.
+pub fn render_graded(template: &Template, paper: &MarkedPaper, form: &Form, title: &str) -> Result<Vec<u8>> {
+    write(template, title, |b| {
+        let sect = b.elem(StructRole::Sect, 0);
+        layout_paper(b, paper, form, sect);
+        let sect = b.elem(StructRole::Sect, 0);
+        layout_form(b, form, sect);
+    })
+}
+
+fn write(template: &Template, title: &str, layout: impl FnOnce(&mut Builder)) -> Result<Vec<u8>> {
     let regular = find_font(&template.fonts.regular).ok_or("No usable font was found on this computer for the PDF form. The template lists the fonts it looks for.")?;
     let bold = find_font(&template.fonts.bold).unwrap_or_else(|| regular.clone());
     let mut b = Builder { t: template, regular: FontData::load(regular)?, bold: FontData::load(bold)?, pages: Vec::new(), elems: Vec::new(), y: 0.0 };
     b.elems.push(Elem { role: StructRole::Document, parent: None, kids: Vec::new(), header_scope: false });
-    for form in forms {
-        let parent = if forms.len() > 1 { b.elem(StructRole::Sect, 0) } else { 0 };
-        layout_form(&mut b, form, parent);
-    }
+    layout(&mut b);
 
     let mut pdf = Pdf::new();
     let mut counter = 0;
@@ -735,6 +1012,9 @@ pub fn render(template: &Template, forms: &[Form], title: &str) -> Result<Vec<u8
                 }
                 Op::BeginArtifact => {
                     c.begin_marked_content_with_properties(Name(b"Artifact")).properties().artifact().kind(ArtifactType::Layout);
+                }
+                Op::BeginSaid { text } => {
+                    c.begin_marked_content_with_properties(Name(b"Span")).properties().actual_text(TextStr(text));
                 }
                 Op::End => {
                     c.end_marked_content();
@@ -873,6 +1153,40 @@ mod tests {
         let d = today();
         assert_eq!(d.len(), 10);
         assert!(d.starts_with("20"));
+    }
+
+    #[test]
+    fn a_graded_paper_shows_its_comments_and_edits() {
+        let t = Template::load(None).unwrap();
+        if find_font(&t.fonts.regular).is_none() {
+            eprintln!("no system font; skipping");
+            return;
+        }
+        let long = "Sleep shapes how well students remember what they read the night before an exam. ".repeat(9);
+        let para = |text: &str| Para { text: text.into(), ..Default::default() };
+        let mut paragraphs = vec![Para { heading_level: Some(1), ..para("Sleep and Learning") }, para("Adams (2021) studyed students.")];
+        paragraphs.extend((0..12).map(|_| para(&long)));
+        let mark = |id: i64, paragraph: usize, start: usize, end: usize, note: &str, replacement: Option<&str>| Mark {
+            id: Some(id), work_file_id: 1, paragraph, start, end,
+            quote: paragraphs[paragraph].text.chars().skip(start).take(end - start).collect(),
+            note: note.into(), replacement: replacement.map(Into::into), comment_id: None,
+        };
+        let mut marks = vec![mark(1, 1, 0, 12, "Say who Adams is.", None), mark(2, 1, 13, 20, "", Some("studied"))];
+        // More comments than fit beside their paragraph run on down the margin and over the page.
+        marks.extend((0..14).map(|k| mark(10 + k, 13, 6 * k as usize, 6 * k as usize + 5, &format!("Margin note {k} says something long enough to take up two or three lines beside the paper."), None)));
+        let paper = MarkedPaper { paragraphs, marks, about: "Layout is not shown.".into() };
+        let bytes = render_graded(&t, &paper, &sample_form("Ada Quill"), "Graded").unwrap();
+        let s = String::from_utf8_lossy(&bytes);
+        for needle in ["/StructTreeRoot", "/ActualText", "/S /Table", "/Marked true"] {
+            assert!(s.contains(needle), "missing {needle}");
+        }
+        let text = pdf_extract::extract_text_from_mem(&bytes).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        for needle in ["15 comments and 1 edit on the paper", "Comment 1", "Say who Adams is.", "studied", "Comment 15", "Margin note 13", "TOTAL", "Strong work overall."] {
+            assert!(text.contains(needle), "missing {needle}");
+        }
+        if let Ok(dir) = std::env::var("GRADE_PDF_OUT") {
+            std::fs::write(Path::new(&dir).join("sample-graded.pdf"), &bytes).unwrap();
+        }
     }
 
     #[test]
