@@ -757,6 +757,7 @@ async function run() {
   await click(".reader-toolbar button", "Pages");
   await settle("document.querySelector('.pages[data-fitted] .sheet canvas')?.width > 300");
   check("A PDF shows as its own pages", await js("return document.querySelectorAll('.sheet').length === 1 && document.querySelector('.textLayer').textContent.includes('Sleep and Learning')"));
+  check("Nothing shows or scrolls below the app", await js("const d=document.scrollingElement; return d.scrollHeight <= d.clientHeight && [...document.querySelectorAll('body > canvas')].every(c=>c.getClientRects().length===0)"), await js("const d=document.scrollingElement; return d.scrollHeight+' of '+d.clientHeight+', '+document.querySelectorAll('body > canvas').length+' spare canvas'"));
   await railOpen("Style check");
   await settle("document.querySelector('#evaluation-panel').innerText.includes('Read as an annotated bibliography')");
   const bibPanel = await js("return document.querySelector('#evaluation-panel').innerText");

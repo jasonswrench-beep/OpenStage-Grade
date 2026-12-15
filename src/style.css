@@ -387,6 +387,8 @@ html.large-text .grade-score { margin-left: 0; }
 .m-number { color: #1b1b1b; background: #ffe58a; font: 700 0.68rem/1.2 system-ui, sans-serif; padding: 0 3px; border-radius: 3px; transform: translate(-50%, -85%); }
 .m-ins:focus-visible, .m-cut:focus-visible { outline: 3px solid #1554c0; outline-offset: 2px; }
 .pages .active { outline: 2px solid #8a3a1f; outline-offset: 1px; }
+/* The measuring canvas pdf.js adds to the end of the page: kept out of sight, or it makes a black box below the app. */
+.hiddenCanvasElement { position: absolute; top: 0; left: 0; width: 0; height: 0; display: none; }
 /* pdf.js's text layer: the page's words, unseen over the picture of them, so they can be selected and read aloud. */
 .textLayer { --min-font-size: 1; --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size)); --min-font-size-inv: calc(1 / var(--min-font-size));
   position: absolute; inset: 0; overflow: clip; text-align: initial; line-height: 1; text-size-adjust: none; forced-color-adjust: none; transform-origin: 0 0; }
