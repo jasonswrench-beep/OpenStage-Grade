@@ -151,6 +151,16 @@ fn norm(s: &str) -> String {
     s.trim().to_lowercase()
 }
 
+/// Whether the levels run from the lowest to the highest, going by the words in the first and last headings.
+fn lowest_first(labels: &[&str]) -> bool {
+    static LOW: OnceLock<Regex> = OnceLock::new();
+    static HIGH: OnceLock<Regex> = OnceLock::new();
+    let low = re(&LOW, r"(?i)\b(?:unsatisfactory|unacceptable|inadequate|insufficient|beginning|beginner|novice|emerging|poor|weak|fail(?:ing|s)?|missing|below|needs|not|no|does not)\b");
+    let high = re(&HIGH, r"(?i)\b(?:exemplary|excellent|outstanding|advanced|mastery|master|expert|distinguished|superior|exceeds|exceptional|accomplished|proficient|strong)\b");
+    let (Some(first), Some(last)) = (labels.first(), labels.last()) else { return false };
+    low.is_match(first) && !low.is_match(last) && high.is_match(last)
+}
+
 enum Col {
     Level { label: String, score: Option<Milli> },
     Max,
@@ -193,7 +203,25 @@ fn grid(t: &Table, name: &str) -> Result<Reading> {
     }
     let mut criteria: Vec<Criterion> = Vec::new();
     let mut guessed_scores = false;
+    // Some rubrics give each criterion's points in a row of their own, above the row of descriptions or below it.
+    let points_row = |r: &[String]| {
+        let filled: Vec<&str> = cols.iter().enumerate().filter(|(_, c)| matches!(c, Col::Level { .. })).filter_map(|(j, _)| r.get(j + 1)).map(|c| c.trim()).filter(|c| !c.is_empty()).collect();
+        r.first().is_none_or(|c| c.trim().is_empty()) && filled.len() >= 2 && filled.iter().all(|c| points_in(c).is_some() && without_points(c).is_empty())
+    };
+    let points_above = t.get(1).is_some_and(|r| points_row(r));
+    let mut above: Vec<Option<Milli>> = Vec::new();
     for r in t.iter().skip(1) {
+        if points_row(r) {
+            let scores: Vec<Option<Milli>> = cols.iter().enumerate().filter(|(_, c)| matches!(c, Col::Level { .. })).map(|(j, _)| r.get(j + 1).and_then(|c| points_in(c))).collect();
+            if points_above {
+                above = scores;
+            } else if let Some(last) = criteria.last_mut() {
+                for (l, s) in last.levels.iter_mut().zip(scores) {
+                    l.score = s.unwrap_or(l.score);
+                }
+            }
+            continue;
+        }
         let c0 = r.first().map(|s| s.trim().to_string()).unwrap_or_default();
         if norm(&c0).starts_with("total") {
             continue;
@@ -237,6 +265,9 @@ fn grid(t: &Table, name: &str) -> Result<Reading> {
                 }
             }
         }
+        for (l, s) in levels.iter_mut().zip(std::mem::take(&mut above)) {
+            l.score = s.unwrap_or(l.score);
+        }
         criteria.push(Criterion { id: None, title, description, max: max.unwrap_or(0), weight: None, levels, subrows: vec![] });
     }
     if criteria.is_empty() {
@@ -248,8 +279,11 @@ fn grid(t: &Table, name: &str) -> Result<Reading> {
             guessed_scores = true;
             // No points in the file: spread the levels evenly below the criterion's maximum, or number them k down to 1.
             let top = if c.max > 0 { c.max } else { k * 1000 };
-            let order: Vec<usize> = (0..c.levels.len()).collect();
-            // Levels across the top usually run from best to worst; if the labels say otherwise the instructor fixes them.
+            let mut order: Vec<usize> = (0..c.levels.len()).collect();
+            // Levels across the top usually run from best to worst, unless their names say otherwise.
+            if lowest_first(&c.levels.iter().map(|l| l.label.as_str()).collect::<Vec<_>>()) {
+                order.reverse();
+            }
             for (i, li) in order.into_iter().enumerate() {
                 if c.levels[li].score < 0 {
                     c.levels[li].score = top * (k - i as i64) / k;
@@ -525,6 +559,28 @@ mod tests {
         assert_eq!(c[0].levels[0].description, "Compelling.");
         assert_eq!(c[1].max, 10_000);
         assert!(r.notes.is_empty(), "{:?}", r.notes);
+    }
+
+    #[test]
+    fn points_in_a_row_of_their_own_go_with_their_criterion() {
+        let row = |c: &[&str]| c.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let head = row(&["Criteria", "Unsatisfactory-Beginning", "Developing", "Exemplary", "Total"]);
+        let (p1, c1) = (row(&["", "9 points", "10.5 points", "15 points", "/15"]), row(&["Sources", "Few.", "Some.", "Exactly ten.", "/15"]));
+        let (p2, c2) = (row(&["", "3 points", "3.5 points", "5 points", "/5"]), row(&["Describe", "Vague.", "Uneven.", "Clear.", "/5"]));
+        for t in [vec![head.clone(), p1.clone(), c1.clone(), p2.clone(), c2.clone()], vec![head.clone(), c1.clone(), p1, c2.clone(), p2]] {
+            let r = interpret(&t, "R", false).unwrap();
+            assert!(r.notes.is_empty(), "{:?}", r.notes);
+            let got: Vec<(String, i64, Vec<(String, i64, String)>)> = r.rubric.criteria.iter().map(|c| (c.title.clone(), c.max, c.levels.iter().map(|l| (l.label.clone(), l.score, l.description.clone())).collect())).collect();
+            let lv = |a: &str, s: i64, d: &str| (a.to_string(), s, d.to_string());
+            assert_eq!(got, [
+                ("Sources".to_string(), 15_000, vec![lv("Exemplary", 15_000, "Exactly ten."), lv("Developing", 10_500, "Some."), lv("Unsatisfactory-Beginning", 9_000, "Few.")]),
+                ("Describe".to_string(), 5_000, vec![lv("Exemplary", 5_000, "Clear."), lv("Developing", 3_500, "Uneven."), lv("Unsatisfactory-Beginning", 3_000, "Vague.")]),
+            ]);
+        }
+        // With no points anywhere, the names of the levels say which end is the top.
+        let r = interpret(&vec![head, c1, c2], "R", false).unwrap();
+        assert_eq!((r.rubric.criteria[0].levels[0].label.as_str(), r.rubric.criteria[0].levels[0].score), ("Exemplary", 15_000));
+        assert_eq!(r.notes.len(), 1);
     }
 
     #[test]
