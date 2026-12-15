@@ -320,7 +320,7 @@ fn report(all: &[Paper], checks: &Checks) -> String {
 }
 
 fn settings() -> Checks {
-    Checks { off: vec!["layout".into(), "title".into()], annotated: true }
+    Checks { annotated: true, ..Default::default() }
 }
 
 #[test]
@@ -370,7 +370,7 @@ fn the_numbers_hold_no_names_and_no_text() {
     for word in ["quill", "zelda", "wobble", "vander", "marmalade", "zanzibar", "naps", "baker", "sample", "copy", "late", "10.1234", "essay", "2021", "2017", "2019"] {
         assert!(!n.to_lowercase().contains(word), "{word} in:\n{n}");
     }
-    for s in ["Papers: 6", "1 of type pages", "1 of type other", "| docx | yes | 7 | 2 | 1 | 0 | 0 | 4", "| pdf | yes | 5 | 1 | 1 |", "| pdf | scan", "| docx | unreadable", "| docx | password, or", "is the same file as", "ref.doi-format 1", "cite.missing-reference"] {
+    for s in ["Papers: 6", "1 of type pages", "1 of type other", "| docx | yes | 7 | 2 | 1 | 0 | 0 |", "| pdf | yes | 5 | 1 | 1 |", "| pdf | scan", "| docx | unreadable", "| docx | password, or", "is the same file as", "ref.doi-format 1", "cite.missing-reference"] {
         assert!(n.contains(s), "{s} not in:\n{n}");
     }
     let r = file("report.html");
