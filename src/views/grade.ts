@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 // The grading screen: the student's work fills the window, and a toolbar on the right opens one evaluation panel at a time
-// (Rubric, Comments, Style check, Citations, Feedback, AI assist). Every panel works from the keyboard; Escape closes the open one and
+// (Rubric, Comments, Style check, Citations, Feedback). Every panel works from the keyboard; Escape closes the open one and
 // returns focus to its toolbar button. Every pick and keystroke is saved at once.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type Mark, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
 import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
-import { go, prefs } from "../state.ts";
+import { go } from "../state.ts";
 import { fail, field, flushSaves, h, icon, pickSave, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
 import { openPages, type Pages } from "./pages.ts";
@@ -30,7 +30,7 @@ function flatten(r: Rubric): Row[] {
   return rows;
 }
 
-type ToolId = "rubric" | "comments" | "grammar" | "patterns" | "apa" | "style" | "citations" | "feedback" | "ai";
+type ToolId = "rubric" | "comments" | "grammar" | "patterns" | "apa" | "style" | "citations" | "feedback";
 /** The panel left open, kept while moving between students in this session; the grading screen first opens with none. */
 let openTool: ToolId | null = null;
 /** Reading size of the student's work, as a share of the text size. */
@@ -1003,115 +1003,6 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     out.replaceChildren(heading, none, h("ol", { class: "findings" }, items.map(item)));
   }
 
-  // ------------------------------------------------------------------ local AI assist (only when turned on and the model is added)
-  let aiPanel: HTMLElement | null = null;
-  if (prefs.aiAssist) {
-    const st = await api.aiStatus().catch(() => null);
-    aiPanel = st?.present
-      ? buildAiPanel()
-      : h("div", {},
-          h("p", {}, "AI assist is turned on, but the model file has not been added yet."),
-          h("button", { type: "button", onclick: async () => { await flushSaves(); go({ view: "settings" }); } }, "Settings and privacy"),
-        );
-  }
-  function buildAiPanel(): HTMLElement {
-    const note = h("p", { class: "hint", "aria-live": "polite" });
-    const suggestList = h("div", { class: "ai-suggestions" });
-    const draftBox = h("div", { class: "ai-draft", hidden: true });
-    const stop = h("button", { type: "button", hidden: true, onclick: () => void api.aiCancel() }, "Stop");
-    const suggestBtn = h("button", { type: "button" }, "Suggest levels with AI");
-    const draftBtn = h("button", { type: "button" }, "Draft feedback with AI");
-    const busy = async <T,>(task: () => Promise<T>): Promise<T | undefined> => {
-      suggestBtn.disabled = draftBtn.disabled = true;
-      stop.hidden = false;
-      const unlisten = await api.onAiProgress((t) => (note.textContent = `${t}…`));
-      try {
-        return await task();
-      } catch (e) {
-        note.textContent = "";
-        fail(e);
-        return undefined;
-      } finally {
-        unlisten();
-        stop.hidden = true;
-        suggestBtn.disabled = draftBtn.disabled = false;
-      }
-    };
-    suggestBtn.addEventListener("click", async () => {
-      if (!currentWork) return void (note.textContent = "There is no work file to read.");
-      if (!readable()) return void (note.textContent = "AI suggestions read Word, PDF, text and Markdown files. This work file is another kind.");
-      note.textContent = "Starting…";
-      const r = await busy(() => api.aiSuggest(assignmentId, studentId, currentWork!.id));
-      if (!r) return;
-      const items: HTMLElement[] = [];
-      for (const x of rowEls) {
-        const sg = r.suggestions.find((g) => g.criterionId === x.r.criterion.id && g.subrowId === (x.r.subrow?.id ?? 0));
-        if (!sg) continue;
-        const n = x.r.levels.findIndex((l) => l.id === sg.levelId);
-        const lv = n >= 0 ? x.r.levels[n] : null;
-        const item = h("section", { class: "ai-suggestion", tabindex: "-1" });
-        item.append(...([
-          h("h3", {}, x.r.label),
-          h("p", {}, h("strong", {}, "AI suggestion: "), lv ? `${n + 1}. ${lv.label} (${formatMilli(lv.score)}). ` : "Could not tell from the work. ", sg.reason),
-          sg.missing ? h("p", {}, h("strong", {}, "Seems to lack: "), sg.missing) : null,
-          lv
-            ? h("button", {
-                type: "button", class: "small",
-                "aria-label": `Use the AI suggestion for ${x.r.label}: ${lv.label}`,
-                onclick: (e: Event) => {
-                  x.select.value = String(lv.id);
-                  x.select.dispatchEvent(new Event("change"));
-                  (e.currentTarget as HTMLElement).replaceWith(h("p", { class: "used" }, icon("status-graded"), `Used: ${lv.label}. Open Rubric to review the row.`));
-                  item.focus();
-                  status(`${x.r.label}: level set to ${lv.label}.`);
-                },
-              }, "Use this level")
-            : null,
-        ].filter((el) => el !== null) as HTMLElement[]));
-        items.push(item);
-      }
-      suggestList.replaceChildren(...items);
-      note.textContent = `The whole paper was read. Suggestions for ${items.length} row${items.length === 1 ? "" : "s"} are below. Nothing changes until you choose Use this level.`;
-    });
-    draftBtn.addEventListener("click", async () => {
-      await flushSaves();
-      note.textContent = "Starting…";
-      const text = await busy(() => api.aiFeedback(assignmentId, studentId));
-      if (text === undefined) return;
-      const area = h("textarea", { rows: 6, "aria-label": "AI draft feedback paragraph" });
-      area.value = text;
-      draftBox.hidden = false;
-      draftBox.replaceChildren(
-        h("h3", {}, "Draft feedback (edit it before adding)"),
-        area,
-        h("div", { class: "button-row" },
-          h("button", {
-            type: "button", class: "primary",
-            onclick: () => {
-              const para = area.value.trim();
-              if (!para) return;
-              additional.value = additional.value.trim() === "" ? para : `${additional.value.replace(/\s+$/, "")}\n\n${para}`;
-              additional.dispatchEvent(new Event("input"));
-              draftBox.hidden = true;
-              reveal(additional);
-              status("Added the draft to the note to the student.");
-            },
-          }, "Add to the note to the student"),
-          h("button", { type: "button", onclick: () => { draftBox.hidden = true; draftBtn.focus(); } }, "Discard"),
-        ),
-      );
-      note.textContent = "The draft is below. It uses only the levels and comments you chose.";
-      area.focus();
-    });
-    return h("div", { class: "ai-panel" },
-      h("p", { class: "hint" }, icon("local-only"), " Runs on this computer. Suggestions stay separate from your scores and comments until you choose to use them."),
-      h("div", { class: "button-row" }, suggestBtn, draftBtn, stop),
-      note,
-      suggestList,
-      draftBox,
-    );
-  }
-
   // ------------------------------------------------------------------ layout
   const studentPick = h("select", { id: "student-pick" }, students.map((s, i) => h("option", { value: String(s.id), selected: i === index }, s.name)));
   studentPick.addEventListener("change", async () => {
@@ -1271,7 +1162,6 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     { id: "patterns", label: "Writing patterns", icon: "file-text", body: patternsBody },
     { id: "feedback", label: "Note to student", icon: "edit", body: feedbackBody },
   ];
-  if (aiPanel) tools.push({ id: "ai", label: "AI assist", icon: "ai-suggest", body: aiPanel });
   if (openTool && !tools.some((t) => t.id === openTool)) openTool = null;
 
   const toolHeading = h("h2", { id: "tool-heading", tabindex: "-1" });

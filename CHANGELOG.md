@@ -11,8 +11,8 @@
   dashes the style check looks at. The choice also applies to the comments added to annotated Word copies.
 - Annotated bibliographies: the style check tells the sources from the student's notes on them, in a plain list or a template,
   and says how many sources it found.
-- The style, citation, grammar and writing pattern checks, and AI suggestions, read PDFs. Layout is
-  not checked in a PDF, and a scan has no words to read.
+- The style, citation, grammar and writing pattern checks read PDFs. Layout is not checked in a PDF, and a scan has no words
+  to read.
 - Papers show on their own pages, exactly as they were handed in, with fonts, spacing, margins and pictures, and comments and
   edits go right on them. For a Word paper, the copy of Word on your computer makes the pages; the student's file is not changed
   and nothing leaves the computer. Without Word, or in a course locked with a passphrase, a Word paper shows its words and says
@@ -21,8 +21,9 @@
   many there are and moves between them, and rubric comments and the note show above the paper.
 - Put all the style check's comments on a paper at once, each beside its passage, then change or delete the ones you disagree with.
 - Save graded PDF, on the grading page: the paper's own pages with its comments and edits, the rubric and the note in one PDF.
-- AI suggestions read the whole paper, up to about 45,000 words. A longer one gets no suggestions, so a level is never suggested
-  for a part that was not read.
+- Local AI assist is removed. A model small enough to run on most computers did not suggest levels reliably. Scores and comments
+  already saved stay as they are. If you downloaded the model in 0.2.0, the app no longer uses the 2.7 GB file: you can delete
+  the `models` folder in the app's own data folder (on Windows, `%LOCALAPPDATA%\org.openstage.grade`).
 - Rubric import reads points that sit in a row of their own, and levels listed from lowest to highest.
 - Saving a comment that seems to name a student on the roster asks first.
 - Courses opened in this version are updated and no longer open in 0.2.0. To copy from a course last used in an earlier

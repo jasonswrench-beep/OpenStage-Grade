@@ -1,12 +1,3 @@
-# Windows builds link the C and C++ runtimes into the app, so instructors need no Visual C++ redistributable. llama.cpp (the local AI
-# engine) is built the same way.
+# Windows builds link the C and C++ runtimes into the app, so instructors need no Visual C++ redistributable.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
-
-[env]
-LLAMA_STATIC_CRT = "1"
-# The llama.cpp build passes CMAKE_ variables through to CMake; this makes it use the static runtime too.
-CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
-# The local AI runs on the processor on every system (the agreed design). On a Mac this leaves out llama.cpp's Metal graphics code,
-# which would also need a compiler runtime helper that Rust does not link.
-GGML_METAL = "OFF"

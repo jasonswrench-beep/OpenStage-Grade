@@ -19,7 +19,6 @@
   --mark: #ffe7de;
   --paper: #fffefa;
   --selected: #fbe8e1;
-  --ai-bg: #edf1f6;
   --divider: #d9dee5;
   color-scheme: light;
 }
@@ -42,7 +41,6 @@
     --mark: #512d24;
     --paper: #20252b;
     --selected: #3d2923;
-    --ai-bg: #252d39;
     --divider: #39424e;
     color-scheme: dark;
   }
@@ -65,7 +63,6 @@
   --mark: #512d24;
   --paper: #20252b;
   --selected: #3d2923;
-  --ai-bg: #252d39;
   --divider: #39424e;
   color-scheme: dark;
 }
@@ -336,12 +333,6 @@ html.large-text .tool-slot { grid-column: 1; grid-row: 2; border-left: 0; border
 html.large-text .tool-content { overflow: visible; }
 html.large-text .grade-score { margin-left: 0; }
 .wide { width: 100%; }
-.ai-panel .button-row { display: flex; gap: 0.4rem; flex-wrap: wrap; }
-.ai-suggestion { border: 1px solid var(--border); border-left: 4px solid var(--accent); border-radius: 6px; padding: 0.5rem 0.75rem; margin: 0.6rem 0; background: var(--ai-bg); }
-.ai-suggestion h3 { margin: 0 0 0.3rem; font-size: 1rem; }
-.ai-suggestion .used { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--ok); font-weight: 600; }
-.ai-suggestion p { margin: 0.15rem 0; }
-.ai-draft textarea { width: 100%; }
 
 /* A Word paper with comments and edits on it: the page on the left, a margin of comment bubbles on the right, row by row so each
    comment sits beside its paragraph. Edits show only in the text: deletions struck through, insertions underlined, and each names

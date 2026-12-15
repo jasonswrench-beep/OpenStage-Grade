@@ -21,8 +21,7 @@ Third-party components built into the program (permissive licences, except the M
   list; burn and ndarray (MIT or Apache 2.0); and their dependencies under MIT, Apache 2.0, BSD, Zlib, Unlicense, CC0 and Unicode-3.0 terms.
   crates/colored is this project's own stand-in for a crate of that name under MPL 2.0, which is not included.
 - Some parts that Tauri brings in, and the grammar engine also uses, are under MPL 2.0, unmodified: cssparser, selectors, dtoa-short, option-ext
-- For local AI assist: llama.cpp and ggml (MIT, copyright the ggml authors), through llama-cpp-2 and llama-cpp-sys-2
-  (MIT or Apache 2.0); sha2 (MIT or Apache 2.0); enumflags2, thiserror (MIT or Apache 2.0); tracing (MIT)
+- sha2, thiserror (MIT or Apache 2.0), tracing (MIT)
 - For reading rubrics from PDF files: pdf-extract, lopdf, adobe-cmap-parser, type1-encoding-parser, pom, ecb (MIT);
   cff-parser, postscript, euclid, rangemap, weezl, md-5, cbc, aes, block-padding, unicode-bidi, stringprep (MIT or Apache 2.0);
   encoding_rs (MIT or Apache 2.0, with WHATWG data under BSD 3-Clause); regex in the app as well as the APA review
@@ -31,10 +30,6 @@ Third-party components built into the program (permissive licences, except the M
 - @tauri-apps/api and @tauri-apps/plugin-dialog (MIT or Apache 2.0)
 
 The word and phrase lists in Writing patterns (src-tauri/src/patterns.rs) draw on the avoid-ai-writing skill by Conor Bronsdon (MIT).
-
-The optional AI model, Qwen3.5 4B by the Qwen team at Alibaba Cloud (Apache License 2.0), in the 4-bit GGUF file made by
-Unsloth, is not shipped with the app. The user
-downloads it from its Hugging Face page and adds it in Settings.
 
 PDF grading forms embed a subset of a font found on the computer (Arial on Windows and Mac by default, set in
 templates/grading-form.json). No font is shipped with the app.

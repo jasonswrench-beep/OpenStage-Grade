@@ -9,8 +9,7 @@ and uploads by hand.
 
 ## Privacy
 
-- The grading features make no network calls, and the window may connect only to the app itself. The one network use is the
-  optional AI model download, started only from Settings; it fetches one pinned file and sends no student or course data.
+- The app makes no network calls, and the window may connect only to the app itself.
 - No telemetry, crash upload or background sync.
 - A "Local only" badge is always in the status bar.
 - The app warns when a course folder is inside a folder a cloud service syncs.
@@ -84,14 +83,6 @@ From Phase 3, already in:
   not). Alt+T pauses and starts a line such as "[02:15] " in Additional comments, for typed text or a library comment by code; a
   list of the timed comments jumps the player to each one. Alt+K plays or pauses, Alt+J and Alt+L go back and forward 5 seconds.
   In a locked course the file is unsealed into memory only and played through the app's own address, never written out.
-- Local AI assist (optional, off until you turn it on). After you add the model file, the grading screen can suggest a level for
-  each rubric row with a one-line reason and what the work seems to lack, and draft a feedback paragraph from the levels and
-  comments you chose. Nothing is applied until you click it, and the draft goes into Additional comments only when you add it.
-  The model is Qwen3.5 4B (Apache 2.0), the same file OpenStage Studio uses, run on the computer's processor by llama.cpp.
-  "Download the model" in Settings fetches the 2.7 GB file once, using the operating system's own curl program, carries on from
-  where it stopped if interrupted, and adds it only if its size and SHA-256 fingerprint match. A copy on a drive can be added
-  instead with Add model file. Suggestions read Word, PDF, text and Markdown work, always whole: work longer than about 45,000
-  words gets no suggestions.
 
 ## Building
 
@@ -110,13 +101,9 @@ and a check that the app has no network code.
 byte, comments and edits on the paper, Style check and Citations, audio, exports, force-quit, a locked course and purge). Build the debug app first with
 `cargo build` in `src-tauri` from PowerShell. It opens the app on a second screen when there is one and deletes its course after.
 
-The local AI engine (llama.cpp) is compiled from source, which also needs CMake, LLVM (for libclang) and the Visual Studio C++
-build tools. Set `LIBCLANG_PATH` to LLVM's `bin` folder (for example `C:\Program Files\LLVM\bin`) and build from PowerShell or
-a Developer prompt; the build fails under Git Bash. `src-tauri/.cargo/config.toml` links the C runtime statically so the app needs
-no separate Visual C++ runtime. The test that runs a real model is ignored by default; run it with `GRADE_AI_MODEL` set to a
-model file and `cargo test -- --ignored`.
+`src-tauri/.cargo/config.toml` links the C runtime statically so the app needs no separate Visual C++ runtime.
 
-On a Mac: install the Xcode command line tools, CMake and Node.js, then `npm run tauri build -- --bundles app,dmg`. Or use the
+On a Mac: install the Xcode command line tools and Node.js, then `npm run tauri build -- --bundles app,dmg`. Or use the
 "Mac build" GitHub Actions workflow (`.github/workflows/mac-build.yml`): run by hand it tests and compiles on a Mac; on a release
 tag it also makes the .dmg. The Mac settings and icon are in `src-tauri/tauri.conf.json` and `src-tauri/icons/`.
 

@@ -123,7 +123,7 @@ fn files_under(dir: &Path, ext: &[&str], out: &mut Vec<PathBuf>) {
 }
 
 /// The app holds no code that could send anything: no network calls in the page, no sockets or HTTP library in the Rust side, a
-/// window policy that allows only the app itself, and curl run only by the model download in ai.rs.
+/// window policy that allows only the app itself, and no use of the system's own download program.
 #[test]
 fn no_network_code_in_the_app() {
     let root = repo();
@@ -145,8 +145,9 @@ fn no_network_code_in_the_app() {
         for bad in ["TcpStream", "UdpSocket", "TcpListener", "reqwest::", "ureq::", "hyper::", "isahc::", "curl::"] {
             assert!(!text.contains(bad), "{} uses {bad}", f.display());
         }
-        let runs_curl = text.contains("curl.exe") || text.contains("/usr/bin/curl");
-        assert!(!runs_curl || f.ends_with("ai.rs"), "{} runs curl; only the model download in ai.rs may", f.display());
+        for bad in ["curl.exe", "/usr/bin/curl"] {
+            assert!(!text.contains(bad), "{} runs curl", f.display());
+        }
     }
 
     let conf: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(root.join("src-tauri").join("tauri.conf.json")).unwrap()).unwrap();

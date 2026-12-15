@@ -5,7 +5,6 @@
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const db: Any = {
-  aiPresent: false,
   course: { name: "COMM 101 (sample)", dir: "C:/Grading/COMM 101", syncWarning: null, locked: false },
   rubrics: [
     {
@@ -230,33 +229,6 @@ const handlers: Record<string, (args: Any) => Any> = {
 };
 
 const callbacks: ((x: Any) => void)[] = [];
-const listeners: { event: string; handler: number }[] = [];
-function emit(event: string, payload: Any) {
-  for (const l of listeners) if (l.event === event) callbacks[l.handler]?.({ event, payload, id: 0 });
-}
-const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const aiStatus = () => ({ present: db.aiPresent, name: "Qwen3.5 4B", file: "Qwen3.5-4B-Q4_K_M.gguf", size: 2740937888, licence: "Apache 2.0", page: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", downloading: false, downloaded: 0, download: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/e87f176479d0855a907a41277aca2f8ee7a09523/Qwen3.5-4B-Q4_K_M.gguf", sha256: "00fe7986" });
-Object.assign(handlers, {
-  "plugin:event|listen": ({ event, handler }: Any) => { listeners.push({ event, handler }); return listeners.length; },
-  "plugin:event|unlisten": () => undefined,
-  ai_status: aiStatus,
-  ai_open_page: () => undefined,
-  ai_download: async () => { db.aiPresent = true; return aiStatus(); },
-  ai_download_cancel: () => undefined,
-  ai_import: async () => { for (const p of [10, 50, 90]) { emit("ai-progress", `Checking and copying the model (${p}%)`); await wait(150); } db.aiPresent = true; return aiStatus(); },
-  ai_remove: () => { db.aiPresent = false; return aiStatus(); },
-  ai_cancel: () => undefined,
-  ai_suggest: async () => {
-    for (const t of ["Loading the model", "Reading (40%)", "Writing (16 words so far)"]) { emit("ai-progress", t); await wait(200); }
-    return { suggestions: [
-      { criterionId: 10, subrowId: 100, levelId: 1001, reason: "The opening question is clear but only loosely tied to sleep and memory.", missing: "" },
-      { criterionId: 10, subrowId: 101, levelId: 1011, reason: "The thesis is spread over two sentences and never states the claim plainly.", missing: "A one-sentence thesis" },
-      { criterionId: 11, subrowId: 0, levelId: null, reason: "The body is not in the file shown.", missing: "The body of the outline" },
-    ] };
-  },
-  ai_feedback: async () => { emit("ai-progress", "Writing"); await wait(300); return "Your opening question caught attention, though it could connect more directly to your topic. Your thesis needs to be one clear sentence that states your claim. Revise the introduction so the question leads straight into that sentence."; },
-});
-
 (window as Any).__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => undefined };
 (window as Any).__TAURI_INTERNALS__ = {
   invoke: async (cmd: string, args: Any) => {

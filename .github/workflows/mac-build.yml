@@ -13,7 +13,6 @@
 #   APPLE_ID                    the Apple account email
 #   APPLE_PASSWORD              an app-specific password for that account
 # The signing identity and the team ID are read from the certificate itself (the same method as OpenStage Capture).
-# llama.cpp is built into the app's own program, so Tauri's signing covers it; there is no separate program to sign.
 #
 # Two jobs, so the project's own code never runs with write access:
 #   mac      tests, builds, signs, notarises and checks; keeps the named .dmg and its .sha256 on the run's page. Read-only.

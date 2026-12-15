@@ -64,10 +64,6 @@ const BUTTON_ICONS: Record<string, string> = {
   "Next student": "student-next",
   "APA 7 review": "apa-review",
   "Comment at current time": "media-timestamp",
-  "Suggest levels with AI": "ai-suggest",
-  "Draft feedback with AI": "ai-draft",
-  "Stop": "ai-stop",
-  "Use this level": "rubric-level",
   "Save to library": "comment-save",
   "Save for this assignment": "comment-save",
   "Copy assignments from another course…": "import",
@@ -82,9 +78,6 @@ const BUTTON_ICONS: Record<string, string> = {
   "Save as Excel…": "export",
   "Lock this course": "lock",
   "Remove the lock": "unlock",
-  "Add model file…": "ai-model",
-  "Replace the model file…": "ai-model",
-  "Remove the model file": "delete",
 };
 
 export function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...children: (Child | Child[])[]): HTMLElementTagNameMap[K] {
