@@ -88,7 +88,7 @@ export function assignmentSteps(a: Assignment, rubrics: RubricSummary[], rows: O
 
   const gradeStep: Step = {
     title: "Grade",
-    why: "Read each paper, pick a level for every row, add comments from your library, and write a note to the student. Everything saves as you go.",
+    why: "Read each paper, pick a level for every row, add comments from this assignment's own list or your library, and write a note to the student. Everything saves as you go.",
     state: !rows.length || !graded ? "todo" : graded === rows.length ? "done" : "partly",
     said: rows.length ? `${graded} of ${rows.length} graded` : "To do",
     body: [h("div", { class: "button-row" },
@@ -129,7 +129,7 @@ export function courseIntro(): HTMLElement {
   const items: [string, string][] = [
     ["Make or import a rubric", "Under Rubrics: build one, copy one from another course, or import it from a Word, Excel, CSV or PDF file."],
     ["Add students (optional)", "Under Roster: import your class list, so papers match to names. Without one, each paper becomes a student."],
-    ["Add an assignment and its papers", "Below: name the assignment, then add the papers, a folder of them, or your learning management system's .zip."],
+    ["Add an assignment and its papers", "Below: name the assignment, or copy one from another course with its rubric and comments. Then add the papers, a folder of them, or your learning management system's .zip."],
     ["Grade", "Pick a level for each row, insert comments from your library by code or search, and write a note to the student."],
     ["Give back and record", "Write PDF forms and annotated Word copies for students, and a grade file for your learning management system."],
   ];

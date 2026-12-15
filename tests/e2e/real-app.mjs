@@ -592,6 +592,105 @@ async function run() {
   await invoke("check_delete", { id: ownCheck.id });
   await invoke("work_remove", { id: gw.id });
 
+  // Comments kept with the assignment: added on its page, first in the list while grading, never put in by themselves.
+  const toPaper1 = async () => {
+    await click("header button", "Assignments");
+    await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Paper 1'))");
+    await click("main button", "Paper 1");
+    await settle("document.querySelector('#assignment-comments') !== null");
+    await js("document.querySelector('#assignment-comments').open = true, 1");
+    await wait(300);
+  };
+  const setIn = (label, value) => js(`const l=[...document.querySelectorAll('dialog.dlg label')].find(x=>x.textContent===${JSON.stringify(label)}); const c=document.getElementById(l.htmlFor); c.value=${JSON.stringify(value)}; return 1`);
+  const chooseIn = (label, text) => js(`const l=[...document.querySelectorAll('dialog.dlg label')].find(x=>x.textContent===${JSON.stringify(label)}); const c=document.getElementById(l.htmlFor); const o=[...c.options].find(x=>x.textContent===${JSON.stringify(text)}); if(!o) return false; c.value=o.value; return true`);
+  const ownRows = () => js("return [...document.querySelectorAll('#assignment-comments tbody tr')].map(r=>[...r.cells].slice(0,3).map(c=>c.textContent))");
+  await toPaper1();
+  check("The assignment page has a section for the assignment's own comments, empty at first", await js("const d=document.querySelector('#assignment-comments'); return d.querySelector('summary').textContent.endsWith('(0)') && d.innerText.includes('None yet')"));
+  const ownText = "  Tie this source to your claim — in your own words.  ";
+  await click("#assignment-comments button", "New comment…");
+  await settle("document.querySelector('dialog.dlg') !== null");
+  await setIn("Comment text", "Ada needs a source here.");
+  await click("dialog.dlg button", "Save");
+  await wait(500);
+  check("A comment that names a student is not saved without a warning", await js("return document.querySelector('dialog.dlg [role=alert].notice')?.textContent.includes('may name a student on the roster: Ada.')") && (await invoke("assignment_comments", { assignmentId: a.id })).length === 0);
+  await setIn("Comment text", ownText);
+  await setIn("Shortcut code", "thesis");
+  const tiedOk = await chooseIn("Goes with", "Evidence B. Integration / Developing");
+  await click("dialog.dlg button", "Save");
+  await settle("document.querySelectorAll('#assignment-comments tbody tr').length === 1");
+  const own1 = await invoke("assignment_comments", { assignmentId: a.id });
+  check("A new comment is kept with the assignment exactly as typed, with its rubric row, even when the library uses its shortcut", tiedOk && own1.length === 1 && own1[0].text === ownText && own1[0].code === "thesis" && (await ownRows())[0][2] === "Evidence B. Integration, Developing", JSON.stringify([own1, await ownRows()]));
+  check("After saving, focus is back in the section", await js("document.activeElement.closest('#assignment-comments') !== null"));
+  await invoke("comment_save", { comment: { id: null, uses: 0, code: "", title: "Second", text: "Any row comment.", criterionId: null, levelId: null, tags: "", assignmentId: a.id } });
+  await toPaper1();
+  await js("document.querySelector('#assignment-comments [data-focus^=up-]:not([disabled])').click(), 1");
+  await settle("document.querySelector('#assignment-comments tbody tr').textContent.includes('Second')");
+  check("Up moves a comment up its list and keeps focus on it", (await invoke("assignment_comments", { assignmentId: a.id }))[0].title === "Second" && await js("document.activeElement.getAttribute('aria-label') === 'Move Second down'"), await js("document.activeElement.getAttribute('aria-label')"));
+  check("The library does not list the assignment's comments", !(await invoke("comment_list")).some((c) => c.text === ownText));
+  check("Nothing marked hidden is showing (assignment comments)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+
+  await openGrading("Cy Diaz");
+  await railOpen("Rubric");
+  const integration = rubric.criteria[1].subrows[1];
+  await js(`const s=document.querySelector('#evaluation-panel [data-row="${rubric.criteria[1].id}:${integration.id}"] select'); s.focus(); s.value="${integration.levels[2].id}"; s.dispatchEvent(new Event('change')); return 1`);
+  await wait(600);
+  const cyRow = async () => (await invoke("grade_get", { assignmentId: a.id, studentId: id.Cy })).rows.find((r) => r.subrowId === integration.id);
+  check("Picking the level an assignment's comment goes with does not put the comment in", (await cyRow())?.comment === "" && (await cyRow())?.score === 3000, JSON.stringify(await cyRow()));
+  await js(`document.querySelector('#evaluation-panel [data-row="${rubric.criteria[1].id}:${integration.id}"] textarea').focus(), 1`);
+  await railOpen("Comments");
+  const ownList = await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].map(b=>b.textContent)");
+  check("Grading opens on This assignment, with the comment for this level first", (await from()) === "own" && ownList.length === 2 && ownList[0].startsWith("Matches this row") && ownList[0].includes("own words") && !ownList[1].includes("Matches"), JSON.stringify(ownList));
+  await click("#evaluation-panel .comment-item", "own words");
+  await wait(800);
+  check("Choosing it puts it in the row's comment byte for byte", (await cyRow())?.comment === ownText, JSON.stringify(await cyRow()));
+  await railOpen("Rubric");
+  await js(`const t=document.querySelector('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] textarea'); t.focus(); t.value=''; return 1`);
+  await type("/thesis");
+  await key("Enter");
+  await wait(800);
+  check("A shortcut both use gives the assignment's comment", await js(`return document.querySelector('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] textarea').value`) === ownText);
+  await js(`[...document.querySelectorAll('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] button')].find(b=>b.textContent==='Save for this assignment').click(), 1`);
+  await settle("document.querySelector('dialog.dlg') !== null");
+  await setIn("Comment text", "Saved while grading.");
+  await click("dialog.dlg button", "Save");
+  await settle("document.querySelector('dialog.dlg') === null");
+  await wait(400);
+  const saved = (await invoke("assignment_comments", { assignmentId: a.id })).find((c) => c.text === "Saved while grading.");
+  check("Save for this assignment keeps a comment with its row while grading", saved?.criterionId === rubric.criteria[0].id, JSON.stringify(saved));
+  check("Nothing marked hidden is showing (grading with the assignment's comments)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+  // Cy's row is cleared, so the exports below count the same students as before.
+  for (const r of (await invoke("grade_get", { assignmentId: a.id, studentId: id.Cy })).rows) {
+    await invoke("grade_set_comment", { assignmentId: a.id, studentId: id.Cy, criterionId: r.criterionId, subrowId: r.subrowId, text: "" });
+    await invoke("grade_set_score", { assignmentId: a.id, studentId: id.Cy, criterionId: r.criterionId, subrowId: r.subrowId, levelId: null, score: null });
+  }
+
+  // An assignment copied from another, locked course.
+  const last = path.join(work, "last term");
+  await invoke("course_create", { dir: fwd(last), name: "Last term" });
+  const r2 = await invoke("rubric_save", { rubric: { id: null, name: "Speech rubric", weighted: false, criteria: [{ id: null, title: "Delivery", description: "", max: 5000, weight: null, levels: lv(5000), subrows: [] }] } });
+  const sp = await invoke("assignment_create", { name: "Speech 1", rubricId: r2.id });
+  await invoke("assignment_update", { assignment: { ...sp, style: "none", rounding: "whole", lmsColumn: "Speech 1 (77)" } });
+  await invoke("comment_save", { comment: { id: null, uses: 0, code: "pace", title: "Pace", text: "Slow down.  Breathe.", criterionId: r2.criteria[0].id, levelId: r2.criteria[0].levels[2].id, tags: "", assignmentId: sp.id } });
+  await invoke("course_lock", { passphrase: "synthetic test phrase 43" });
+  await invoke("course_open", { dir: fwd(course), passphrase: null });
+  await js("location.reload(), 1");
+  await settle("document.querySelector('.course-name')?.textContent === 'E2E Course'");
+  await click("header button", "Assignments");
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.includes('Copy assignments from another course'))");
+  const offered = await invoke("assignment_other_course", { path: fwd(last) });
+  // The folder picker cannot be scripted: the dialog that follows it is opened with what the picker would have led to.
+  await js(`import("/src/views/assignmentcomments.ts").then((m) => m.chooseAssignments(${JSON.stringify(offered)})), 1`);
+  await settle("document.querySelector('dialog.dlg') !== null");
+  check("Another course's assignments are offered with their rubric and number of comments, without its passphrase", await js("document.querySelector('dialog.dlg').innerText.includes('Speech 1 (Speech rubric, 1 comment)')"));
+  await click("dialog.dlg button", "Copy the chosen assignments");
+  await settle("document.querySelector('h1')?.textContent === 'Speech 1'");
+  const copied = (await invoke("assignment_list")).find((x) => x.name === "Speech 1");
+  const copiedComments = await invoke("assignment_comments", { assignmentId: copied.id });
+  const copiedRubric = await invoke("rubric_get", { id: copied.rubricId });
+  check("The copy has the settings, the rubric and the comment beside the same level, and no gradebook column", copied.style === "none" && copied.rounding === "whole" && copied.lmsColumn === "" && copiedComments.length === 1 && copiedComments[0].text === "Slow down.  Breathe." && copiedComments[0].levelId === copiedRubric.criteria[0].levels[2].id, JSON.stringify([copied, copiedComments]));
+  check("The copied assignment opens with its comment counted", await settle("document.querySelector('#assignment-comments summary')?.textContent.endsWith('(1)')"));
+  check("No student came along", (await invoke("student_list")).length === 4);
+
   // Exports.
   for (const d of ["forms", "combined", "word"]) fs.mkdirSync(path.join(exports, d), { recursive: true });
   const forms = await invoke("export_forms", { assignmentId: a.id, folder: fwd(path.join(exports, "forms")), combined: false, studentIds: null });

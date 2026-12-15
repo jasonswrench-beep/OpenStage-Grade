@@ -69,6 +69,8 @@ const BUTTON_ICONS: Record<string, string> = {
   "Stop": "ai-stop",
   "Use this level": "rubric-level",
   "Save to library": "comment-save",
+  "Save for this assignment": "comment-save",
+  "Copy assignments from another course…": "import",
   "Add to the note to the student": "comment-insert",
   "Add student…": "add",
   "Import roster from CSV…": "import",

@@ -1,5 +1,16 @@
 # Changes
 
+## Next version
+
+- Comments kept with an assignment: add, order, edit and import them on the assignment page, each beside a rubric row or level
+  if you like. They come first when you grade that assignment, and are put in only when you choose them. "Save for this
+  assignment" under a comment box keeps one while you grade.
+- Copy assignments from another course, with their settings, rubric and comments. Students, papers, scores and feedback are
+  never copied. Comments can also be copied on their own, and ones already there are skipped.
+- Saving a comment that seems to name a student on the roster asks first.
+- Courses opened in this version are updated and no longer open in 0.2.0. To copy from a course last used in an earlier
+  version, open it once in this one first.
+
 ## 0.2.0
 
 ### Grading

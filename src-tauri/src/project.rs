@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 11;
+pub const FORMAT_VERSION: i32 = 12;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -148,6 +148,18 @@ const MIGRATE_10: &str = "CREATE TABLE checks (id INTEGER PRIMARY KEY, kind TEXT
 /// Format 11: Writing patterns: which of the nine are switched off (named in `builtin`), and the course's own, each with its advice.
 const MIGRATE_11: &str = "CREATE TABLE patterns (id INTEGER PRIMARY KEY, builtin TEXT UNIQUE, words TEXT NOT NULL DEFAULT '', advice TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 1);";
 
+/// Format 12: comments kept with an assignment. They share the comments table with the library, which is the rows with no assignment. Each may
+/// go with a rubric row (a criterion, or one part of it) or a level, and they keep the order the instructor gave them. A shortcut is taken
+/// within the library or within one assignment, so two assignments can use the same one.
+const MIGRATE_12: &str = r#"
+ALTER TABLE comments ADD COLUMN assignment_id INTEGER REFERENCES assignments(id) ON DELETE CASCADE;
+ALTER TABLE comments ADD COLUMN subrow_id INTEGER REFERENCES subrows(id) ON DELETE SET NULL;
+ALTER TABLE comments ADD COLUMN position INTEGER NOT NULL DEFAULT 0;
+DROP INDEX comments_code;
+CREATE UNIQUE INDEX comments_code ON comments(IFNULL(assignment_id, 0), code) WHERE code IS NOT NULL AND code <> '';
+CREATE INDEX comments_assignment ON comments(assignment_id) WHERE assignment_id IS NOT NULL;
+"#;
+
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
 /// Chicago and Turabian each have two citation systems: notes and bibliography ("chicago18", "turabian10") and author-date ("…ad").
@@ -155,7 +167,7 @@ pub const STYLES: [&str; 8] = ["apa7", "apa7pro", "mla9", "chicago18", "chicago1
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11), (12, MIGRATE_12)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -232,8 +244,8 @@ impl Project {
         Ok(p)
     }
 
-    /// Another course, opened read-only to borrow its rubrics. Rubrics are not student data and are stored unsealed, so a locked course's
-    /// rubrics can be read without its passphrase; nothing that is sealed is read through this.
+    /// Another course, opened read-only to borrow its rubrics, or its assignments with their comments. None of these are student data and
+    /// they are stored unsealed, so a locked course's can be read without its passphrase; nothing that is sealed is read through this.
     pub fn open_for_rubrics(dir: &Path) -> Result<Project> {
         let dir = if dir.file_name().is_some_and(|n| n == DB_NAME) { dir.parent().unwrap_or(dir) } else { dir };
         let db = dir.join(DB_NAME);
@@ -246,7 +258,7 @@ impl Project {
             return Err(format!("That course was saved by a newer OpenStage Grade (format {version}). Update the app to read it."));
         }
         if version < FORMAT_VERSION {
-            return Err("That course was saved by an older OpenStage Grade. Open it once in this version (it is updated as it opens), then copy its rubrics.".into());
+            return Err("That course was saved by an older OpenStage Grade. Open it once in this version (it is updated as it opens), then copy from it.".into());
         }
         Ok(Project { dir: dir.to_path_buf(), conn, cipher: None })
     }
@@ -1716,7 +1728,8 @@ impl Project {
     }
 
     /// Sets the level and score of one row. When a level is picked and the row's comment is empty or still holds the text filled in for the
-    /// previous level, the most-used library comment tied to the new level fills it, verbatim.
+    /// previous level, the most-used library comment tied to the new level fills it, verbatim. An assignment's comments never fill a box
+    /// by themselves: the instructor chooses each one.
     pub fn grade_set_score(
         &self,
         assignment_id: i64,
@@ -1745,7 +1758,7 @@ impl Project {
         if let Some(l) = level_id {
             let fill: Option<(i64, String)> = self
                 .conn
-                .query_row("SELECT id, text FROM comments WHERE level_id = ?1 ORDER BY uses DESC, id LIMIT 1", params![l], |r| Ok((r.get(0)?, r.get(1)?)))
+                .query_row("SELECT id, text FROM comments WHERE level_id = ?1 AND assignment_id IS NULL ORDER BY uses DESC, id LIMIT 1", params![l], |r| Ok((r.get(0)?, r.get(1)?)))
                 .optional()
                 .map_err(err)?;
             if comment.is_empty() || comment == auto {
@@ -1907,7 +1920,7 @@ impl Project {
     }
 
     /// Removes every student's data from the course: the roster, all work files, scores, comments written for students, and blind codes.
-    /// Rubrics, assignments and the comment library stay. Deleted rows are overwritten in the database file, the file is rebuilt and its
+    /// Rubrics, assignments with their own comments, and the comment library stay. Deleted rows are overwritten in the database file, the file is rebuilt and its
     /// write-ahead log emptied, so no student names remain on disk. Returns the number of students removed.
     pub fn purge(&self) -> Result<usize> {
         let n: i64 = self.conn.query_row("SELECT COUNT(*) FROM students", [], |r| r.get(0)).map_err(err)?;
@@ -1943,6 +1956,12 @@ pub struct Comment {
     pub level_id: Option<i64>,
     pub tags: String,
     pub uses: i64,
+    /// The assignment a comment is kept with; None for the library. Set when the comment is made and never changed.
+    #[serde(default)]
+    pub assignment_id: Option<i64>,
+    /// With `criterion_id`: the part of the criterion an assignment's comment goes with.
+    #[serde(default)]
+    pub subrow_id: Option<i64>,
     /// For a course's copy of a built-in catalog comment: its catalog ID, such as APA-104. Never part of student feedback.
     #[serde(default)]
     pub catalog_id: Option<String>,
@@ -1967,7 +1986,7 @@ pub struct CommentVersion {
     pub saved: String,
 }
 
-const COMMENT_COLS: &str = "id, COALESCE(code, ''), title, text, criterion_id, level_id, tags, uses, catalog_id, catalog_text";
+const COMMENT_COLS: &str = "id, COALESCE(code, ''), title, text, criterion_id, level_id, tags, uses, catalog_id, catalog_text, assignment_id, subrow_id";
 
 fn comment_row(r: &rusqlite::Row) -> rusqlite::Result<Comment> {
     let catalog_id: Option<String> = r.get(8)?;
@@ -1982,6 +2001,8 @@ fn comment_row(r: &rusqlite::Row) -> rusqlite::Result<Comment> {
         level_id: r.get(5)?,
         tags: r.get(6)?,
         uses: r.get(7)?,
+        assignment_id: r.get(10)?,
+        subrow_id: r.get(11)?,
         subject: shipped.map(|e| e.subject.clone()).unwrap_or_default(),
         section: shipped.map(|e| e.section.clone()).unwrap_or_default(),
         edited: shipped.is_some_and(|e| e.text != text),
@@ -1992,10 +2013,33 @@ fn comment_row(r: &rusqlite::Row) -> rusqlite::Result<Comment> {
 }
 
 impl Project {
+    /// The library: the built-in comments and the instructor's own, without those kept with an assignment.
     pub fn comment_list(&self) -> Result<Vec<Comment>> {
-        let mut st = self.conn.prepare(&format!("SELECT {COMMENT_COLS} FROM comments ORDER BY uses DESC, title COLLATE NOCASE, id")).map_err(err)?;
+        let mut st = self.conn.prepare(&format!("SELECT {COMMENT_COLS} FROM comments WHERE assignment_id IS NULL ORDER BY uses DESC, title COLLATE NOCASE, id")).map_err(err)?;
         let rows = st.query_map([], comment_row).map_err(err)?;
         rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// The comments kept with an assignment, in the instructor's order.
+    pub fn assignment_comments(&self, assignment_id: i64) -> Result<Vec<Comment>> {
+        let mut st = self.conn.prepare(&format!("SELECT {COMMENT_COLS} FROM comments WHERE assignment_id = ?1 ORDER BY position, id")).map_err(err)?;
+        let rows = st.query_map(params![assignment_id], comment_row).map_err(err)?;
+        rows.collect::<std::result::Result<_, _>>().map_err(err)
+    }
+
+    /// Moves an assignment's comment one place up or down its list.
+    pub fn comment_move(&self, id: i64, up: bool) -> Result<()> {
+        let Some(a) = self.comment_get(id)?.assignment_id else { return Err("Only an assignment's comments have an order.".into()) };
+        let mut ids: Vec<i64> = self.assignment_comments(a)?.into_iter().filter_map(|c| c.id).collect();
+        let at = ids.iter().position(|x| *x == id).ok_or("That comment no longer exists.")?;
+        let to = if up { at.checked_sub(1) } else { Some(at + 1).filter(|t| *t < ids.len()) };
+        let Some(to) = to else { return Ok(()) };
+        ids.swap(at, to);
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        for (pos, id) in ids.iter().enumerate() {
+            tx.execute("UPDATE comments SET position = ?1 WHERE id = ?2", params![pos as i64 + 1, id]).map_err(err)?;
+        }
+        tx.commit().map_err(err)
     }
 
     pub fn comment_get(&self, id: i64) -> Result<Comment> {
@@ -2012,26 +2056,27 @@ impl Project {
             return Err("A shortcut code cannot contain spaces.".into());
         }
         let code: Option<String> = if code.is_empty() { None } else { Some(code) };
+        let old = c.id.map(|id| self.comment_get(id)).transpose()?;
+        let assignment = old.as_ref().map_or(c.assignment_id, |o| o.assignment_id);
         if let Some(code) = &code {
             let clash: Option<i64> = self
                 .conn
-                .query_row("SELECT id FROM comments WHERE code = ?1 AND id IS NOT ?2", params![code, c.id], |r| r.get(0))
+                .query_row("SELECT id FROM comments WHERE code = ?1 AND id IS NOT ?2 AND assignment_id IS ?3", params![code, c.id, assignment], |r| r.get(0))
                 .optional()
                 .map_err(err)?;
             if clash.is_some() {
                 return Err(format!("Another comment already uses the code /{code}."));
             }
         }
-        let id = match c.id {
-            Some(id) => {
-                let old = self.comment_get(id)?;
+        let id = match c.id.zip(old) {
+            Some((id, old)) => {
                 if old.text != c.text {
                     self.conn.execute("INSERT INTO comment_versions(comment_id, text) VALUES (?1, ?2)", params![id, old.text]).map_err(err)?;
                 }
                 self.conn
                     .execute(
-                        "UPDATE comments SET code=?1, title=?2, text=?3, criterion_id=?4, level_id=?5, tags=?6, updated=datetime('now') WHERE id=?7",
-                        params![code, c.title, c.text, c.criterion_id, c.level_id, c.tags, id],
+                        "UPDATE comments SET code=?1, title=?2, text=?3, criterion_id=?4, level_id=?5, tags=?6, subrow_id=?7, updated=datetime('now') WHERE id=?8",
+                        params![code, c.title, c.text, c.criterion_id, c.level_id, c.tags, c.subrow_id, id],
                     )
                     .map_err(err)?;
                 id
@@ -2039,8 +2084,9 @@ impl Project {
             None => {
                 self.conn
                     .execute(
-                        "INSERT INTO comments(code, title, text, criterion_id, level_id, tags) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                        params![code, c.title, c.text, c.criterion_id, c.level_id, c.tags],
+                        "INSERT INTO comments(code, title, text, criterion_id, level_id, tags, subrow_id, assignment_id, position)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, (SELECT COALESCE(MAX(position), 0) + 1 FROM comments WHERE assignment_id = ?8))",
+                        params![code, c.title, c.text, c.criterion_id, c.level_id, c.tags, c.subrow_id, assignment],
                     )
                     .map_err(err)?;
                 self.conn.last_insert_rowid()
@@ -2100,7 +2146,7 @@ impl Project {
             match row {
                 None => {
                     let same: Option<i64> = tx
-                        .query_row("SELECT id FROM comments WHERE catalog_id IS NULL AND text = ?1 ORDER BY id LIMIT 1", params![e.text], |r| r.get(0))
+                        .query_row("SELECT id FROM comments WHERE catalog_id IS NULL AND assignment_id IS NULL AND text = ?1 ORDER BY id LIMIT 1", params![e.text], |r| r.get(0))
                         .optional()
                         .map_err(err)?;
                     match same {
@@ -2109,7 +2155,7 @@ impl Project {
                         }
                         None => {
                             let code = e.id.to_lowercase();
-                            let taken: bool = tx.query_row("SELECT COUNT(*) FROM comments WHERE code = ?1", params![code], |r| r.get::<_, i64>(0)).map_err(err)? > 0;
+                            let taken: bool = tx.query_row("SELECT COUNT(*) FROM comments WHERE code = ?1 AND assignment_id IS NULL", params![code], |r| r.get::<_, i64>(0)).map_err(err)? > 0;
                             tx.execute(
                                 "INSERT INTO comments(code, title, text, tags, catalog_id, catalog_text) VALUES (?1, ?2, ?3, '', ?4, ?3)",
                                 params![if taken { None } else { Some(code) }, e.issue, e.text, e.id],
@@ -2157,6 +2203,126 @@ impl Project {
         let e = c.catalog_id.as_deref().and_then(crate::catalog::get).ok_or("This is not a built-in comment.")?;
         self.conn.execute("UPDATE comments SET catalog_text = ?1 WHERE id = ?2", params![e.text, id]).map_err(err)?;
         self.comment_get(id)
+    }
+}
+
+/// An assignment read from a course to be copied: its settings, its rubric and the comments kept with it. Nothing about students.
+pub struct AssignmentCopy {
+    pub assignment: Assignment,
+    pub rubric: Option<Rubric>,
+    pub comments: Vec<Comment>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentsCopied {
+    pub copied: usize,
+    /// Already there, word for word.
+    pub skipped: usize,
+    /// Copied without their rubric row, because the rubric here has no such row.
+    pub untied: usize,
+    /// Copied without their shortcut, because a comment here already uses it.
+    pub no_code: usize,
+}
+
+/// Where a comment tied to `from` goes in `to`: the criterion with the same title (the one at the same place, if titles repeat), then the
+/// same part and the same level within it. What has no match is left out.
+fn same_row(c: &Comment, from: &Rubric, to: &Rubric) -> (Option<i64>, Option<i64>, Option<i64>) {
+    fn find<'a, T>(at: usize, list: &'a [T], same: impl Fn(&T) -> bool) -> Option<&'a T> {
+        list.get(at).filter(|x| same(x)).or_else(|| list.iter().find(|x| same(x)))
+    }
+    let is = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
+    let Some(ci) = from.criteria.iter().position(|x| x.id.is_some() && x.id == c.criterion_id) else { return (None, None, None) };
+    let fc = &from.criteria[ci];
+    let Some(tc) = find(ci, &to.criteria, |x| is(&x.title, &fc.title)) else { return (None, None, None) };
+    // A level inside a part says which part, even when the comment itself does not.
+    let si = fc.subrows.iter().position(|s| (s.id.is_some() && s.id == c.subrow_id) || s.levels.iter().any(|l| l.id.is_some() && l.id == c.level_id));
+    let (levels, ts) = match si {
+        Some(i) => {
+            let fs = &fc.subrows[i];
+            let Some(ts) = find(i, &tc.subrows, |x| is(&x.title, &fs.title)) else { return (tc.id, None, None) };
+            ((&fs.levels, &ts.levels), ts.id)
+        }
+        None => ((&fc.levels, &tc.levels), None),
+    };
+    let level = levels.0.iter().position(|l| l.id.is_some() && l.id == c.level_id).and_then(|i| find(i, levels.1, |x| is(&x.label, &levels.0[i].label))).and_then(|l| l.id);
+    (tc.id, ts, level)
+}
+
+impl Project {
+    /// Reads what a copy of an assignment needs. Works on a course opened with `open_for_rubrics`.
+    pub fn assignment_for_copy(&self, id: i64) -> Result<AssignmentCopy> {
+        let assignment = self.assignment_get(id)?;
+        let rubric = assignment.rubric_id.map(|r| self.rubric_get(r)).transpose()?;
+        Ok(AssignmentCopy { rubric, comments: self.assignment_comments(id)?, assignment })
+    }
+
+    /// Makes new assignments here from copies: settings, rubric and comments. A rubric several of them share is copied once and stays
+    /// shared. The gradebook column is left empty, as it belongs to the other course's gradebook. If anything fails, nothing is left behind.
+    pub fn assignments_paste(&mut self, items: &[AssignmentCopy]) -> Result<Vec<Assignment>> {
+        let mut rubrics: Vec<(Option<i64>, Rubric)> = Vec::new();
+        let mut made: Vec<Assignment> = Vec::new();
+        if let Err(e) = self.paste_each(items, &mut rubrics, &mut made) {
+            for a in &made {
+                let _ = self.assignment_delete(a.id);
+            }
+            for r in rubrics.iter().filter_map(|r| r.1.id) {
+                let _ = self.rubric_delete(r);
+            }
+            return Err(e);
+        }
+        Ok(made)
+    }
+
+    fn paste_each(&mut self, items: &[AssignmentCopy], rubrics: &mut Vec<(Option<i64>, Rubric)>, made: &mut Vec<Assignment>) -> Result<()> {
+        for item in items {
+            let rubric_id = match &item.rubric {
+                Some(r) => {
+                    if !rubrics.iter().any(|x| x.0 == r.id) {
+                        let new = self.rubric_save(&r.clone().as_new())?;
+                        rubrics.push((r.id, new));
+                    }
+                    rubrics.iter().find(|x| x.0 == r.id).and_then(|x| x.1.id)
+                }
+                None => None,
+            };
+            let new = self.assignment_create(&item.assignment.name, rubric_id)?;
+            let id = new.id;
+            made.push(new);
+            let a = self.assignment_update(&Assignment { id, rubric_id, lms_column: String::new(), ..item.assignment.clone() })?;
+            *made.last_mut().expect("just added") = a;
+            self.comments_paste(id, &item.comments, item.rubric.as_ref(), false)?;
+        }
+        Ok(())
+    }
+
+    /// Adds copies of another assignment's comments to this one, each with the same rubric row where the rubrics agree. Text already here
+    /// word for word is skipped (`skip_repeats`); a shortcut already used here is dropped from the copy.
+    pub fn comments_paste(&self, to: i64, comments: &[Comment], from: Option<&Rubric>, skip_repeats: bool) -> Result<CommentsCopied> {
+        let rubric = self.assignment_get(to)?.rubric_id.map(|r| self.rubric_get(r)).transpose()?;
+        let (mut codes, here): (Vec<String>, Vec<String>) = self.assignment_comments(to)?.into_iter().map(|c| (c.code, c.text)).unzip();
+        let mut n = CommentsCopied::default();
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        for c in comments {
+            if skip_repeats && here.contains(&c.text) {
+                n.skipped += 1;
+                continue;
+            }
+            let tied = from.is_some_and(|r| c.criterion_id.is_some() && r.criteria.iter().any(|x| x.id == c.criterion_id));
+            let (criterion_id, subrow_id, level_id) = match (from, &rubric) {
+                (Some(f), Some(t)) => same_row(c, f, t),
+                _ => (None, None, None),
+            };
+            n.untied += usize::from(tied && criterion_id.is_none());
+            let taken = !c.code.is_empty() && codes.contains(&c.code);
+            n.no_code += usize::from(taken);
+            let code = if taken { String::new() } else { c.code.clone() };
+            codes.push(code.clone());
+            self.comment_save(&Comment { code, title: c.title.clone(), text: c.text.clone(), tags: c.tags.clone(), criterion_id, subrow_id, level_id, assignment_id: Some(to), ..Default::default() })?;
+            n.copied += 1;
+        }
+        tx.commit().map_err(err)?;
+        Ok(n)
     }
 }
 
@@ -2349,6 +2515,106 @@ mod tests {
         assert_eq!(g.rows[0].comment, "My own words");
         assert_eq!(p.comment_use(good.id.unwrap()).unwrap().as_bytes(), text.as_bytes());
         assert_eq!(p.comment_get(good.id.unwrap()).unwrap().uses, 2);
+    }
+
+    #[test]
+    fn an_assignments_comments_stay_with_it() {
+        let (_d, mut p) = temp();
+        let r = p.rubric_save(&sample_rubric()).unwrap();
+        let a = p.assignment_create("Speech 1", r.id).unwrap();
+        let b = p.assignment_create("Speech 2", r.id).unwrap();
+        let s = p.student_save(&Student { name: "Bo Reyes".into(), ..Default::default() }).unwrap();
+        let delivery = &r.criteria[1];
+        let library = p.comment_list().unwrap().len();
+        let text = "  Slow down \u{2014} breathe.  \n";
+        let on = |a: i64, code: &str, text: &str| Comment { code: code.into(), text: text.into(), assignment_id: Some(a), ..Default::default() };
+        let first = p.comment_save(&Comment { criterion_id: delivery.id, level_id: delivery.levels[2].id, ..on(a.id, "pace", text) }).unwrap();
+        let second = p.comment_save(&on(a.id, "close", "End on your main point.")).unwrap();
+        // The library, another assignment and this one can each have /pace; one of them cannot have it twice.
+        p.comment_save(&on(b.id, "pace", "Pace was even.")).unwrap();
+        p.comment_save(&Comment { code: "pace".into(), text: "Library pace.".into(), ..Default::default() }).unwrap();
+        assert!(p.comment_save(&on(a.id, "pace", "Again")).is_err());
+        assert_eq!(p.comment_list().unwrap().len(), library + 1);
+        let texts = |p: &Project, a: i64| p.assignment_comments(a).unwrap().into_iter().map(|c| c.text).collect::<Vec<_>>();
+        assert_eq!(texts(&p, a.id), [text, "End on your main point."]);
+        assert_eq!(p.comment_use(first.id.unwrap()).unwrap().as_bytes(), text.as_bytes());
+        // Order.
+        p.comment_move(second.id.unwrap(), true).unwrap();
+        p.comment_move(second.id.unwrap(), true).unwrap();
+        assert_eq!(texts(&p, a.id), ["End on your main point.", text]);
+        // Picking the level it goes with does not put it in front of the student.
+        let g = p.grade_set_score(a.id, s, delivery.id.unwrap(), 0, delivery.levels[2].id, None).unwrap();
+        assert_eq!(g.rows[0].comment, "");
+        // An edit cannot move it to the library, and a deleted rubric row leaves it in the list.
+        p.comment_save(&Comment { assignment_id: None, title: "Pace".into(), ..first.clone() }).unwrap();
+        assert_eq!(p.comment_get(first.id.unwrap()).unwrap().assignment_id, Some(a.id));
+        let mut shorter = r.clone();
+        shorter.criteria.pop();
+        p.rubric_save(&shorter).unwrap();
+        let left = p.comment_get(first.id.unwrap()).unwrap();
+        assert_eq!((left.criterion_id, left.level_id, left.text.as_str()), (None, None, text));
+        // A catalog update does not take an assignment's comment for a built-in one, even with the same words.
+        let gen = crate::catalog::get("GEN-001").unwrap().text.clone();
+        let mine = p.comment_save(&on(b.id, "", &gen)).unwrap();
+        p.conn.execute_batch("DELETE FROM comments WHERE catalog_id = 'GEN-001'; DELETE FROM meta WHERE key = 'catalog';").unwrap();
+        p.catalog_sync().unwrap();
+        assert_eq!(p.comment_get(mine.id.unwrap()).unwrap().catalog_id, None);
+        assert!(p.catalog_comment("GEN-001").unwrap().is_some());
+        // Deleting the assignment deletes its comments and no others.
+        p.assignment_delete(a.id).unwrap();
+        assert!(p.comment_get(first.id.unwrap()).is_err());
+        assert_eq!(p.assignment_comments(b.id).unwrap().len(), 2);
+        assert_eq!(p.comment_list().unwrap().len(), library + 1);
+    }
+
+    #[test]
+    fn an_assignment_is_copied_from_a_locked_course_with_its_comments_and_no_students() {
+        let d = tempfile::tempdir().unwrap();
+        let other_dir = d.path().join("other");
+        let mut other = Project::create(&other_dir, "Last term").unwrap();
+        let r = other.rubric_save(&sample_rubric()).unwrap();
+        let mut a = other.assignment_create("Speech 1", r.id).unwrap();
+        (a.style, a.rounding, a.dual, a.lms_column) = ("mla9".into(), "whole".into(), true, "Speech 1 (4471)".into());
+        other.assignment_update(&a).unwrap();
+        let b = other.assignment_create("Speech 2", r.id).unwrap();
+        let s = other.student_save(&Student::named("Secret Name")).unwrap();
+        let (intro, delivery) = (&r.criteria[0], &r.criteria[1]);
+        let thesis = &intro.subrows[1];
+        let text = " Say it \u{201c}plainly\u{201d}.\n ";
+        let save = |c: Comment| other.comment_save(&Comment { assignment_id: Some(a.id), ..c }).unwrap();
+        save(Comment { code: "plain".into(), text: text.into(), criterion_id: intro.id, subrow_id: thesis.id, level_id: thesis.levels[1].id, ..Default::default() });
+        save(Comment { text: "Look up.".into(), criterion_id: delivery.id, level_id: delivery.levels[0].id, ..Default::default() });
+        save(Comment { text: "For anyone.".into(), ..Default::default() });
+        other.grade_set_comment(a.id, s, delivery.id.unwrap(), 0, "Private feedback").unwrap();
+        other.lock("a long passphrase").unwrap();
+        drop(other);
+
+        let borrowed = Project::open_for_rubrics(&other_dir).unwrap();
+        let items: Vec<_> = [a.id, b.id].iter().map(|id| borrowed.assignment_for_copy(*id).unwrap()).collect();
+        let (_d2, mut mine) = temp();
+        // Rows already here, so ids cannot line up by luck.
+        mine.rubric_save(&sample_rubric()).unwrap();
+        let made = mine.assignments_paste(&items).unwrap();
+        assert_eq!((made.len(), made[0].rubric_id), (2, made[1].rubric_id), "a shared rubric is copied once");
+        assert_eq!(mine.rubric_list().unwrap().len(), 2);
+        assert_eq!((made[0].style.as_str(), made[0].rounding.as_str(), made[0].dual, made[0].lms_column.as_str()), ("mla9", "whole", true, ""));
+        assert!(mine.student_list().unwrap().is_empty() && mine.work_list(made[0].id).unwrap().is_empty());
+        let nr = mine.rubric_get(made[0].rubric_id.unwrap()).unwrap();
+        let got = mine.assignment_comments(made[0].id).unwrap();
+        let nt = &nr.criteria[0].subrows[1];
+        assert_eq!((got[0].text.as_bytes(), got[0].code.as_str(), got[0].uses), (text.as_bytes(), "plain", 0));
+        assert_eq!((got[0].criterion_id, got[0].subrow_id, got[0].level_id), (nr.criteria[0].id, nt.id, nt.levels[1].id));
+        assert_eq!((got[1].criterion_id, got[1].subrow_id, got[1].level_id), (nr.criteria[1].id, None, nr.criteria[1].levels[0].id));
+        assert_eq!((got[2].criterion_id, got.len()), (None, 3));
+
+        // Comments alone, again: what is here is skipped; new text whose shortcut is taken comes without it; a missing row is let go.
+        let from = items[0].rubric.as_ref();
+        assert_eq!(mine.comments_paste(made[0].id, &items[0].comments, from, true).unwrap(), CommentsCopied { skipped: 3, ..Default::default() });
+        mine.comment_save(&Comment { text: "Reworded here.".into(), ..got[0].clone() }).unwrap();
+        let mut cut = nr.clone();
+        cut.criteria.remove(0);
+        mine.rubric_save(&cut).unwrap();
+        assert_eq!(mine.comments_paste(made[0].id, &items[0].comments, from, true).unwrap(), CommentsCopied { copied: 1, skipped: 2, untied: 1, no_code: 1 });
     }
 
     #[test]

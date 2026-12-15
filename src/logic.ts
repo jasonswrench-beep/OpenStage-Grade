@@ -78,6 +78,33 @@ export function matches(query: string, ...fields: string[]): boolean {
   return query.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
 }
 
+interface RowTie { criterionId: number | null; subrowId?: number | null; levelId: number | null }
+interface Named { id: number | null; title: string }
+interface Leveled { levels: { id: number | null; label: string }[] }
+
+/** The rubric row (and level) a comment goes with, in words; null when this rubric has no such row. */
+export function rowOf(rubric: { criteria: (Named & Leveled & { subrows: (Named & Leveled & { letter: string })[] })[] }, tie: RowTie): string | null {
+  const c = tie.criterionId === null ? undefined : rubric.criteria.find((x) => x.id === tie.criterionId);
+  if (!c) return null;
+  const s = c.subrows.find((x) => x.id === tie.subrowId || (tie.levelId !== null && x.levels.some((l) => l.id === tie.levelId)));
+  const l = tie.levelId === null ? undefined : (s ?? c).levels.find((x) => x.id === tie.levelId);
+  return `${c.title}${s ? ` ${s.letter}. ${s.title}` : ""}${l ? `, ${l.label}` : ""}`;
+}
+
+/** How closely a comment fits a row: 2 for its level as picked, 1 for the row, 0 for neither. */
+export function fitOf(tie: RowTie, row: { criterionId: number; subrowId: number | null } | null, levelId: number | null): number {
+  if (levelId !== null && tie.levelId === levelId) return 2;
+  return row && tie.criterionId === row.criterionId && (!tie.subrowId || tie.subrowId === row.subrowId) ? 1 : 0;
+}
+
+/** Names from the roster that appear in a comment as whole words, so it is not kept for other students by mistake. Capitals count, which
+ * keeps "will" and "grace" from matching Will and Grace. A roster may hold only whole names, so each part of one is looked for too; a label
+ * with a number in it, made from a file name ("Essay 2"), is looked for whole. */
+export function namesIn(text: string, students: { name: string; firstName: string; lastName: string }[]): string[] {
+  const names = new Set(students.flatMap((s) => [s.firstName, s.lastName, ...(/\d/.test(s.name) ? [s.name] : s.name.split(/[\s,()]+/).filter((w) => /^\p{Lu}/u.test(w)))]).map((n) => n.trim()).filter((n) => n.length > 1));
+  return [...names].filter((n) => new RegExp(`(?<![\\p{L}\\p{M}])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{M}])`, "u").test(text));
+}
+
 export type Status = "graded" | "in progress" | "not started";
 
 export function gradingStatus(scoredRows: number, complete: boolean): Status {

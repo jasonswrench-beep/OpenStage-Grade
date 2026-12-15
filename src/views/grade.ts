@@ -5,7 +5,7 @@
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, STYLES, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
-import { codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
+import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
@@ -62,16 +62,23 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     go({ view: "assignment", id: assignmentId });
     return;
   }
-  const [rubric, students0, files, sheet0, library, codes, catalog, paletteMap] = await Promise.all([
+  const [rubric, students0, files, sheet0, own0, library0, codes, catalog, paletteMap] = await Promise.all([
     api.rubricGet(a.rubricId),
     api.studentList(),
     api.workList(assignmentId),
     api.gradeGet(assignmentId, studentId),
+    api.assignmentComments(assignmentId),
     api.commentList(),
     api.blindCodes(assignmentId),
     api.commentCatalog(),
     api.commentPaletteMap(),
   ]);
+  /** The assignment's own comments, in their order, then the library: where both use a shortcut, the assignment's comment is found first. */
+  const library: Comment[] = [...own0, ...library0];
+  const reloadComments = async () => {
+    library.splice(0, library.length, ...(await api.assignmentComments(assignmentId)), ...(await api.commentList()));
+    drawComments();
+  };
   // Blind grading: each student appears as a code, in code order, and file names (which often hold names) are hidden.
   const code = new Map(codes.map((c) => [c.studentId, c.code]));
   const students = a.blind ? students0.map((s) => ({ ...s, name: code.get(s.id!) ?? "S-????" })).sort((x, y) => x.name.localeCompare(y.name)) : students0;
@@ -299,12 +306,18 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         onclick: () => {
           if (!box.value) return status("The comment box is empty.");
           const lv = r.levels.find((x) => String(x.id) === select.value);
-          editComment({ id: null, code: "", title: "", text: box.value, criterionId: r.criterion.id, levelId: lv?.id ?? null, tags: "", uses: 0 }, async () => {
-            library.splice(0, library.length, ...(await api.commentList()));
-            drawComments();
-          });
+          editComment({ id: null, code: "", title: "", text: box.value, criterionId: r.criterion.id, levelId: lv?.id ?? null, tags: "", uses: 0 }, () => void reloadComments().catch(fail)).catch(fail);
         },
       }, "Save to library"),
+      h("button", {
+        type: "button", class: "small link",
+        "aria-label": `Save the ${r.label} comment for this assignment`,
+        onclick: () => {
+          if (!box.value) return status("The comment box is empty.");
+          const lv = r.levels.find((x) => String(x.id) === select.value);
+          editComment({ id: null, code: "", title: "", text: box.value, criterionId: r.criterion.id, subrowId: r.subrow?.id ?? null, levelId: lv?.id ?? null, tags: "", uses: 0, assignmentId }, () => void reloadComments().catch(fail)).catch(fail);
+        },
+      }, "Save for this assignment"),
     ) };
   });
 
@@ -395,15 +408,16 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   // ------------------------------------------------------------------ comment panel
   const search = h("input", { type: "search", placeholder: "Search comments (Ctrl+K)", id: "comment-search" });
   const source = h("select", { "aria-label": "Comments from" },
+    h("option", { value: "own" }, "This assignment"),
     h("option", { value: "all" }, "All comments"),
     h("option", { value: "mine" }, "My library"),
     catalog.filter((sub) => fits(sub.name)).map((sub: CatalogSubject) => h("option", { value: "s:" + sub.name }, sub.pending ? `${sub.name} (${sub.pending.toLowerCase()})` : sub.name)),
   );
   const section = h("select", { "aria-label": "Section", hidden: true });
   const list = h("ul", { class: "comment-list", "aria-label": "Comments" });
-  // The assignment's style comes first. Until a subject is picked by hand, a search looks through every comment, and the menu says so.
+  // The assignment's own comments come first, or its style when it has none. Until a subject is picked by hand, a search looks through every comment, and the menu says so.
   let picked = false;
-  const firstSource = style.subject ? "s:" + style.subject : "all";
+  const firstSource = own0.length ? "own" : style.subject ? "s:" + style.subject : "all";
   source.value = firstSource;
   const targetLines: HTMLElement[] = [];
   const makeTargetLine = () => {
@@ -428,7 +442,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         onclick: (ev: Event) => insertComment(c, ev.currentTarget as HTMLElement),
       },
         fit ? h("span", { class: "fit" }, "Matches this row") : null,
-        c.subject ? h("span", { class: "where" }, `${c.subject} \u203a ${c.section}`) : null,
+        c.subject ? h("span", { class: "where" }, `${c.subject} \u203a ${c.section}`) : c.assignmentId ? h("span", { class: "where" }, "This assignment") : null,
         c.code ? h("code", {}, "/" + c.code) : null,
         c.title ? h("strong", {}, " " + c.title) : null,
         h("span", { class: "comment-text" }, c.text),
@@ -453,13 +467,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     const levelId = activeRow ? Number(commentBoxes.get(activeRow.key) && rowEls.find((x) => x.r === activeRow)?.select.value) || null : null;
     const items = library
       .filter((c) => fits(c.subject))
-      .filter((c) => (source.value === "all" ? true : source.value === "mine" ? !c.catalogId : c.subject === sub?.name && (!section.value || c.section === section.value)))
+      .filter((c) => (source.value === "all" ? true : source.value === "own" ? !!c.assignmentId : source.value === "mine" ? !c.catalogId && !c.assignmentId : c.subject === sub?.name && (!section.value || c.section === section.value)))
       .filter((c) => matches(q, c.text, c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? ""))
-      .map((c) => ({ c, fit: (levelId !== null && c.levelId === levelId) || (activeRow !== null && c.criterionId === activeRow.criterion.id) }))
-      // Within a subject, the catalog's own order (section by section); otherwise the most used first.
+      .map((c) => ({ c, fit: fitOf(c, activeRow && { criterionId: activeRow.criterion.id!, subrowId: activeRow.subrow?.id ?? null }, levelId) }))
+      // Within a subject, the catalog's own order (section by section); otherwise the assignment's comments in their order, then the most used.
       .sort((x, y) => Number(y.fit) - Number(x.fit) || (sub ? (catalogPos.get(x.c.catalogId ?? "") ?? 0) - (catalogPos.get(y.c.catalogId ?? "") ?? 0) : 0));
-    list.replaceChildren(...items.map(({ c, fit }) => commentItem(c, fit)));
-    if (!items.length) list.append(h("li", { class: "hint" }, source.value === "mine" && !q ? "No comments of your own yet. Add some in the Comment library, or save one from a row." : "No comments match."));
+    list.replaceChildren(...items.map(({ c, fit }) => commentItem(c, fit > 0)));
+    if (!items.length) list.append(h("li", { class: "hint" }, source.value === "own" && !q ? "No comments for this assignment yet. Add some on the assignment page, or choose Save for this assignment under a comment box." : source.value === "mine" && !q ? "No comments of your own yet. Add some in the Comment library, or save one from a row." : "No comments match."));
   }
   search.addEventListener("input", () => {
     const want = search.value.trim() ? "all" : firstSource;

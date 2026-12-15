@@ -27,7 +27,7 @@ const db: Any = {
       ],
     },
   ],
-  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "", blind: true, dual: true, dualUse: "strict" }],
+  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "", blind: true, dual: true, dualUse: "strict", style: "apa7", apaAbstract: false, apaRunningHead: false }],
   students: [
     { id: 1, name: "Ada Quill", sortName: "Quill, Ada", firstName: "Ada", lastName: "Quill", sisId: "10042", email: "aquill@example.edu", username: "aquill", lmsId: "501", section: "01" },
     { id: 2, name: "Bo Reyes", sortName: "Reyes, Bo", firstName: "Bo", lastName: "Reyes", sisId: "10043", email: "breyes@example.edu", username: "breyes", lmsId: "502", section: "01" },
@@ -44,6 +44,11 @@ const db: Any = {
     { id: 1, code: "thesis", title: "Thesis", text: "State your thesis in one sentence at the end of the introduction.", criterionId: 10, levelId: 1011, tags: "intro", uses: 3 },
     { id: 2, code: "support", title: "Support", text: "Each main point needs at least one cited source.", criterionId: 11, levelId: null, tags: "body, sources", uses: 7 },
     { id: 3, code: "", title: "", text: "Each main point needs at least one cited source!", criterionId: null, levelId: null, tags: "", uses: 0 },
+  ],
+  own: [
+    { id: 101, code: "map", title: "Preview", text: "Name your three main points before you start the first one.", criterionId: 10, subrowId: null, levelId: null, tags: "", uses: 4, assignmentId: 1 },
+    { id: 102, code: "", title: "", text: "Cite the source out loud, not only on the outline.", criterionId: 11, subrowId: null, levelId: null, tags: "", uses: 1, assignmentId: 1 },
+    { id: 103, code: "practice", title: "Practice", text: "Practice aloud twice, with a timer, before the next speech.", criterionId: null, subrowId: null, levelId: null, tags: "", uses: 0, assignmentId: 1 },
   ],
 };
 
@@ -193,6 +198,9 @@ const handlers: Record<string, (args: Any) => Any> = {
   grade_set_comment: ({ assignmentId, studentId, criterionId, subrowId, text }) => { upsert(assignmentId, studentId, criterionId, subrowId).comment = text; },
   grade_set_additional: ({ assignmentId, studentId, text }) => { db.notes[`${assignmentId}:${studentId}`] = text; },
   comment_list: () => db.comments,
+  assignment_comments: () => db.own,
+  comment_catalog: () => [],
+  comment_palette_map: () => ({}),
   comment_use: ({ id }) => { const c = db.comments.find((x: Any) => x.id === id); c.uses++; return c.text; },
   comment_save: ({ comment }) => { if (comment.id == null) { comment.id = db.comments.length + 1; db.comments.push(comment); } else db.comments = db.comments.map((c: Any) => (c.id === comment.id ? comment : c)); return comment; },
   comment_duplicates: () => [{ a: 2, b: 3, similarity: 90 }],

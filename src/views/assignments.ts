@@ -7,6 +7,7 @@ import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, icon, pickFiles, pickFolder, pickSave, status, empty } from "../ui.ts";
 import { addMatchedPapers, movePaper, pickPapers, skippedList, WORK_EXTS } from "./papers.ts";
+import { commentsSection, copyAssignments } from "./assignmentcomments.ts";
 import { assignmentSteps, courseIntro } from "./guide.ts";
 import { copyRubricFromCourse, importRubricFile } from "./rubricimport.ts";
 
@@ -56,6 +57,10 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
         )
       : h("div", {}, courseIntro(), empty("empty-students", "No assignments yet. Add one below; you can choose its rubric now or later.")),
     form,
+    h("div", { class: "button-row" },
+      h("button", { type: "button", onclick: () => copyAssignments().catch(fail) }, "Copy assignments from another course…"),
+      h("span", { class: "hint" }, "Brings the settings, the rubric and the assignment's own comments. Never students or their work."),
+    ),
   );
 }
 
@@ -79,7 +84,7 @@ function statusCell(row: OverviewRow): HTMLElement {
 }
 
 export async function assignmentView(main: HTMLElement, id: number): Promise<void> {
-  const [a, rubrics, rows0, files, profiles, codes] = await Promise.all([api.assignmentList().then((l) => l.find((x) => x.id === id)), api.rubricList(), api.overview(id), api.workList(id), api.profileList(), api.blindCodes(id)]);
+  const [a, rubrics, rows0, files, profiles, codes, own] = await Promise.all([api.assignmentList().then((l) => l.find((x) => x.id === id)), api.rubricList(), api.overview(id), api.workList(id), api.profileList(), api.blindCodes(id), api.assignmentComments(id)]);
   if (!a) {
     go({ view: "assignments" });
     return;
@@ -92,6 +97,7 @@ export async function assignmentView(main: HTMLElement, id: number): Promise<voi
     h("h1", { tabindex: "-1" }, a.name),
     assignmentSteps(a, rubrics, rows, files, () => importRubricFile(a.id).catch(fail), () => copyRubricFromCourse(a.id).catch(fail)),
     settingsSection(a, rubrics),
+    commentsSection(a, rubrics, own),
     studentsSection(a, rows, files),
     exportSection(a, profiles, rows),
   );
@@ -144,7 +150,7 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
       type: "button",
       class: "danger",
       onclick: async () => {
-        if (await confirmAction(`Delete ${a.name} with all its scores, comments and copies of student files? The roster and rubric stay.`)) {
+        if (await confirmAction(`Delete ${a.name} with all its scores, its own comments, the feedback written for it and its copies of student files? The roster and rubric stay.`)) {
           await api.assignmentDelete(a.id);
           status(`Deleted ${a.name}.`);
           go({ view: "assignments" });

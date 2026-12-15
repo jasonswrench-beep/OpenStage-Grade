@@ -2,7 +2,7 @@
 // Run with `npm test` (Node 22.6 or later runs TypeScript directly).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, queued, flushSaves } from "../src/logic.ts";
+import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves } from "../src/logic.ts";
 
 test("parseMilli matches the Rust parser", () => {
   assert.equal(parseMilli("12.5"), 12500);
@@ -94,4 +94,35 @@ test("queued saves: a fast typist's backlog collapses to the newest text", async
   written.length = 0;
   await Promise.all([queued("a", save("a1")), queued("b", save("b1"))]);
   assert.deepEqual(written.sort(), ["a1", "b1"]);
+});
+
+test("an assignment's comment goes with a row, a part of it, or a level", () => {
+  const rubric = { criteria: [
+    { id: 1, title: "Thesis", levels: [{ id: 10, label: "Weak" }], subrows: [] },
+    { id: 2, title: "Evidence", levels: [], subrows: [{ id: 5, letter: "A", title: "Sources", levels: [{ id: 20, label: "Weak" }] }, { id: 6, letter: "B", title: "Use", levels: [{ id: 21, label: "Weak" }] }] },
+  ] };
+  assert.equal(rowOf(rubric, { criterionId: 1, levelId: 10 }), "Thesis, Weak");
+  assert.equal(rowOf(rubric, { criterionId: 2, subrowId: 6, levelId: null }), "Evidence B. Use");
+  assert.equal(rowOf(rubric, { criterionId: 2, subrowId: 6, levelId: 21 }), "Evidence B. Use, Weak");
+  assert.equal(rowOf(rubric, { criterionId: 9, levelId: null }), null);
+  assert.equal(rowOf(rubric, { criterionId: null, levelId: null }), null);
+  const row = { criterionId: 2, subrowId: 6 };
+  assert.equal(fitOf({ criterionId: 2, subrowId: 6, levelId: 21 }, row, 21), 2);
+  assert.equal(fitOf({ criterionId: 2, subrowId: 6, levelId: 21 }, row, null), 1);
+  assert.equal(fitOf({ criterionId: 2, subrowId: 5, levelId: null }, row, 21), 0);
+  assert.equal(fitOf({ criterionId: 2, levelId: null }, row, 21), 1);
+  assert.equal(fitOf({ criterionId: null, levelId: null }, null, null), 0);
+});
+
+test("a student's name in a comment is noticed as a whole word", () => {
+  const roster = [{ name: "Ada Lovelace", firstName: "Ada", lastName: "Lovelace" }, { name: "Will Ng", firstName: "Will", lastName: "Ng" }, { name: "Essay 2", firstName: "", lastName: "" }, { name: "J. (Jo) O'Neil", firstName: "J. (Jo)", lastName: "O'Neil" }];
+  assert.deepEqual(namesIn("Ada's thesis is clear.", roster), ["Ada"]);
+  assert.deepEqual(namesIn("You will adapt this. Adapt it, Nguyen.", roster), []);
+  assert.deepEqual(namesIn("Well argued, O'Neil.", roster), ["O'Neil"]);
+  assert.deepEqual(namesIn("This essay needs 2 sources.", roster), []);
+  assert.deepEqual(namesIn("", roster), []);
+  // A roster with whole names only.
+  const whole = [{ name: "Lovelace, Ada", firstName: "", lastName: "" }];
+  assert.deepEqual(namesIn("Ada needs a source.", whole), ["Ada"]);
+  assert.deepEqual(namesIn("Ms. Lovelace cites well.", whole), ["Lovelace"]);
 });

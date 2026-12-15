@@ -4,7 +4,7 @@
 // import and export. A course may edit its copy of a built-in comment; the shipped text can always be restored.
 
 import { api, CHECK_KINDS, type Check, type Comment, type Pattern, type Rubric } from "../api.ts";
-import { matches } from "../logic.ts";
+import { matches, namesIn } from "../logic.ts";
 import { go } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickSave, status, empty } from "../ui.ts";
 import { saveSampleFile } from "./rubricimport.ts";
@@ -22,15 +22,38 @@ async function levelChoices(): Promise<{ value: string; label: string; criterion
   return out;
 }
 
+/** Every row of an assignment's rubric, whole and by level, for saying where one of its comments goes. */
+async function rowChoices(assignmentId: number): Promise<{ label: string; criterionId: number; subrowId: number | null; levelId: number | null }[]> {
+  const a = (await api.assignmentList()).find((x) => x.id === assignmentId);
+  if (!a?.rubricId) return [];
+  const rubric = await api.rubricGet(a.rubricId);
+  return rubric.criteria.flatMap((c) => {
+    const part = (label: string, subrowId: number | null, levels: Rubric["criteria"][0]["levels"]) => [
+      { label, criterionId: c.id!, subrowId, levelId: null },
+      ...levels.map((l) => ({ label: `${label} / ${l.label}`, criterionId: c.id!, subrowId, levelId: l.id! })),
+    ];
+    return [...part(c.title, null, c.subrows.length ? [] : c.levels), ...c.subrows.flatMap((s) => part(`${c.title} ${s.letter}. ${s.title}`, s.id!, s.levels))];
+  });
+}
+
+/** Edits a comment, or makes one. One with an assignmentId is kept with that assignment; any other is in the library. */
 export async function editComment(c: Comment | null, after: () => void, initialText = ""): Promise<void> {
   const cm: Comment = c ?? { id: null, code: "", title: "", text: initialText, criterionId: null, levelId: null, tags: "", uses: 0 };
-  const choices = await levelChoices();
+  const own = cm.assignmentId ?? null;
+  const choices = own === null ? await levelChoices() : [];
+  const rows = own === null ? [] : await rowChoices(own);
+  const tied = rows.findIndex((r) => r.criterionId === cm.criterionId && r.levelId === cm.levelId && (r.subrowId === (cm.subrowId ?? null) || cm.levelId !== null));
   const code = h("input", { type: "text", value: cm.code, autocomplete: "off", spellcheck: "false" });
   const title = h("input", { type: "text", value: cm.title });
   const text = h("textarea", { rows: 6 });
   text.value = cm.text;
   const tags = h("input", { type: "text", value: cm.tags });
   const level = h("select", {}, h("option", { value: "" }, "(not tied to a level)"), choices.map((o) => h("option", { value: o.value, selected: o.levelId === cm.levelId }, o.label)));
+  const goesWith = h("select", {}, h("option", { value: "" }, "Any row"),
+    cm.criterionId !== null && tied < 0 ? h("option", { value: "keep", selected: true }, "(a row this rubric does not have)") : null,
+    rows.map((r, i) => h("option", { value: String(i), selected: i === tied }, r.label)));
+  const warning = h("p", { class: "notice", role: "alert", hidden: true });
+  let warnedFor: string | null = null;
   const body = h("div", {},
     cm.catalogId
       ? h("p", { class: "notice" }, `Built-in comment ${cm.catalogId} (${cm.subject} \u203a ${cm.section}). Changes apply to this course only. Restore the built-in text undoes them.`)
@@ -39,9 +62,12 @@ export async function editComment(c: Comment | null, after: () => void, initialT
     h("div", { class: "grid-form" },
       field("Shortcut code", code, "Type a slash and this code in any comment box to insert the comment, for example /thesis."),
       field("Title (for the list)", title),
-      field("Tags", tags, "Separate with commas."),
+      own === null ? field("Tags", tags, "Separate with commas.") : null,
     ),
-    field("Fill in automatically for this level", level, "When this level is picked while grading, the comment fills the row's comment box."),
+    own === null
+      ? field("Fill in automatically for this level", level, "When this level is picked while grading, the comment fills the row's comment box.")
+      : field("Goes with", goesWith, "While you grade this row or level, the comment is at the top of the list. It is never put in by itself."),
+    warning,
   );
   type Action = { label: string; primary?: boolean; run: () => boolean | void | Promise<boolean | void> };
   const actions: Action[] = [
@@ -49,9 +75,24 @@ export async function editComment(c: Comment | null, after: () => void, initialT
       label: "Save",
       primary: true,
       run: async () => {
+        if (!cm.id || text.value !== cm.text) {
+          const names = text.value === warnedFor ? [] : namesIn(text.value, await api.studentList());
+          if (names.length) {
+            warnedFor = text.value;
+            warning.textContent = `Not saved yet. This may name a student on the roster: ${names.join(", ")}. A saved comment can be used for other students and in later courses. Change it, or choose Save again to keep it as it is.`;
+            warning.hidden = false;
+            warning.scrollIntoView({ block: "nearest" });
+            return true;
+          }
+        }
+        warning.hidden = true;
         const pick = choices.find((o) => o.value === level.value);
-        await api.commentSave({ ...cm, code: code.value, title: title.value, text: text.value, tags: tags.value, criterionId: pick?.criterionId ?? null, levelId: pick?.levelId ?? null });
-        status("Comment saved.");
+        const at = goesWith.value === "keep" ? cm : rows[goesWith.value === "" ? -1 : Number(goesWith.value)];
+        const tie = own === null
+          ? { criterionId: pick?.criterionId ?? null, levelId: pick?.levelId ?? null }
+          : { criterionId: at?.criterionId ?? null, subrowId: at?.subrowId ?? null, levelId: at?.levelId ?? null };
+        await api.commentSave({ ...cm, code: code.value, title: title.value, text: text.value, tags: tags.value, ...tie });
+        status(own === null ? "Comment saved." : "Comment saved for this assignment.");
         after();
       },
     },
@@ -75,7 +116,7 @@ export async function editComment(c: Comment | null, after: () => void, initialT
       },
     });
   }
-  await dialog(cm.id ? "Edit comment" : "New comment", body, actions);
+  await dialog(`${cm.id ? "Edit comment" : "New comment"}${own === null ? "" : " for this assignment"}`, body, actions);
 }
 
 /** How a comment is named in the checks list: its ID or shortcut, then its title or opening words. */

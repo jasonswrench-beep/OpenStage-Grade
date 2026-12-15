@@ -47,6 +47,11 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         assignment_create,
         assignment_update,
         assignment_delete,
+        assignment_other_course,
+        assignment_copy_from,
+        assignment_comments,
+        assignment_comments_copy,
+        comment_move,
         student_list,
         student_save,
         student_delete,
@@ -233,6 +238,74 @@ fn rubric_other_course(state: State<AppState>, path: String) -> Result<OtherCour
     })?;
     let course = other.course_name().unwrap_or_default();
     Ok(OtherCourse { course, dir: other.dir.display().to_string(), rubrics: other.rubric_list()? })
+}
+
+/// Another course to copy from, read without opening it (and without its passphrase: rubrics, assignments and their comments are not
+/// sealed), or this course when `path` is None.
+fn read_from<T>(state: &State<AppState>, path: Option<&str>, f: impl FnOnce(&Project) -> Result<T>) -> Result<T> {
+    match path {
+        Some(path) => {
+            let other = Project::open_for_rubrics(Path::new(path))?;
+            with(state, |p| if other.dir == p.dir { Err("That is the course already open. Pick the folder of another course.".into()) } else { Ok(()) })?;
+            f(&other)
+        }
+        None => with(state, |p| f(p)),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherAssignments {
+    course: String,
+    dir: String,
+    assignments: Vec<OtherAssignment>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OtherAssignment {
+    id: i64,
+    name: String,
+    rubric: Option<String>,
+    comments: usize,
+}
+
+/// The assignments of another course (or of this one, without a path), with their rubrics' names and how many comments each keeps.
+#[tauri::command]
+fn assignment_other_course(state: State<AppState>, path: Option<String>) -> Result<OtherAssignments> {
+    read_from(&state, path.as_deref(), |p| {
+        let rubrics = p.rubric_list()?;
+        let assignments = p.assignment_list()?.into_iter().map(|a| {
+            let comments = p.assignment_comments(a.id)?.len();
+            Ok(OtherAssignment { id: a.id, rubric: rubrics.iter().find(|r| Some(r.id) == a.rubric_id).map(|r| r.name.clone()), name: a.name, comments })
+        });
+        Ok(OtherAssignments { course: p.course_name()?, dir: p.dir.display().to_string(), assignments: assignments.collect::<Result<_>>()? })
+    })
+}
+
+/// Copies assignments from another course: settings, rubric and the comments kept with each. Students, papers, scores and feedback are
+/// not read.
+#[tauri::command]
+fn assignment_copy_from(state: State<AppState>, path: String, ids: Vec<i64>) -> Result<Vec<Assignment>> {
+    let items = read_from(&state, Some(&path), |p| ids.iter().map(|id| p.assignment_for_copy(*id)).collect::<Result<Vec<_>>>())?;
+    with(&state, |p| p.assignments_paste(&items))
+}
+
+#[tauri::command]
+fn assignment_comments(state: State<AppState>, assignment_id: i64) -> Result<Vec<Comment>> {
+    with(&state, |p| p.assignment_comments(assignment_id))
+}
+
+/// Copies the comments of one assignment (`from`, in the course at `path` or in this one) to another assignment in this course.
+#[tauri::command]
+fn assignment_comments_copy(state: State<AppState>, path: Option<String>, from: i64, to: i64) -> Result<project::CommentsCopied> {
+    let item = read_from(&state, path.as_deref(), |p| p.assignment_for_copy(from))?;
+    with(&state, |p| p.comments_paste(to, &item.comments, item.rubric.as_ref(), true))
+}
+
+#[tauri::command]
+fn comment_move(state: State<AppState>, id: i64, up: bool) -> Result<()> {
+    with(&state, |p| p.comment_move(id, up))
 }
 
 /// Copies rubrics from another course into this one, as new rubrics. Returns the copies.
@@ -758,15 +831,20 @@ pub struct ImportCount {
     checks: usize,
 }
 
+/// With `assignment_id`, the comments are kept with that assignment instead, and Criterion, Part and Level columns tie them to its rubric.
 #[tauri::command]
-fn comment_import(state: State<AppState>, path: String) -> Result<ImportCount> {
+fn comment_import(state: State<AppState>, path: String, assignment_id: Option<i64>) -> Result<ImportCount> {
     let tables = comment_tables(Path::new(&path))?;
     with(&state, |p| {
+        let rubric = match assignment_id {
+            Some(a) => p.assignment_get(a)?.rubric_id.map(|r| p.rubric_get(r)).transpose()?,
+            None => None,
+        };
         let tx = p.conn.unchecked_transaction().map_err(project::err)?;
         let mut n = ImportCount::default();
         let many = tables.len() > 1;
         for (sheet, table) in &tables {
-            let got = import_with_checks(p, table, None, if many { Some(sheet.as_str()) } else { None })?;
+            let got = import_with_checks(p, table, rubric.as_ref(), if many { Some(sheet.as_str()) } else { None }, assignment_id)?;
             n.comments += got.comments;
             n.checks += got.checks;
         }
@@ -825,12 +903,13 @@ fn slug(s: &str) -> String {
 /// As `import_comments`, for a table whose heading row may sit below notes. `sheet` names the source in messages and, for a workbook of
 /// several sheets, becomes a subject tag. Duplicate codes in the file are reported (with sheet and rows) before anything is written.
 fn import_comments_from(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>, sheet: Option<&str>) -> Result<usize> {
-    Ok(import_with_checks(p, table, rubric, sheet)?.comments)
+    Ok(import_with_checks(p, table, rubric, sheet, None)?.comments)
 }
 
 /// As `import_comments_from`, also adding a grammar check for each row with Look for and Words filled in (tied to that row's comment,
-/// which may already be in the library).
-fn import_with_checks(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>, sheet: Option<&str>) -> Result<ImportCount> {
+/// which may already be in the library). With `assignment`, the comments are kept with that assignment and no checks are added, since
+/// checks belong to the whole course.
+fn import_with_checks(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric>, sheet: Option<&str>, assignment: Option<i64>) -> Result<ImportCount> {
     let where_ = sheet.map(|s| format!(" on sheet {s}")).unwrap_or_default();
     let head = heading_row(table).ok_or_else(|| format!("The comments need a column headed Text, Comment or Student comment{where_}."))?;
     let headers: Vec<String> = table[head].iter().map(|h| norm_heading(h)).collect();
@@ -841,6 +920,7 @@ fn import_with_checks(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric
     let (code_col, title_col, tags_col) = (col(&["code", "shortcut", "id"]), col(&["title", "issue", "name"]), col(&["tags", "tag"]));
     let (section_col, subject_col) = (col(&["section"]), col(&["subject"]));
     let (crit_col, level_col) = (col(&["criterion", "criteria"]), col(&["level", "rating"]));
+    let part_col = col(&["part", "sub-row", "subrow"]);
     let (look_col, words_col) = (col(&["look for", "check"]), col(&["words", "words to look for"]));
     let same = |a: &str, b: &str| a.trim().to_lowercase() == b.trim().to_lowercase();
     // Check the whole file first.
@@ -867,7 +947,11 @@ fn import_with_checks(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric
             return Err(format!("Rows {first} and {line}{where_} both use the code {code}. Nothing was imported."));
         }
     }
-    let mut existing: Vec<(String, i64)> = p.comment_list()?.into_iter().filter_map(|c| Some((c.text, c.id?))).collect();
+    let there = match assignment {
+        Some(a) => p.assignment_comments(a)?,
+        None => p.comment_list()?,
+    };
+    let mut existing: Vec<(String, i64)> = there.into_iter().filter_map(|c| Some((c.text, c.id?))).collect();
     let mut checks = p.check_list()?;
     let mut n = ImportCount::default();
     for r in rows {
@@ -878,6 +962,9 @@ fn import_with_checks(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric
         }
         // A check for a comment the library has: tie it to that comment.
         let mut add_check = |comment_id: i64| -> Result<()> {
+            if assignment.is_some() {
+                return Ok(());
+            }
             let Some(kind) = crate::grammar::kind_from_label(&get(look_col)) else { return Ok(()) };
             let words = get(words_col).trim().to_string();
             if checks.iter().any(|c| c.kind == kind && c.words.eq_ignore_ascii_case(&words) && c.comment_id == Some(comment_id)) {
@@ -902,13 +989,20 @@ fn import_with_checks(p: &Project, table: &[Vec<String>], rubric: Option<&Rubric
             }
         }
         let tags = if tags_col.is_some() && tags.join(",") == get(tags_col) { get(tags_col) } else { tags.join(",") };
-        let mut c = Comment { text: text.clone(), code: get(code_col).trim().to_string(), title: get(title_col), tags, ..Default::default() };
+        let mut c = Comment { text: text.clone(), code: get(code_col).trim().to_string(), title: get(title_col), tags, assignment_id: assignment, ..Default::default() };
         if let Some(rb) = rubric {
             let crit_name = get(crit_col);
             if let Some(cr) = rb.criteria.iter().find(|x| !crit_name.trim().is_empty() && same(&x.title, &crit_name)) {
                 c.criterion_id = cr.id;
                 let level_name = get(level_col);
-                if !level_name.trim().is_empty() {
+                if assignment.is_some() {
+                    // Levels of different parts often share a name, so a level counts only with its part named.
+                    let part = get(part_col);
+                    let sub = cr.subrows.iter().find(|s| !part.trim().is_empty() && (same(&s.letter, &part) || same(&s.title, &part)));
+                    c.subrow_id = sub.and_then(|s| s.id);
+                    let levels = sub.map_or(&cr.levels, |s| &s.levels);
+                    c.level_id = levels.iter().find(|l| !level_name.trim().is_empty() && same(&l.label, &level_name)).and_then(|l| l.id);
+                } else if !level_name.trim().is_empty() {
                     c.level_id = cr.levels.iter().chain(cr.subrows.iter().flat_map(|s| s.levels.iter())).find(|l| same(&l.label, &level_name)).and_then(|l| l.id);
                 }
             }
@@ -1921,6 +2015,35 @@ mod tests {
     }
 
     #[test]
+    fn comments_are_imported_into_an_assignment_beside_their_rubric_rows() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Project::create(&d.path().join("c"), "C").unwrap();
+        let level = |label: &str| project::Level { id: None, label: label.into(), score: 1000, description: String::new() };
+        let sub = |letter: &str, title: &str| project::Subrow { id: None, letter: letter.into(), title: title.into(), max: 1000, levels: vec![level("Weak")] };
+        let crit = |title: &str, levels, subrows| project::Criterion { id: None, title: title.into(), description: String::new(), max: 1000, weight: None, levels, subrows };
+        let r = p.rubric_save(&Rubric { id: None, name: "R".into(), weighted: false, criteria: vec![crit("Thesis", vec![level("Weak")], vec![]), crit("Evidence", vec![], vec![sub("A", "Quality"), sub("B", "Use")])] }).unwrap();
+        let a = p.assignment_create("Essay", r.id).unwrap();
+        let table: Vec<Vec<String>> = [
+            ["Text", "Code", "Criterion", "Part", "Level", "Look for", "Words"],
+            ["  State it.  ", "state", "thesis", "", "weak", "", ""],
+            ["Explain it.", "", "Evidence", "B", "Weak", crate::grammar::KINDS[0].1, "in conclusion"],
+            ["Which part?", "", "Evidence", "", "Weak", "", ""],
+        ]
+        .iter()
+        .map(|r| r.iter().map(|s| s.to_string()).collect())
+        .collect();
+        let (before, checks) = (p.comment_list().unwrap().len(), p.check_list().unwrap().len());
+        assert_eq!(import_with_checks(&p, &table, Some(&r), None, Some(a.id)).unwrap(), ImportCount { comments: 3, checks: 0 });
+        assert_eq!(import_with_checks(&p, &table, Some(&r), None, Some(a.id)).unwrap().comments, 0, "repeats are skipped");
+        assert_eq!((p.comment_list().unwrap().len(), p.check_list().unwrap().len()), (before, checks));
+        let got = p.assignment_comments(a.id).unwrap();
+        let (c0, c1) = (&r.criteria[0], &r.criteria[1]);
+        assert_eq!((got[0].text.as_str(), got[0].criterion_id, got[0].level_id), ("  State it.  ", c0.id, c0.levels[0].id));
+        assert_eq!((got[1].criterion_id, got[1].subrow_id, got[1].level_id), (c1.id, c1.subrows[1].id, c1.subrows[1].levels[0].id));
+        assert_eq!((got[2].criterion_id, got[2].subrow_id, got[2].level_id), (c1.id, None, None));
+    }
+
+    #[test]
     fn duplicate_codes_stop_the_import_before_anything_is_added() {
         let d = tempfile::tempdir().unwrap();
         let p = Project::create(&d.path().join("c"), "C").unwrap();
@@ -1970,11 +2093,11 @@ mod tests {
                     rows
                 }
             };
-            assert_eq!(import_with_checks(&p, &table, None, None).unwrap(), ImportCount { comments: 4, checks: 1 }, "{ext}");
+            assert_eq!(import_with_checks(&p, &table, None, None, None).unwrap(), ImportCount { comments: 4, checks: 1 }, "{ext}");
             let mine = p.check_list().unwrap().into_iter().find(|c| c.builtin.is_none()).unwrap();
             assert_eq!((mine.kind.as_str(), mine.words.as_str()), ("phrase", "utilize; utilization"), "{ext}");
             // Importing again adds nothing.
-            assert_eq!(import_with_checks(&p, &table, None, None).unwrap(), ImportCount::default(), "{ext}");
+            assert_eq!(import_with_checks(&p, &table, None, None, None).unwrap(), ImportCount::default(), "{ext}");
         }
     }
 

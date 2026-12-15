@@ -71,7 +71,12 @@ export interface Comment {
   id: number | null; code: string; title: string; text: string; criterionId: number | null; levelId: number | null; tags: string; uses: number;
   /** Built-in catalog comments only: the catalog ID (never shown to students), subject, section, and whether the course changed it. */
   catalogId?: string | null; subject?: string; section?: string; edited?: boolean; updateWaiting?: boolean;
+  /** A comment kept with one assignment (null or absent: the library), and the part of its criterion it goes with. */
+  assignmentId?: number | null; subrowId?: number | null;
 }
+export interface OtherAssignments { course: string; dir: string; assignments: { id: number; name: string; rubric: string | null; comments: number }[] }
+/** Comments copied to an assignment; skipped as already there; left without their rubric row; left without their shortcut. */
+export interface CommentsCopied { copied: number; skipped: number; untied: number; noCode: number }
 export interface CatalogSubject { name: string; pending: string | null; sections: { name: string; ids: string[] }[] }
 export interface CommentVersion { id: number; text: string; saved: string }
 export interface Mapping {
@@ -128,6 +133,12 @@ export const api = {
   assignmentCreate: (name: string, rubricId: number | null) => invoke<Assignment>("assignment_create", { name, rubricId }),
   assignmentUpdate: (assignment: Assignment) => invoke<Assignment>("assignment_update", { assignment }),
   assignmentDelete: (id: number) => invoke<void>("assignment_delete", { id }),
+  /** The assignments of the course in folder `path`, or of this course when null. */
+  assignmentOtherCourse: (path: string | null) => invoke<OtherAssignments>("assignment_other_course", { path }),
+  assignmentCopyFrom: (path: string, ids: number[]) => invoke<Assignment[]>("assignment_copy_from", { path, ids }),
+  assignmentComments: (assignmentId: number) => invoke<Comment[]>("assignment_comments", { assignmentId }),
+  assignmentCommentsCopy: (path: string | null, from: number, to: number) => invoke<CommentsCopied>("assignment_comments_copy", { path, from, to }),
+  commentMove: (id: number, up: boolean) => invoke<void>("comment_move", { id, up }),
 
   studentList: () => invoke<Student[]>("student_list"),
   studentSave: (student: Student) => invoke<number>("student_save", { student }),
@@ -185,6 +196,7 @@ export const api = {
   feedbackParagraph: (assignmentId: number, studentId: number) => invoke<string>("feedback_paragraph", { assignmentId, studentId }),
   overview: (assignmentId: number) => invoke<OverviewRow[]>("overview", { assignmentId }),
 
+  /** The library, without the comments kept with an assignment. */
   commentList: () => invoke<Comment[]>("comment_list"),
   commentSave: (comment: Comment) => invoke<Comment>("comment_save", { comment }),
   commentDelete: (id: number) => invoke<void>("comment_delete", { id }),
@@ -192,7 +204,7 @@ export const api = {
   commentHistory: (id: number) => invoke<CommentVersion[]>("comment_history", { id }),
   commentRestore: (id: number, versionId: number) => invoke<Comment>("comment_restore", { id, versionId }),
   commentDuplicates: () => invoke<{ a: number; b: number; similarity: number }[]>("comment_duplicates"),
-  commentImport: (path: string) => invoke<{ comments: number; checks: number }>("comment_import", { path }),
+  commentImport: (path: string, assignmentId: number | null = null) => invoke<{ comments: number; checks: number }>("comment_import", { path, assignmentId }),
   checkList: () => invoke<Check[]>("check_list"),
   checkSave: (check: Check) => invoke<Check>("check_save", { check }),
   checkDelete: (id: number) => invoke<void>("check_delete", { id }),
