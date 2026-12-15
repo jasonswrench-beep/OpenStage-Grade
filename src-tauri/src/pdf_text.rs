@@ -86,6 +86,7 @@ fn page_lines(mut words: Vec<Word>, page: usize) -> Vec<Line> {
     lines
 }
 
+static LINK_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:https?:|www\.|doi)").unwrap());
 static PAGE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?[-–]?\s*\d{1,4}\s*[-–]?(?:\s*(?:of|/)\s*\d{1,4})?$").unwrap());
 
 /// Takes out page numbers, and the header or footer lines that repeat at the same height from page to page.
@@ -174,6 +175,29 @@ fn starts_paragraph(lines: &[Line], i: usize, first: usize, right: f64, gap: &dy
     if crate::checks::labels_source(&text) {
         return true;
     }
+    // A source after a finished sentence, wherever the lines stand. Its names can run on to the next lines before the date.
+    let ended = prev.text().trim_end().ends_with(['.', '!', '?', ')', '"', '\u{201d}']) || ends_in_link(&prev.text());
+    if ended && crate::checks::starts_source(&lines[i..lines.len().min(i + 4)].iter().map(Line::text).collect::<Vec<_>>().join(" ")) {
+        return true;
+    }
+    let body: String = lines[first..i].iter().map(Line::text).collect::<Vec<_>>().join(" ");
+    // Nothing follows the link that ends a source but its annotation.
+    let sentence = text.starts_with(char::is_uppercase) && text.split_whitespace().count() >= 3 && text.split_whitespace().next().is_some_and(|w| w.len() == 1 || w.contains(char::is_lowercase));
+    if sentence && ends_in_link(&prev.text()) && !prev.text().trim_end().ends_with(['/', '_', '=', '&', '?', '-']) && crate::checks::starts_source(&body) {
+        return true;
+    }
+    // An annotation whose first line goes in as far as the source above it hangs: the line after it is back at the margin.
+    if ended
+        && i > first
+        && l.x0() > lines[first].x0() + l.size
+        && lines.get(i + 1).is_some_and(|n| n.page != l.page || n.y > l.y)
+        && lines.get(i + 1).is_some_and(|n| (n.x0() - lines[first].x0()).abs() < 2.0 && !crate::checks::opens_source(&n.text()))
+        && text.starts_with(char::is_uppercase)
+        && crate::checks::starts_source(&body)
+        && crate::checks::has_signal(&body)
+    {
+        return true;
+    }
     if prev.text().ends_with(['.', '!', '?', ':']) && text.chars().next().is_some_and(char::is_uppercase) {
         let label = text.split_once(':').map(|(label, rest)| (label.split_whitespace().count(), rest.trim().is_empty()));
         let in_source = crate::checks::opens_source(&lines[first].text());
@@ -190,6 +214,11 @@ fn starts_paragraph(lines: &[Line], i: usize, first: usize, right: f64, gap: &dy
         }
     }
     // The line before stopped although the next word would have fitted on it.
+    // Unless a source plainly goes on: no stop, then a small letter, after a line that is most of the way across.
+    let left = lines.iter().map(Line::x0).fold(f64::MAX, f64::min);
+    if crate::checks::starts_source(&body) && !ended && !LINK_START.is_match(&text) && text.starts_with(char::is_lowercase) && prev.x1() - left > (right - left) * 0.6 {
+        return false;
+    }
     let word = l.words.first().map_or(0.0, |w| w.x1 - w.x0);
     if prev.x1() + l.size * 0.25 + word < right - 2.0 {
         return true;
@@ -206,6 +235,10 @@ fn starts_paragraph(lines: &[Line], i: usize, first: usize, right: f64, gap: &dy
         return true;
     }
     i - first >= 2 && l.x0() > prev.x0() + step && lines.get(i + 1).is_none_or(|n| n.x0() + step < l.x0())
+}
+
+fn ends_in_link(s: &str) -> bool {
+    s.split_whitespace().next_back().is_some_and(|w| w.contains("http") || w.contains("doi.org") || w.starts_with("www.") || w.starts_with("10."))
 }
 
 fn tidy(s: &str) -> String {
@@ -299,6 +332,43 @@ pub(crate) mod tests {
             (72.0, 184.0, "Citation: Cole, M., and Baker, L. (2019). Naps. Sam Press."),
         ]]);
         assert_eq!(texts(&b).len(), 5, "{:?}", texts(&b));
+    }
+
+    /// The layout many instructors ask for: a source with a hanging indent, then annotations whose first lines go in just as far.
+    #[test]
+    fn sources_and_indented_annotations_come_apart_when_their_last_lines_are_full() {
+        let b = pdf(&[vec![
+            (72.0, 72.0, "Adams, R. T., & Baker, L. (2021). Sleep and memory in school."),
+            (108.0, 100.0, "Journal of Samples, 12(3), 45-60. https://doi.org/10.12/a"),
+            (108.0, 128.0, "The goal of this study was to see how sleep helps and it is"),
+            (72.0, 156.0, "a study of students who slept and students who did not sleep."),
+            (108.0, 184.0, "They asked two hundred students to keep a diary of sleep and"),
+            (72.0, 212.0, "found that those who slept did better on tests all the year."),
+            (72.0, 240.0, "Cole. M, & Dunn. P, & Evans. R, & Foster. L, & Grant. S, & "),
+            (108.0, 268.0, "Hill. T. (2019). Naps at school. Sample Letters, 4(1), 1-9."),
+            (108.0, 296.0, "Naps are short, and this study says that they help students"),
+            (72.0, 324.0, "who are tired."),
+        ]]);
+        let t = texts(&b);
+        assert_eq!(t.len(), 5, "{t:#?}");
+        assert!(t[0].ends_with("10.12/a") && t[1].starts_with("The goal") && t[2].starts_with("They asked") && t[3].starts_with("Cole. M") && t[4].ends_with("who are tired."), "{t:#?}");
+    }
+
+    #[test]
+    fn an_annotation_after_a_full_line_that_ends_in_a_link_is_apart() {
+        let b = pdf(&[vec![
+            (72.0, 72.0, "Adams, R. T., & Baker, L. (2021). Sleep and memory in school."),
+            (108.0, 100.0, "Journal of Samples, 12(3), 45-60. https://doi.org/10.12/a"),
+            (108.0, 128.0, "The goal of this study was to see how sleep helps and it is"),
+            (108.0, 156.0, "a study of students who slept."),
+        ]]);
+        assert_eq!(texts(&b).len(), 2, "{:?}", texts(&b));
+    }
+
+    #[test]
+    fn a_source_that_goes_on_is_not_cut_at_a_short_line() {
+        let b = pdf(&[vec![(72.0, 72.0, "This line is full and it reaches all the way to the margin ok."), (72.0, 100.0, "Adams, R. T. (2021). Sleep and memory in the"), (72.0, 128.0, "college years. Sample Press.")]]);
+        assert_eq!(texts(&b).len(), 2, "{:?}", texts(&b));
     }
 
     #[test]

@@ -379,6 +379,17 @@ fn secondary_and_personal_communication_citations() {
 }
 
 #[test]
+fn interpersonal_communication_is_not_a_personal_communication() {
+    let doc = doc_with_refs(
+        &["Talk helps (interpersonal communication; Nobody, 2020). It does (Ruiz, 2025)."],
+        &["Ruiz, P. (2025). Interpersonal communication at work: Personal communication networks. Journal of Samples, 3(1), 1\u{2013}9."],
+    );
+    let fs = review(&doc);
+    assert!(fs.iter().all(|f| f.rule != "ref.personal-communication"), "{}", describe(&doc, &fs));
+    assert!(fs.iter().any(|f| f.rule == "cite.missing-reference"), "{}", describe(&doc, &fs));
+}
+
+#[test]
 fn personal_communication_in_reference_list() {
     let doc = doc_with_refs(
         &["The coach explained the schedule (Ruiz, 2025)."],

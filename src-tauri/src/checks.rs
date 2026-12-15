@@ -126,11 +126,37 @@ static YEAR: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:1[5-9]|20)\d\d\b|\bn\.
 /// What a source has and a sentence seldom does: a link, volume(issue), or page numbers after a comma or a colon.
 static SIGNAL: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)https?://|www\.|doi\.org|\bdoi:|\d+\s?\(\d+(?:[\u{2013}-]\d+)?\)|\bvol\. ?\d|\bno\. ?\d|[,:] ?(?:pp?\. ?)?\d+[\u{2013}-]\d+|\b(?:press|publishers?|publishing|books)\b[,.]"));
 static LINK: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^(?:(?:retrieved|available) from:?\s+)?(?:https?://|www\.|doi:)\S+\.?$"));
+/// A title in quotation marks, anywhere in a line.
+static TITLE: LazyLock<Regex> = LazyLock::new(|| re("[\"\u{201c}][^\"\u{201d}]{4,250}[\"\u{201d}]"));
 /// Words that open a sentence and can look like a surname before a comma.
 const OPENERS: &[&str] = &["However", "Overall", "Additionally", "Furthermore", "Finally", "First", "Second", "Third", "Also", "Therefore", "Moreover", "Lastly", "Next", "Then", "In", "While", "Although", "Thus", "Hence", "Similarly", "Likewise", "Instead", "Still", "Yet", "Today", "Here"];
 
 fn words(s: &str) -> usize {
     s.split_whitespace().count()
+}
+
+/// Whether the words before a date or a title are all names and initials, however they are punctuated ("Smith. J, & Lee. K."), with a
+/// surname first and an initial somewhere, so that "Adams, Baker, and Cole (2019) studied" is not taken for one.
+fn only_names(before: &str) -> bool {
+    const SMALL: &[&str] = &["and", "et", "al", "van", "von", "de", "der", "den", "da", "di", "du", "la", "le", "del", "della", "ten", "ter", "eds", "ed"];
+    let bare: Vec<&str> = before.split(|c: char| c.is_whitespace() || matches!(c, ',' | '.')).map(|w| w.trim_matches(|c: char| !c.is_alphanumeric())).filter(|w| !w.is_empty()).collect();
+    let initial = |w: &str| w.chars().count() == 1 && w.chars().all(char::is_uppercase);
+    bare.len() <= 60
+        && bare.first().is_some_and(|w| w.chars().count() > 1 && w.chars().next().is_some_and(char::is_uppercase) && !OPENERS.contains(w))
+        && bare.iter().skip(1).any(|w| initial(w))
+        && bare.iter().all(|w| SMALL.contains(w) || (w.chars().next().is_some_and(char::is_uppercase) && !w.chars().any(|c| c.is_ascii_digit())))
+}
+
+/// Whether text starts with names, a date in parentheses and a stop, as nothing but a source does: "Smith, J., & Lee, K. (2020)."
+pub(crate) fn starts_source(text: &str) -> bool {
+    let t = text.trim();
+    let t = t[LABEL.find(t).map_or(0, |m| m.end())..].trim_start();
+    DATE.find(t).is_some_and(|d| only_names(&t[..d.start()]) && t[d.end()..].trim_start().starts_with('.'))
+}
+
+/// Whether text has what ends a source: a link, or pages after a volume.
+pub(crate) fn has_signal(text: &str) -> bool {
+    SIGNAL.is_match(text)
 }
 
 /// Characters of `text` before the source itself: a label such as "Citation:", or nothing.
@@ -167,14 +193,22 @@ fn is_source(text: &str, hanging: bool) -> bool {
             return true;
         }
         // A group, or a title standing first: "World Health Organization. (2020)."
+        if only_names(before) && signal && (stops || words(t) <= 60) {
+            return true;
+        }
         let one = before.strip_suffix('.').is_some_and(|b| !b.contains(". "));
         if one && words(before) <= 20 && (stops || signal) {
             return true;
         }
     }
     let dated = YEAR.is_match(t);
+    // Names, then a title in quotation marks, as MLA and Chicago give it: "Adams, Rita. \u{201c}Sleep.\u{201d} ..."
+    let titled = TITLE.find(t).is_some_and(|q| {
+        let before = t[..q.start()].trim_end();
+        (1..=12).contains(&words(before)) && before.ends_with([',', '.']) && before.split_whitespace().all(|w| w == "and" || w == "&" || w == "et" || w.starts_with("al") || w.starts_with(char::is_uppercase))
+    });
     let named = NAMES.is_match(t) || INITIALS.is_match(t);
-    (named && signal) || (QUOTED.is_match(t) && signal && dated) || (hanging && signal && dated)
+    (named && signal) || (titled && signal && dated && words(t) <= 60) || (QUOTED.is_match(t) && signal && dated) || (hanging && signal && dated)
 }
 
 /// A piece of one paragraph of the file: the whole of it, or one line of a paragraph typed with line breaks.
@@ -292,6 +326,10 @@ fn split(doc: &Document, style: &str) -> Option<(Document, Vec<Option<(usize, us
 }
 
 #[cfg(test)]
+#[path = "bib_run.rs"]
+mod bib_run;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -325,6 +363,13 @@ mod tests {
             "Adams, Rita T. \u{201c}Sleep and Memory.\u{201d} Journal of Sample Studies, vol. 12, no. 3, 2021, pp. 45\u{2013}60.",
             "Adams, Rita, and Lee Baker. Naps at School. Sample Press, 2019.",
             "\u{201c}Why Sleep Matters.\u{201d} Sample News, 4 May 2021, www.example.org/sleep.",
+            // Names punctuated the wrong way round, or not at all.
+            "Adams. R, & Baker. L. (2021). Sleep and memory. Journal of Sample Studies, 12(3), 45-60. https://doi.org/10.1/a",
+            "Adams. R. . (2021). Sleep and memory. Journal of Sample Studies, 12(3), 45-60.",
+            "Adams, Baker, R., Cole, L. (2021). Sleep and memory. Journal of Sample Studies, 12(3), 45-60.",
+            "Adams R, Baker L, Cole M (2021) Sleep and memory. Journal of Sample Studies 12(3):45-60",
+            "Adams, \u{201c}Sleep and Memory,\u{201d} Journal of Sample Studies, vol. 12, no. 3, 2021, https://example.org/a",
+            "Rita T. Adams, \u{201c}Sleep and Memory,\u{201d} Journal of Sample Studies, vol. 12, no. 3, 2021, pp. 45-60.",
         ] {
             assert!(is_source(s, false), "{s}");
         }
@@ -336,6 +381,9 @@ mod tests {
             "The study is credible. It was published by Sample Press, a known publisher, in 2021.",
             "\u{201c}Sleep matters,\u{201d} writes Adams (2021), and I agree with the point.",
             "Adams, Baker, and Cole studied 200 students in 2021, and 45-60 of them slept badly.",
+            "Adams, Baker, and Cole (2019) studied 200 students, and 45-60 of them slept badly.",
+            "In this study, R. T. Adams (2021) looked at pages 45-60 of a diary.",
+            "Adams calls this \u{201c}the long night of the student\u{201d} in 2021, and 45-60 of them agreed.",
             "Summary and evaluation:",
             "Topic: Sleep and Learning",
         ] {

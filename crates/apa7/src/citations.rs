@@ -13,6 +13,8 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::sync::LazyLock;
 
+/// Not the end of "interpersonal communication".
+static PERSONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bpersonal communication\b").unwrap());
 static PAREN: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\(([^()]*)\)").unwrap());
 static PREFIX: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^(?:(?:see also|see|e\.g\.,?|i\.e\.,?|cf\.|as cited in|for example,|for a review,? see|also)\s+)+").unwrap()
@@ -295,11 +297,7 @@ fn scan_paragraph(
             is_citation: false,
             has_locator: LOCATOR.is_match(inner.as_str()),
         };
-        if inner
-            .as_str()
-            .to_lowercase()
-            .contains("personal communication")
-        {
+        if PERSONAL.is_match(inner.as_str()) {
             group.is_citation = true;
             scan.groups.push(group);
             continue;

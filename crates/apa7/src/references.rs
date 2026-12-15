@@ -15,6 +15,9 @@ static PERSON_SEG: LazyLock<Regex> = LazyLock::new(|| {
 });
 /// A person written without the comma after the surname: "Hicks-Pass. S." or "Reece J., Taylor T.".
 static PERSON_NO_COMMA: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(?P<s>\p{Lu}[\p{L}'’-]+)\.?\s+\p{Lu}\.").unwrap());
+/// "[Personal communication]" or "Personal communication, May 3": the words standing alone, not in a title, and not the end of
+/// "interpersonal communication".
+static PERSONAL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)(?:^|[(\[,.]\s*)personal communication\s*(?:[)\],.]|with\b|$)").unwrap());
 static TITLE_START: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\.\s+\p{Lu}\p{Ll}").unwrap());
 static AUTHOR_SPLIT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\.,\s*(?:(?:&|and)\s+)?|\.\s+&\s+").unwrap());
@@ -338,7 +341,7 @@ pub fn check(doc: &Document, st: &Structure, entries: &[RefEntry], out: &mut Vec
         }
 
         // Personal communication.
-        if e.text.to_lowercase().contains("personal communication") {
+        if PERSONAL.is_match(&e.text) {
             push(out, doc, e, "ref.personal-communication", seg_span, format!(
                 "The entry for {} looks like a personal communication. These are cited in the text only and do not go in the reference list.",
                 e.first_display
