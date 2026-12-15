@@ -104,7 +104,7 @@ export async function settingsView(main: HTMLElement): Promise<void> {
         h("li", {}, "Send student work, names, scores or comments anywhere. The app makes no network connections at all."),
         h("li", {}, "Connect to a learning management system. You upload exported grade files yourself."),
         h("li", {}, "Collect usage data, upload crash reports, sync in the background or check for updates on its own."),
-        h("li", {}, "Use AI, online or on this computer. The grammar, style and writing pattern checks follow fixed rules."),
+        h("li", {}, "Use an AI model to suggest scores or write feedback, online or on this computer. You choose every score and comment."),
       ),
       h("p", {}, "Following FERPA also depends on your institution's policies and on how you handle exported files afterward. If a course folder is inside a folder that a cloud service syncs, that service copies the data, and the app warns you when it sees this."),
     ),
