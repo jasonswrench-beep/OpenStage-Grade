@@ -39,6 +39,8 @@ Phase 1:
 - Comment library import and export as CSV, Excel or Word.
 - Comments kept with an assignment, beside its rubric rows, and copying an assignment with its rubric and comments from another course
   (never students or their work).
+- Styles followed in part: each assignment chooses what its style check looks at, and an annotated bibliography's sources are told from
+  the notes on them. The checks read Word, PDF, text and Markdown papers; page layout is checked in Word papers only.
 - Style check: each assignment has a style (APA 7 student or professional paper, MLA 9, Chicago 18 or Turabian 10 in notes and
   bibliography or author-date, None). Each has an automatic review: APA 7 (`crates/apa7`), MLA 9 (`crates/mla9`), Chicago 18
   (`crates/chicago18`) and Turabian 10 (`crates/turabian10`). The Chicago and Turabian engines read the paper the same way (the shared

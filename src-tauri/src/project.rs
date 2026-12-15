@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 12;
+pub const FORMAT_VERSION: i32 = 13;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -160,6 +160,10 @@ CREATE UNIQUE INDEX comments_code ON comments(IFNULL(assignment_id, 0), code) WH
 CREATE INDEX comments_assignment ON comments(assignment_id) WHERE assignment_id IS NOT NULL;
 "#;
 
+/// Format 13: a style followed in part. The parts not checked (names from checks::PARTS, with commas between), and whether the papers
+/// are annotated bibliographies.
+const MIGRATE_13: &str = "ALTER TABLE assignments ADD COLUMN checks_off TEXT NOT NULL DEFAULT ''; ALTER TABLE assignments ADD COLUMN annotated INTEGER NOT NULL DEFAULT 0;";
+
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
 /// Chicago and Turabian each have two citation systems: notes and bibliography ("chicago18", "turabian10") and author-date ("…ad").
@@ -167,7 +171,7 @@ pub const STYLES: [&str; 8] = ["apa7", "apa7pro", "mla9", "chicago18", "chicago1
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11), (12, MIGRATE_12)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11), (12, MIGRATE_12), (13, MIGRATE_13)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -810,9 +814,20 @@ pub struct Assignment {
     pub apa_abstract: bool,
     #[serde(default)]
     pub apa_running_head: bool,
+    /// The parts of the style not checked, from checks::PARTS.
+    #[serde(default)]
+    pub checks_off: Vec<String>,
+    /// The papers are annotated bibliographies: each source is followed by the student's notes on it.
+    #[serde(default)]
+    pub annotated: bool,
 }
 
 impl Assignment {
+    /// What the style review looks at in this assignment's papers.
+    pub fn checks(&self) -> crate::checks::Checks {
+        crate::checks::Checks { off: self.checks_off.clone(), annotated: self.annotated }
+    }
+
     /// The kind of APA 7 paper the assignment asks for; None when it follows another style.
     pub fn apa_paper(&self) -> Option<apa7::PaperType> {
         let professional = self.style == "apa7pro";
@@ -841,7 +856,7 @@ impl Project {
     pub fn assignment_list(&self) -> Result<Vec<Assignment>> {
         let mut st = self
             .conn
-            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind, dual, dual_use, style, apa_abstract, apa_running_head FROM assignments ORDER BY position, id")
+            .prepare("SELECT id, name, rubric_id, rounding, decimals, lms_column, blind, dual, dual_use, style, apa_abstract, apa_running_head, checks_off, annotated FROM assignments ORDER BY position, id")
             .map_err(err)?;
         let rows = st
             .query_map([], |r| {
@@ -851,6 +866,8 @@ impl Project {
                     style: r.get(9)?,
                     apa_abstract: r.get::<_, i64>(10)? != 0,
                     apa_running_head: r.get::<_, i64>(11)? != 0,
+                    checks_off: r.get::<_, String>(12)?.split(',').filter(|s| !s.is_empty()).map(str::to_string).collect(),
+                    annotated: r.get::<_, i64>(13)? != 0,
                 })
             })
             .map_err(err)?;
@@ -873,11 +890,14 @@ impl Project {
         if !STYLES.contains(&a.style.as_str()) {
             return Err("That style is not one Grade knows.".into());
         }
+        if a.checks_off.iter().any(|c| !crate::checks::PARTS.contains(&c.as_str())) {
+            return Err("That part of the style is not one Grade knows.".into());
+        }
         let rounding = Rounding::parse(&a.rounding).as_str();
         self.conn
             .execute(
-                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6, dual = ?7, dual_use = ?8, style = ?9, apa_abstract = ?10, apa_running_head = ?11 WHERE id = ?12",
-                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.dual as i64, read_name(&a.dual_use, false), a.style, a.apa_abstract as i64, a.apa_running_head as i64, a.id],
+                "UPDATE assignments SET name = ?1, rubric_id = ?2, rounding = ?3, decimals = ?4, lms_column = ?5, blind = ?6, dual = ?7, dual_use = ?8, style = ?9, apa_abstract = ?10, apa_running_head = ?11, checks_off = ?12, annotated = ?13 WHERE id = ?14",
+                params![a.name, a.rubric_id, rounding, a.decimals.clamp(0, 3), a.lms_column, a.blind as i64, a.dual as i64, read_name(&a.dual_use, false), a.style, a.apa_abstract as i64, a.apa_running_head as i64, a.checks_off.join(","), a.annotated as i64, a.id],
             )
             .map_err(err)?;
         self.assignment_get(a.id)
@@ -2575,6 +2595,7 @@ mod tests {
         let r = other.rubric_save(&sample_rubric()).unwrap();
         let mut a = other.assignment_create("Speech 1", r.id).unwrap();
         (a.style, a.rounding, a.dual, a.lms_column) = ("mla9".into(), "whole".into(), true, "Speech 1 (4471)".into());
+        (a.checks_off, a.annotated) = (vec!["layout".into()], true);
         other.assignment_update(&a).unwrap();
         let b = other.assignment_create("Speech 2", r.id).unwrap();
         let s = other.student_save(&Student::named("Secret Name")).unwrap();
@@ -2598,6 +2619,7 @@ mod tests {
         assert_eq!((made.len(), made[0].rubric_id), (2, made[1].rubric_id), "a shared rubric is copied once");
         assert_eq!(mine.rubric_list().unwrap().len(), 2);
         assert_eq!((made[0].style.as_str(), made[0].rounding.as_str(), made[0].dual, made[0].lms_column.as_str()), ("mla9", "whole", true, ""));
+        assert_eq!((made[0].checks_off.join(","), made[0].annotated), ("layout".to_string(), true));
         assert!(mine.student_list().unwrap().is_empty() && mine.work_list(made[0].id).unwrap().is_empty());
         let nr = mine.rubric_get(made[0].rubric_id.unwrap()).unwrap();
         let got = mine.assignment_comments(made[0].id).unwrap();
@@ -2731,6 +2753,14 @@ mod tests {
         a.style = "mla9".into();
         assert_eq!(a.apa_paper(), None);
         assert_eq!(p.assignment_update(&a).unwrap().style, "mla9");
+        // All of the style is checked until the instructor leaves parts out.
+        assert_eq!(a.checks(), Default::default());
+        (a.checks_off, a.annotated) = (vec!["layout".into(), "title".into()], true);
+        let b = p.assignment_update(&a).unwrap();
+        assert_eq!((b.checks_off.len(), b.annotated, b.checks().wants("mla.format.margins"), b.checks().wants("mla.wc.order")), (2, true, false, true));
+        a.checks_off = vec!["spelling".into()];
+        assert!(p.assignment_update(&a).is_err());
+        a.checks_off = vec![];
         a.style = "vancouver".into();
         assert!(p.assignment_update(&a).is_err());
         assert_eq!(p.assignment_get(a.id).unwrap().style, "mla9");

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Assignments: the list, and one assignment's page with who is graded, who is missing, running totals, student files and exports.
 
-import { api, STYLES, type Assignment, type OverviewRow, type Profile, type RubricSummary, type WorkFile } from "../api.ts";
+import { api, STYLES, STYLE_PARTS, type Assignment, type OverviewRow, type Profile, type RubricSummary, type WorkFile } from "../api.ts";
 import { formatFixed, formatMilli, gradingStatus } from "../logic.ts";
 import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
@@ -109,6 +109,8 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
   const style = styleSelect(a.style);
   const apaAbstract = h("input", { type: "checkbox", checked: a.apaAbstract });
   const apaRunningHead = h("input", { type: "checkbox", checked: a.apaRunningHead });
+  const annotated = h("input", { type: "checkbox", checked: a.annotated });
+  const parts = STYLE_PARTS.map((p) => ({ p, box: h("input", { type: "checkbox", checked: !a.checksOff.includes(p.id) }) }));
   const rounding = h(
     "select",
     {},
@@ -120,14 +122,14 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
   const dualUse = h("select", {}, [["strict", "Strict read"], ["liberal", "Liberal read"]].map(([v, l]) => h("option", { value: v, selected: a.dualUse === v }, l)));
   const saveIt = async () => {
     try {
-      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked, dual: dual.checked, dualUse: dualUse.value, style: style.value, apaAbstract: apaAbstract.checked, apaRunningHead: apaRunningHead.checked });
+      await api.assignmentUpdate({ ...a, name: name.value.trim() || a.name, rubricId: rubric.value ? Number(rubric.value) : null, rounding: rounding.value, decimals: Number(decimals.value), blind: blind.checked, dual: dual.checked, dualUse: dualUse.value, style: style.value, apaAbstract: apaAbstract.checked, apaRunningHead: apaRunningHead.checked, annotated: annotated.checked, checksOff: parts.filter((x) => !x.box.checked).map((x) => x.p.id) });
       status("Assignment settings saved.");
       if (blind.checked !== a.blind || dual.checked !== a.dual || style.value !== a.style) go({ view: "assignment", id: a.id });
     } catch (e) {
       fail(e);
     }
   };
-  for (const c of [name, rubric, style, apaAbstract, apaRunningHead, rounding, decimals, blind, dual, dualUse]) c.addEventListener("change", saveIt);
+  for (const c of [name, rubric, style, apaAbstract, apaRunningHead, annotated, ...parts.map((x) => x.box), rounding, decimals, blind, dual, dualUse]) c.addEventListener("change", saveIt);
   return h(
     "details",
     { class: "panel" },
@@ -135,10 +137,18 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
     h("div", { class: "grid-form" },
       field("Name", name),
       field("Rubric", rubric, "Changing the rubric keeps scores for criteria the two rubrics share only if they are the same rubric."),
-      field("Style", style, "The style manual the papers follow. Style check follows it while grading, and comments for the other styles are hidden. APA 7 and MLA 9 have an automatic check so far."),
+      field("Style", style, "The style manual the papers follow. Style check follows it while grading, and comments for the other styles are hidden. If papers follow it only in part, choose below what to check."),
       field("Rounding of totals", rounding),
       field("Decimals shown", decimals),
     ),
+    a.style !== "none" ? [
+      h("fieldset", { class: "style-parts" },
+        h("legend", {}, "Style check looks at"),
+        parts.map(({ p, box }) => h("label", { class: "check" }, box, ` ${p.label}: ${p.detail}`)),
+        h("p", { class: "hint" }, "Turn off what your assignment does its own way. If students fill in your template, for example, turn off Page layout and Title page."),
+      ),
+      h("label", { class: "check" }, annotated, " Annotated bibliography: each source is followed by the student's notes on it"),
+    ] : null,
     a.style === "apa7" ? [
       h("label", { class: "check" }, apaAbstract, " Students must include an abstract"),
       h("label", { class: "check" }, apaRunningHead, " Students must include a running head"),

@@ -193,6 +193,23 @@ async function openGrading(student = "Ada Lovelace") {
 }
 const railOpen = async (name) => { await click(".evaluation-rail button", name); await wait(400); };
 
+/** A one-page synthetic PDF in 12-point Courier: lines as [x, words], double spaced. */
+function courierPdf(lines) {
+  const body = lines.map(([x, t], i) => `BT /F1 12 Tf ${x} ${700 - i * 28} Td (${t.replace(/[()\\]/g, "\\$&")}) Tj ET`).join("\n");
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>",
+    `<< /Length ${body.length} >>\nstream\n${body}\nendstream`,
+  ];
+  let out = "%PDF-1.4\n";
+  const at = objects.map((o, i) => { const pos = out.length; out += `${i + 1} 0 obj\n${o}\nendobj\n`; return pos; });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${at.map((p) => `${String(p).padStart(10, "0")} 00000 n \n`).join("")}`;
+  return out + `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+}
+
 // ------------------------------------------------------------------------------------------------------------- the run
 async function run() {
   makeInbox();
@@ -690,6 +707,50 @@ async function run() {
   check("The copy has the settings, the rubric and the comment beside the same level, and no gradebook column", copied.style === "none" && copied.rounding === "whole" && copied.lmsColumn === "" && copiedComments.length === 1 && copiedComments[0].text === "Slow down.  Breathe." && copiedComments[0].levelId === copiedRubric.criteria[0].levels[2].id, JSON.stringify([copied, copiedComments]));
   check("The copied assignment opens with its comment counted", await settle("document.querySelector('#assignment-comments summary')?.textContent.endsWith('(1)')"));
   check("No student came along", (await invoke("student_list")).length === 4);
+
+  // An annotated bibliography with APA sources in a template of the instructor's own, handed in as a PDF.
+  const lines = [
+    [200, "Sleep and Learning"], [72, "Topic: How sleep helps students"],
+    [72, "Citation: Adams, R. T. (2021). Sleep and memory in college."], [108, "Journal of Samples, 12(3), 45-60. doi:10.1234/abcd"],
+    [72, "Summary:"], [72, "Adams (2021) studied students. Dunn (2017) is not listed."],
+    [72, "Citation: Cole, M., and Baker, L. (2019). Naps. Sample Press."],
+    [72, "Summary:"], [72, "This book explains how naps help younger students."],
+  ];
+  fs.writeFileSync(path.join(inbox, "bibliography.pdf"), courierPdf(lines));
+  const bib = await invoke("assignment_create", { name: "Bibliography", rubricId: rubric.id });
+  const [bibFile] = await invoke("work_add", { assignmentId: bib.id, studentId: id.Ada, paths: [fwd(path.join(inbox, "bibliography.pdf"))] });
+  const plain = (await invoke("apa_review", { workId: bibFile.id })).map((f) => f.rule);
+  check("A PDF is reviewed from its words", plain.includes("refs.missing-list"), JSON.stringify(plain));
+  await click("header button", "Assignments");
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Bibliography'))");
+  await click("main button", "Bibliography");
+  await settle("document.querySelector('.style-parts') !== null");
+  await js("document.querySelector('.style-parts').closest('details').open = true, 1");
+  for (const label of ["Page layout", "Title page and abstract", "Annotated bibliography"]) {
+    await js(`[...document.querySelectorAll('label.check')].find(l=>l.textContent.trim().startsWith(${JSON.stringify(label)})).querySelector('input').click(), 1`);
+    await wait(250);
+  }
+  const bib2 = (await invoke("assignment_list")).find((x) => x.id === bib.id);
+  check("The settings keep what the style check leaves out", bib2.annotated === true && JSON.stringify(bib2.checksOff) === '["layout","title"]', JSON.stringify(bib2));
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${bib.id}, studentId: ${id.Ada} })), 1`);
+  await settle("document.querySelector('iframe.pdf-frame') !== null");
+  await railOpen("Style check");
+  await settle("document.querySelector('#evaluation-panel').innerText.includes('Read as an annotated bibliography')");
+  const bibPanel = await js("return document.querySelector('#evaluation-panel').innerText");
+  check("The style check says how it read the PDF and what it left out", bibPanel.includes("with 2 sources") && bibPanel.includes("Not checked for this assignment: Page layout, Title page and abstract.") && bibPanel.includes("This is a PDF"), bibPanel.slice(0, 900));
+  check("It checks the sources and not the template", bibPanel.includes("DOI in the entry for Adams") && bibPanel.includes("The entry for Cole") && !bibPanel.includes("title page does not") && !bibPanel.includes("reference list labeled"), bibPanel.slice(0, 1500));
+  await js("[...document.querySelectorAll('#evaluation-panel .findings button.link')].find(b=>b.textContent.includes('DOI in the entry')).click(), 1");
+  await settle("document.querySelector('.viewer mark') !== null");
+  check("Choosing a finding shows its words in the PDF's text", await js("const t=[...document.querySelectorAll('button')].find(b=>b.textContent==='Text'); return document.querySelector('.viewer mark')?.textContent.includes('10.1234/abcd') && t.getAttribute('aria-pressed')==='true' && document.querySelector('iframe.pdf-frame').hidden"), await js("document.querySelector('.viewer mark')?.textContent ?? ''"));
+  await railOpen("Citations");
+  check("A source named only in an annotation is found missing", (await js("return document.querySelector('#evaluation-panel').innerText")).includes("Dunn (2017)"));
+  await railOpen("Grammar check");
+  await settle("/suggestion/.test(document.querySelector('#evaluation-panel h3')?.textContent ?? '')");
+  check("The grammar check reads the PDF", await js("return /\\d+ suggestion/.test(document.querySelector('#evaluation-panel').innerText)"));
+  check("Nothing marked hidden is showing (a PDF's text)", (await shownHidden()).length === 0, JSON.stringify(await shownHidden()));
+  await click(".reader-toolbar button", "Page");
+  check("Page shows the PDF again", await js("return !document.querySelector('iframe.pdf-frame').hidden && document.querySelector('.viewer article').parentElement.hidden"));
+  await invoke("assignment_delete", { id: bib.id });
 
   // Exports.
   for (const d of ["forms", "combined", "word"]) fs.mkdirSync(path.join(exports, d), { recursive: true });

@@ -15,8 +15,18 @@ export interface Subrow { id: number | null; letter: string; title: string; max:
 export interface Criterion { id: number | null; title: string; description: string; max: Milli; weight: Milli | null; levels: Level[]; subrows: Subrow[] }
 export interface Rubric { id: number | null; name: string; weighted: boolean; criteria: Criterion[] }
 export interface RubricSummary { id: number; name: string; criteria: number; max: Milli; weighted: boolean }
-export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean; dual: boolean; dualUse: string; style: string; apaAbstract: boolean; apaRunningHead: boolean }
+export interface Assignment { id: number; name: string; rubricId: number | null; rounding: string; decimals: number; lmsColumn: string; blind: boolean; dual: boolean; dualUse: string; style: string; apaAbstract: boolean; apaRunningHead: boolean;
+  /** Parts of the style left out of the review (ids from STYLE_PARTS), and whether each source is followed by an annotation. */
+  checksOff: string[]; annotated: boolean }
 /** The styles an assignment can have, with the subject of their built-in comments. Chicago and Turabian come in both citation systems. */
+/** The parts of a style an assignment can check or leave out. */
+export const STYLE_PARTS: { id: string; label: string; detail: string }[] = [
+  { id: "references", label: "References", detail: "how each source is written, the order of the list, links and DOIs" },
+  { id: "citations", label: "Citations and quotations", detail: "their form, and matching them to the list" },
+  { id: "layout", label: "Page layout", detail: "font, spacing, margins, indents, headings and page header" },
+  { id: "title", label: "Title page and abstract", detail: "what they give and where" },
+  { id: "numbers", label: "Numbers and dashes", detail: "numbers that open a sentence, and ranges" },
+];
 export const STYLES: { id: string; label: string; subject: string | null }[] = [
   { id: "apa7", label: "APA 7, student paper", subject: "APA Style" },
   { id: "apa7pro", label: "APA 7, professional paper", subject: "APA Style" },
@@ -158,6 +168,10 @@ export const api = {
   /** Quick grade: a course in Documents/OpenStage Grade with one assignment and a student for each paper (no roster needed). */
   quickGrade: (paths: string[]) => invoke<QuickResult>("quick_grade", { paths }),
   workView: (id: number) => invoke<View>("work_view", { id }),
+  /** A file's text as the checks read it. For a PDF, worked out from where the words stand on its pages. */
+  workText: (workId: number) => invoke<Para[]>("work_text", { workId }),
+  /** How many sources were found in an annotated bibliography. */
+  workSources: (workId: number) => invoke<number>("work_sources", { workId }),
   markList: (workId: number) => invoke<Mark[]>("mark_list", { workId }),
   markSave: (mark: Mark) => invoke<Mark>("mark_save", { mark }),
   markDelete: (id: number) => invoke<void>("mark_delete", { id }),

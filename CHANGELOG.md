@@ -7,6 +7,12 @@
   assignment" under a comment box keeps one while you grade.
 - Copy assignments from another course, with their settings, rubric and comments. Students, papers, scores and feedback are
   never copied. Comments can also be copied on their own, and ones already there are skipped.
+- An assignment can follow its style in part: choose which of references, citations, page layout, title page, and numbers and
+  dashes the style check looks at. The choice also applies to the comments added to annotated Word copies.
+- Annotated bibliographies: the style check tells the sources from the student's notes on them, in a plain list or a template,
+  and says how many sources it found.
+- The style, citation, grammar and writing pattern checks, and AI suggestions, read PDFs. Text shows the PDF's words and where
+  a suggestion is. Layout is not checked in a PDF, and a scan has no words to read.
 - Saving a comment that seems to name a student on the roster asks first.
 - Courses opened in this version are updated and no longer open in 0.2.0. To copy from a course last used in an earlier
   version, open it once in this one first.

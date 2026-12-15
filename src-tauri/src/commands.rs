@@ -66,6 +66,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         work_add_as_students,
         work_remove,
         work_view,
+        work_text,
+        work_sources,
         grade_get,
         grade_set_score,
         grade_set_comment,
@@ -632,6 +634,27 @@ fn work_view_of(p: &Project, id: i64) -> Result<View> {
     let ext = work::kind_of(Path::new(&w.original_name));
     let bytes = p.work_bytes(&w)?;
     work::view_bytes(&ext, &bytes, if p.is_locked() { None } else { Some(Path::new(&w.path)) })
+}
+
+/// The text of one work file as the checks read it, through the course's lock if it has one.
+fn work_paragraphs(p: &Project, id: i64) -> Result<Vec<work::Para>> {
+    let w = p.work_get(id)?;
+    work::paragraphs_of(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?)
+}
+
+/// A PDF's text, so the window can show where a suggestion is. The PDF page itself cannot be marked.
+#[tauri::command]
+fn work_text(state: State<AppState>, work_id: i64) -> Result<Vec<work::Para>> {
+    with(&state, |p| work_paragraphs(p, work_id))
+}
+
+/// How many sources were found in a paper of an annotated bibliography assignment.
+#[tauri::command]
+fn work_sources(state: State<AppState>, work_id: i64) -> Result<usize> {
+    with(&state, |p| {
+        let w = p.work_get(work_id)?;
+        work::source_count(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?)
+    })
 }
 
 /// A rubric row an answer-sheet score can go into: a criterion with no sub-rows, or one sub-row.
@@ -1404,7 +1427,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                     plan.span_notes.push(crate::annotate::SpanNote { paragraph: m.paragraph, start: Some(m.start), end: Some(m.end), text: m.note, fix: m.replacement });
                 }
                 if let Some(paper) = &apa_paper {
-                    for f in work::apa_findings("docx", &bytes, paper)? {
+                    for f in work::apa_findings("docx", &bytes, paper, &a.checks())? {
                         // Students receive only reviewed catalog text (the course's copy); a finding without one stays for the instructor.
                         let Some(text) = apa_student_text(p, f.palette_code.as_deref())? else {
                             rep.apa_held += 1;
@@ -1417,7 +1440,7 @@ pub fn write_annotated(p: &Project, assignment_id: i64, folder: &Path, author: &
                     }
                 }
                 if let Some(style) = &other {
-                    for f in work::style_findings(style, "docx", &bytes)? {
+                    for f in work::style_findings(style, "docx", &bytes, &a.checks())? {
                         // Every MLA, Chicago and Turabian rule names its catalog comment; the student gets the course's copy of it.
                         let Some(text) = f.palette_code.map(|id| p.catalog_comment(id)).transpose()?.flatten().map(|c| c.text) else {
                             rep.apa_held += 1;
@@ -1549,24 +1572,23 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
     Ok(FormsReport { files })
 }
 
-/// The APA 7 review of one work file (.docx, .txt, .md). Findings are advice for the instructor; nothing is changed.
+/// The APA 7 review of one work file (.docx, .pdf, .txt, .md). Findings are advice for the instructor; nothing is changed.
 #[tauri::command]
 fn apa_review(state: State<AppState>, work_id: i64) -> Result<Vec<apa7::Finding>> {
     with(&state, |p| {
         let w = p.work_get(work_id)?;
-        let paper = p.assignment_get(w.assignment_id)?.apa_paper().ok_or("This assignment does not follow APA 7.")?;
-        work::apa_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, &paper)
+        let a = p.assignment_get(w.assignment_id)?;
+        let paper = a.apa_paper().ok_or("This assignment does not follow APA 7.")?;
+        work::apa_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, &paper, &a.checks())
     })
 }
 
-/// Grammar suggestions for one work file (.docx, .txt, .md) that the instructor has not decided on yet. Nothing is changed.
+/// Grammar suggestions for one work file (.docx, .pdf, .txt, .md) that the instructor has not decided on yet. Nothing is changed.
 #[tauri::command]
 async fn grammar_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::grammar::Suggested>> {
     let state = app.state::<AppState>();
     let (paragraphs, style, checks) = with(&state, |p| {
-        let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
-            return Err("The grammar check reads Word, text and Markdown files.".into());
-        };
+        let paragraphs = work_paragraphs(p, work_id)?;
         Ok((paragraphs, p.assignment_get(p.work_get(work_id)?.assignment_id)?.style, p.check_list()?))
     })?;
     let found = tauri::async_runtime::spawn_blocking(move || crate::grammar::check(&paragraphs, style != "none", &checks))
@@ -1581,10 +1603,7 @@ async fn grammar_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::gramma
 async fn patterns_check(app: AppHandle, work_id: i64) -> Result<Vec<crate::grammar::Suggested>> {
     let state = app.state::<AppState>();
     let (paragraphs, patterns) = with(&state, |p| {
-        let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
-            return Err("Writing patterns reads Word, text and Markdown files.".into());
-        };
-        Ok((paragraphs, p.pattern_list()?))
+        Ok((work_paragraphs(p, work_id)?, p.pattern_list()?))
     })?;
     let found = tauri::async_runtime::spawn_blocking(move || crate::patterns::check(&paragraphs, &patterns))
         .await
@@ -1613,8 +1632,8 @@ fn pattern_delete(state: State<AppState>, id: i64) -> Result<()> {
 fn chicago_review(state: State<AppState>, work_id: i64) -> Result<Vec<chicago18::Finding>> {
     with(&state, |p| {
         let w = p.work_get(work_id)?;
-        let system = work::citation_system(&p.assignment_get(w.assignment_id)?.style);
-        work::chicago_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, system)
+        let a = p.assignment_get(w.assignment_id)?;
+        work::chicago_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, work::citation_system(&a.style), &a.checks())
     })
 }
 
@@ -1623,8 +1642,8 @@ fn chicago_review(state: State<AppState>, work_id: i64) -> Result<Vec<chicago18:
 fn turabian_review(state: State<AppState>, work_id: i64) -> Result<Vec<turabian10::Finding>> {
     with(&state, |p| {
         let w = p.work_get(work_id)?;
-        let system = work::citation_system(&p.assignment_get(w.assignment_id)?.style);
-        work::turabian_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, system)
+        let a = p.assignment_get(w.assignment_id)?;
+        work::turabian_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, work::citation_system(&a.style), &a.checks())
     })
 }
 
@@ -1633,7 +1652,8 @@ fn turabian_review(state: State<AppState>, work_id: i64) -> Result<Vec<turabian1
 fn mla_review(state: State<AppState>, work_id: i64) -> Result<Vec<mla9::Finding>> {
     with(&state, |p| {
         let w = p.work_get(work_id)?;
-        work::mla_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?)
+        let checks = p.assignment_get(w.assignment_id)?.checks();
+        work::mla_findings(&work::kind_of(Path::new(&w.original_name)), &p.work_bytes(&w)?, &checks)
     })
 }
 
@@ -1874,10 +1894,7 @@ async fn ai_suggest(app: AppHandle, assignment_id: i64, student_id: i64, work_id
         if w.student_id != student_id || w.assignment_id != assignment_id {
             return Err("That file is not this student's work for this assignment.".into());
         }
-        let View::Text { paragraphs, .. } = work_view_of(p, work_id)? else {
-            return Err("AI suggestions read Word, text and Markdown files.".into());
-        };
-        let text = paragraphs.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        let text = work_paragraphs(p, work_id)?.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("\n\n");
         Ok((a.name, ai_rows(&rubric), text))
     })?;
     if rows.is_empty() {

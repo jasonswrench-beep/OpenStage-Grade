@@ -4,7 +4,7 @@
 // returns focus to its toolbar button. Every pick and keystroke is saved at once.
 
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { api, STYLES, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
+import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
 import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
 import { go, prefs } from "../state.ts";
 import { fail, field, flushSaves, h, icon, queued, status } from "../ui.ts";
@@ -509,6 +509,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   let patternsFor: number | null = null;
   let currentWork: WorkFile | null = mine[0] ?? null;
   let currentView: View | null = null;
+  /** For a PDF: shows its page or its text, where a suggestion can be pointed at. */
+  let pdfView: { show: (text: boolean) => Promise<void> } | null = null;
+  const isPdf = () => (currentView?.kind === "file" || currentView?.kind === "data") && currentView.mime === "application/pdf";
+  /** Whether the checks can read the file shown. */
+  const readable = () => currentView?.kind === "text" || isPdf();
   /** A locked course's PDF or image, held in memory only; released when another file is shown. */
   let blobUrl: string | null = null;
   /** The audio or video player, when the file shown is one. */
@@ -545,12 +550,28 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     reveal(additional);
     status(`Added ${stamp.trim()} to the note to the student. Type the comment, or a slash and a code.`);
   }
+  /** Paragraphs laid out for reading, each marked with its number so a finding can be shown in it. */
+  function textArticle(paragraphs: Para[]): HTMLElement {
+    return h("article", { class: "doc" }, paragraphs.map((p, i) => {
+      const lvl = p.headingLevel && p.headingLevel <= 5 ? p.headingLevel + 1 : 0;
+      const el = lvl ? h(`h${Math.min(6, lvl)}` as "h2", { "data-para": String(i) }) : h("p", { "data-para": String(i) });
+      el.textContent = p.text;
+      if (p.alignment === "center") el.classList.add("center");
+      if (p.alignment === "right") el.classList.add("right");
+      if ((p.hangingIndentTwips ?? 0) > 0) el.classList.add("hanging");
+      else if ((p.firstLineIndentTwips ?? 0) > 0) el.classList.add("indent");
+      if (p.bold) el.classList.add("bold");
+      return el;
+    }));
+  }
   async function showWork(w: WorkFile | null): Promise<void> {
     currentWork = w;
     player = null;
     paper = null;
     toPaper = null;
     paperTools.hidden = true;
+    pdfTools.hidden = true;
+    pdfView = null;
     findings = null;
     grammarFor = null;
     grammarOut.replaceChildren();
@@ -588,17 +609,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         viewer.replaceChildren(paper.el);
         paperTools.hidden = false;
       } else if (v.kind === "text") {
-        viewer.replaceChildren(h("article", { class: "doc" }, v.paragraphs.map((p, i) => {
-          const lvl = p.headingLevel && p.headingLevel <= 5 ? p.headingLevel + 1 : 0;
-          const el = lvl ? h(`h${Math.min(6, lvl)}` as "h2", { "data-para": String(i) }) : h("p", { "data-para": String(i) });
-          el.textContent = p.text;
-          if (p.alignment === "center") el.classList.add("center");
-          if (p.alignment === "right") el.classList.add("right");
-          if ((p.hangingIndentTwips ?? 0) > 0) el.classList.add("hanging");
-          else if ((p.firstLineIndentTwips ?? 0) > 0) el.classList.add("indent");
-          if (p.bold) el.classList.add("bold");
-          return el;
-        })));
+        viewer.replaceChildren(textArticle(v.paragraphs));
       } else if ((v.kind === "file" || v.kind === "stream") && /^(audio|video)\//.test(v.mime)) {
         const src = v.kind === "file" ? convertFileSrc(v.path) : convertFileSrc(v.token, "osgmedia");
         const label = fileLabel(w, mine.indexOf(w));
@@ -628,7 +639,27 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           src = blobUrl = URL.createObjectURL(new Blob([bytes], { type: v.mime }));
         }
         const label = fileLabel(w, mine.indexOf(w));
-        viewer.replaceChildren(v.mime === "application/pdf" ? h("iframe", { src, title: `${label}, PDF`, class: "pdf-frame" }) : h("img", { src, alt: `${label}, submitted image` }));
+        if (v.mime !== "application/pdf") return viewer.replaceChildren(h("img", { src, alt: `${label}, submitted image` }));
+        const page = h("iframe", { src, title: `${label}, PDF`, class: "pdf-frame" });
+        const text = h("div", { hidden: true });
+        viewer.replaceChildren(page, text);
+        pdfTools.hidden = false;
+        pdfPage.setAttribute("aria-pressed", "true");
+        pdfText.setAttribute("aria-pressed", "false");
+        pdfView = {
+          show: async (asText) => {
+            if (asText && !text.hasChildNodes()) {
+              const paragraphs = await api.workText(w.id);
+              // Another file may have been opened meanwhile.
+              if (currentWork?.id !== w.id) return;
+              text.replaceChildren(h("p", { class: "hint" }, "The PDF's words, for the checks. Layout, pictures and some line breaks are not shown; Page shows the work as it was handed in."), textArticle(paragraphs));
+            }
+            page.hidden = asText;
+            text.hidden = !asText;
+            pdfPage.setAttribute("aria-pressed", String(!asText));
+            pdfText.setAttribute("aria-pressed", String(asText));
+          },
+        };
       } else viewer.replaceChildren(h("p", { class: "notice" }, v.kind === "unsupported" ? v.message : "This file cannot be shown here."));
     } catch (e) {
       viewer.replaceChildren(h("p", { class: "notice" }, String(e)));
@@ -636,6 +667,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   }
 
   function highlight(f: Finding): void {
+    // A PDF's page cannot be marked, so the passage is shown in its text.
+    if (pdfView) void pdfView.show(true).then(() => mark(f)).catch(fail);
+    else mark(f);
+  }
+  function mark(f: Finding): void {
     if (paper) {
       // On a Word paper the passage is selected, so a comment chosen next goes on it.
       if (f.paragraph === null) return;
@@ -679,10 +715,24 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     }));
   }
 
+  /** What the review did not look at, so a short list of findings is not taken for a full check. */
+  function scopeNotes(sources: number | null): HTMLElement[] {
+    const out: string[] = [];
+    if (sources !== null) {
+      out.push(sources
+        ? `Read as an annotated bibliography with ${sources} source${sources === 1 ? "" : "s"}. If that is not the number in the paper, a source was not recognized and was not checked.`
+        : "No sources could be told from the annotations, so the references were not checked.");
+    }
+    const off = STYLE_PARTS.filter((p) => a.checksOff.includes(p.id)).map((p) => p.label);
+    if (off.length) out.push(`Not checked for this assignment: ${off.join(", ")}.`);
+    if (isPdf()) out.push("This is a PDF, so fonts, spacing, margins, indents, italics and the page header were not checked.");
+    return out.map((t) => h("p", { class: "hint" }, t));
+  }
+
   /** Runs the style's review (APA 7, MLA 9, Chicago 18 or Turabian 10) once for the file shown and fills both the Style check and the Citations panels. */
   async function runApa(again = false): Promise<void> {
     if (findings && !again) return;
-    const why = !currentWork ? "There is no work file to review." : currentView?.kind !== "text" ? `The ${style.label} review reads .docx, .txt and .md files. This work file is another kind.` : null;
+    const why = !currentWork ? "There is no work file to review." : !readable() ? `The ${style.label} review reads Word, PDF, text and Markdown files. This work file is another kind.` : null;
     if (why) {
       apaOut.replaceChildren(h("p", { class: "hint" }, why));
       citeOut.replaceChildren(h("p", { class: "hint" }, why));
@@ -692,18 +742,23 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     citeOut.replaceChildren(h("p", { class: "hint" }, "Checking…"));
     try {
       const review = { "MLA Style": api.mlaReview, "Chicago Style": api.chicagoReview, Turabian: api.turabianReview }[style.subject ?? ""] ?? api.apaReview;
-      findings = await review(currentWork!.id);
+      const w = currentWork!;
+      const [got, sources] = await Promise.all([review(w.id), a.annotated ? api.workSources(w.id) : null]);
+      // Another file may have been opened meanwhile.
+      if (currentWork?.id !== w.id) return;
+      findings = got;
       const own = findings.filter((f) => !CITATION_RULES.has(f.rule));
       const cites = findings.filter((f) => CITATION_RULES.has(f.rule));
       apaOut.replaceChildren(
         h("h3", {}, `${own.length} item${own.length === 1 ? "" : "s"} to review`),
         // Said before the list, so it is not missed below a long one.
         cites.length ? h("p", { class: "hint" }, `Citation and reference matching has ${cites.length} more in Citations.`) : "",
+        ...scopeNotes(sources),
         own.length ? findingList(own) : h("p", {}, `No ${style.label} style problems were found by the automatic checks. Some things, such as page breaks, are not checked.`),
       );
       citeOut.replaceChildren(
         h("h3", {}, `${cites.length} item${cites.length === 1 ? "" : "s"} to review`),
-        cites.length ? findingList(cites) : h("p", {}, listName(style.id).cited),
+        cites.length ? findingList(cites) : h("p", {}, a.checksOff.includes("citations") ? "This assignment does not check citations." : a.annotated ? "Every source named in the annotations was found in the bibliography." : listName(style.id).cited),
       );
       const n = (k: number) => `${k} item${k === 1 ? "" : "s"}`;
       status(`${style.label} review: ${n(own.length)} in Style check and ${n(cites.length)} in Citations. These are suggestions; you decide.`);
@@ -717,8 +772,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   // ------------------------------------------------------------------ grammar check (runs on this computer)
   async function runGrammar(again = false): Promise<void> {
     const w = currentWork;
-    if (!w || currentView?.kind !== "text") {
-      grammarOut.replaceChildren(h("p", { class: "hint" }, w ? "The grammar check reads .docx, .txt and .md files. This work file is another kind." : "There is no work file to check."));
+    if (!w || !readable()) {
+      grammarOut.replaceChildren(h("p", { class: "hint" }, w ? "The grammar check reads Word, PDF, text and Markdown files. This work file is another kind." : "There is no work file to check."));
       return;
     }
     if (grammarFor === w.id && !again) return;
@@ -740,8 +795,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   // ------------------------------------------------------------------ writing patterns (not an AI detector; runs on this computer)
   async function runPatterns(again = false): Promise<void> {
     const w = currentWork;
-    if (!w || currentView?.kind !== "text") {
-      patternsOut.replaceChildren(h("p", { class: "hint" }, w ? "Writing patterns reads .docx, .txt and .md files. This work file is another kind." : "There is no work file to read."));
+    if (!w || !readable()) {
+      patternsOut.replaceChildren(h("p", { class: "hint" }, w ? "Writing patterns reads Word, PDF, text and Markdown files. This work file is another kind." : "There is no work file to read."));
       return;
     }
     if (patternsFor === w.id && !again) return;
@@ -876,7 +931,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     };
     suggestBtn.addEventListener("click", async () => {
       if (!currentWork) return void (note.textContent = "There is no work file to read.");
-      if (currentView?.kind !== "text") return void (note.textContent = "AI suggestions read Word, text and Markdown files. This work file is another kind.");
+      if (!readable()) return void (note.textContent = "AI suggestions read Word, PDF, text and Markdown files. This work file is another kind.");
       note.textContent = "Starting…";
       const r = await busy(() => api.aiSuggest(assignmentId, studentId, currentWork!.id));
       if (!r) return;
@@ -983,6 +1038,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     h("button", { type: "button", class: "small with-icon", title: "Ctrl+Alt+M", onclick: () => paper?.openComment() }, icon("nav-comments"), "Comment"),
     h("button", { type: "button", class: "small with-icon", title: "Select words and type, or press Delete", onclick: () => paper?.openEdit() }, icon("edit"), "Edit"),
   );
+  const pdfPage = h("button", { type: "button", class: "small", "aria-pressed": "true", onclick: () => void pdfView?.show(false) }, "Page");
+  const pdfText = h("button", { type: "button", class: "small", "aria-pressed": "false", onclick: () => void pdfView?.show(true).catch(fail) }, "Text");
+  const pdfTools = h("span", { class: "paper-tools", hidden: true, role: "group", "aria-label": "Show the PDF as" }, pdfPage, pdfText);
   const fileTabs = mine.length > 1
     ? h("div", { class: "file-tabs", role: "group", "aria-label": "Work files" }, mine.map((w, i) => h("button", { type: "button", class: "small", "data-work": String(w.id), "aria-pressed": "false", onclick: async () => { await showWork(w); checkShown(); } }, fileLabel(w, i))))
     : null;
@@ -992,7 +1050,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     viewer.style.setProperty("--reading-scale", sizePick.value);
   });
   const workArea = h("section", { class: "work-viewer", "aria-label": "Student work" },
-    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, h("span", { class: "reader-end" }, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
+    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pdfTools, h("span", { class: "reader-end" }, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
     viewer,
   );
 

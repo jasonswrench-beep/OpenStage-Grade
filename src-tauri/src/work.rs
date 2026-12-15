@@ -3,6 +3,7 @@
 //! alignment, indents, line spacing, font, size, bold), resolved through the document's styles. Plain text and Markdown are read as
 //! paragraphs. PDFs and images are shown by the window itself from the course's originals folder. Nothing is ever written to the file.
 
+use crate::checks::Checks;
 use crate::project::{err, Result};
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::Reader;
@@ -809,24 +810,36 @@ fn header_text(xml: &str) -> (String, bool) {
     (text.split_whitespace().collect::<Vec<_>>().join(" "), page)
 }
 
-/// The APA 7 review of a paper (.docx, .txt or .md), as the kind of paper the assignment asks for.
-pub fn apa_findings(ext: &str, bytes: &[u8], paper: &apa7::PaperType) -> Result<Vec<apa7::Finding>> {
-    let View::Text { paragraphs, .. } = view_bytes(ext, bytes, None)? else {
-        return Err("APA review reads .docx, .txt and .md files.".into());
-    };
-    let mut doc = to_apa(&paragraphs);
+/// The text of a paper the checks can read: Word, PDF, plain text or Markdown.
+pub fn paragraphs_of(ext: &str, bytes: &[u8]) -> Result<Vec<Para>> {
+    if ext.eq_ignore_ascii_case("pdf") {
+        return crate::pdf_text::read(bytes);
+    }
+    match view_bytes(ext, bytes, None)? {
+        View::Text { paragraphs, .. } => Ok(paragraphs),
+        _ => Err("The checks read Word (.docx), PDF, text and Markdown files. This work file is another kind.".into()),
+    }
+}
+
+/// How many sources a paper read as an annotated bibliography has.
+pub fn source_count(ext: &str, bytes: &[u8]) -> Result<usize> {
+    Ok(crate::checks::sources(&to_apa(&paragraphs_of(ext, bytes)?)))
+}
+
+/// The APA 7 review of a paper (.docx, .pdf, .txt or .md), as the kind of paper the assignment asks for.
+pub fn apa_findings(ext: &str, bytes: &[u8], paper: &apa7::PaperType, checks: &Checks) -> Result<Vec<apa7::Finding>> {
+    let mut doc = to_apa(&paragraphs_of(ext, bytes)?);
     if ext == "docx" {
         doc.headers = Some(read_headers(bytes)?);
         doc.margins = Some(read_margins(bytes)?);
     }
-    Ok(apa7::review_as(&doc, paper))
+    let prep = checks.prepare(doc, "apa7");
+    Ok(settle!(apa7::review_as(&prep.doc, paper), checks, prep))
 }
 
 /// A paper read for the Chicago and Turabian reviews: with its headers and footers, margins and notes when it is a Word file.
-fn chicago_document(ext: &str, bytes: &[u8], style: &str) -> Result<apa7::Document> {
-    let View::Text { paragraphs, .. } = view_bytes(ext, bytes, None)? else {
-        return Err(format!("The {style} review reads .docx, .txt and .md files."));
-    };
+fn chicago_document(ext: &str, bytes: &[u8]) -> Result<apa7::Document> {
+    let paragraphs = paragraphs_of(ext, bytes)?;
     let mut doc = to_apa(&paragraphs);
     if ext == "docx" {
         let mut running = read_headers(bytes)?;
@@ -838,14 +851,24 @@ fn chicago_document(ext: &str, bytes: &[u8], style: &str) -> Result<apa7::Docume
     Ok(doc)
 }
 
-/// The Chicago 18 review of a paper (.docx, .txt or .md) in the assignment's citation system.
-pub fn chicago_findings(ext: &str, bytes: &[u8], system: chicago18::System) -> Result<Vec<chicago18::Finding>> {
-    Ok(chicago18::review(&chicago_document(ext, bytes, "Chicago")?, system))
+/// The Chicago 18 review of a paper (.docx, .pdf, .txt or .md) in the assignment's citation system.
+pub fn chicago_findings(ext: &str, bytes: &[u8], system: chicago18::System, checks: &Checks) -> Result<Vec<chicago18::Finding>> {
+    let style = match system {
+        chicago18::System::Notes => "chicago18",
+        chicago18::System::AuthorDate => "chicago18ad",
+    };
+    let prep = checks.prepare(chicago_document(ext, bytes)?, style);
+    Ok(settle!(chicago18::review(&prep.doc, system), checks, prep))
 }
 
-/// The Turabian 10 review of a paper (.docx, .txt or .md) in the assignment's citation system.
-pub fn turabian_findings(ext: &str, bytes: &[u8], system: chicago18::System) -> Result<Vec<turabian10::Finding>> {
-    Ok(turabian10::review(&chicago_document(ext, bytes, "Turabian")?, system))
+/// The Turabian 10 review of a paper (.docx, .pdf, .txt or .md) in the assignment's citation system.
+pub fn turabian_findings(ext: &str, bytes: &[u8], system: chicago18::System, checks: &Checks) -> Result<Vec<turabian10::Finding>> {
+    let style = match system {
+        chicago18::System::Notes => "turabian10",
+        chicago18::System::AuthorDate => "turabian10ad",
+    };
+    let prep = checks.prepare(chicago_document(ext, bytes)?, style);
+    Ok(settle!(turabian10::review(&prep.doc, system), checks, prep))
 }
 
 /// The citation system an assignment's style names: "…ad" styles use author-date citations.
@@ -872,31 +895,29 @@ pub struct StyleFinding {
 }
 
 /// The MLA, Chicago or Turabian review of a paper, for the assignment's style.
-pub fn style_findings(style: &str, ext: &str, bytes: &[u8]) -> Result<Vec<StyleFinding>> {
+pub fn style_findings(style: &str, ext: &str, bytes: &[u8], checks: &Checks) -> Result<Vec<StyleFinding>> {
     macro_rules! keep {
         ($v:expr) => {
             $v.into_iter().map(|f| StyleFinding { paragraph: f.paragraph, start: f.start, end: f.end, palette_code: f.palette_code, fix: f.fix }).collect()
         };
     }
     Ok(match style {
-        "mla9" => keep!(mla_findings(ext, bytes)?),
-        "chicago18" | "chicago18ad" => keep!(chicago_findings(ext, bytes, citation_system(style))?),
-        "turabian10" | "turabian10ad" => keep!(turabian_findings(ext, bytes, citation_system(style))?),
+        "mla9" => keep!(mla_findings(ext, bytes, checks)?),
+        "chicago18" | "chicago18ad" => keep!(chicago_findings(ext, bytes, citation_system(style), checks)?),
+        "turabian10" | "turabian10ad" => keep!(turabian_findings(ext, bytes, citation_system(style), checks)?),
         _ => vec![],
     })
 }
 
-/// The MLA 9 review of a paper (.docx, .txt or .md).
-pub fn mla_findings(ext: &str, bytes: &[u8]) -> Result<Vec<mla9::Finding>> {
-    let View::Text { paragraphs, .. } = view_bytes(ext, bytes, None)? else {
-        return Err("MLA review reads .docx, .txt and .md files.".into());
-    };
-    let mut doc = to_apa(&paragraphs);
+/// The MLA 9 review of a paper (.docx, .pdf, .txt or .md).
+pub fn mla_findings(ext: &str, bytes: &[u8], checks: &Checks) -> Result<Vec<mla9::Finding>> {
+    let mut doc = to_apa(&paragraphs_of(ext, bytes)?);
     if ext == "docx" {
         doc.headers = Some(read_headers(bytes)?);
         doc.margins = Some(read_margins(bytes)?);
     }
-    Ok(mla9::review(&doc))
+    let prep = checks.prepare(doc, "mla9");
+    Ok(settle!(mla9::review(&prep.doc), checks, prep))
 }
 
 #[cfg(test)]
@@ -912,7 +933,7 @@ mod mla_trial {
         files.sort();
         for f in files {
             let bytes = std::fs::read(&f).unwrap();
-            let got = super::mla_findings("docx", &bytes).unwrap();
+            let got = super::mla_findings("docx", &bytes, &Default::default()).unwrap();
             let super::View::Text { paragraphs, .. } = super::view_bytes("docx", &bytes, None).unwrap() else { panic!() };
             println!("== {} ({} findings)", f.file_name().unwrap().to_string_lossy(), got.len());
             for x in &got {
@@ -934,7 +955,7 @@ mod mla_trial {
         files.sort();
         for f in files {
             let bytes = std::fs::read(&f).unwrap();
-            let got = super::apa_findings("docx", &bytes, &apa7::PaperType::default()).unwrap();
+            let got = super::apa_findings("docx", &bytes, &apa7::PaperType::default(), &Default::default()).unwrap();
             let super::View::Text { paragraphs, .. } = super::view_bytes("docx", &bytes, None).unwrap() else { panic!() };
             println!("== {} ({} findings)", f.file_name().unwrap().to_string_lossy(), got.len());
             for x in &got {
@@ -962,9 +983,9 @@ mod mla_trial {
             let bytes = std::fs::read(&f).unwrap();
             let system = super::citation_system(&style);
             let got: Vec<(String, Option<usize>, Option<usize>, Option<usize>, String, Option<String>)> = if style.starts_with("turabian") {
-                super::turabian_findings("docx", &bytes, system).unwrap().into_iter().map(|x| (x.rule.to_string(), x.paragraph, x.start, x.end, x.message, x.fix)).collect()
+                super::turabian_findings("docx", &bytes, system, &Default::default()).unwrap().into_iter().map(|x| (x.rule.to_string(), x.paragraph, x.start, x.end, x.message, x.fix)).collect()
             } else {
-                super::chicago_findings("docx", &bytes, system).unwrap().into_iter().map(|x| (x.rule.to_string(), x.paragraph, x.start, x.end, x.message, x.fix)).collect()
+                super::chicago_findings("docx", &bytes, system, &Default::default()).unwrap().into_iter().map(|x| (x.rule.to_string(), x.paragraph, x.start, x.end, x.message, x.fix)).collect()
             };
             let super::View::Text { paragraphs, .. } = super::view_bytes("docx", &bytes, None).unwrap() else { panic!() };
             println!("== {} ({} findings, {style})", f.file_name().unwrap().to_string_lossy(), got.len());

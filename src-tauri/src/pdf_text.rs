@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The words of a student's PDF as paragraphs, for the checks that read text. A PDF keeps only letters at places on a page, so lines and
+//! paragraphs are worked out from where the words stand. Fonts, spacing and margins are not reported: checks that need them stay quiet
+//! rather than guess. The PDF itself is only read.
+
+use crate::project::Result;
+use crate::rubric_import::{pdf_words, Word};
+use crate::work::Para;
+use regex::Regex;
+use std::sync::LazyLock;
+
+#[derive(Debug, Clone)]
+struct Line {
+    words: Vec<Word>,
+    y: f64,
+    size: f64,
+    page: usize,
+}
+
+impl Line {
+    fn x1(&self) -> f64 {
+        self.words.iter().map(|w| w.x1).fold(0.0, f64::max)
+    }
+    fn x0(&self) -> f64 {
+        self.words.first().map_or(0.0, |w| w.x0)
+    }
+    fn text(&self) -> String {
+        let mut s = String::new();
+        let mut end: Option<f64> = None;
+        for w in &self.words {
+            // A raised note number is not one of the sentence's words, as in a Word file's text.
+            if self.words.len() > 1 && w.size < self.size * 0.8 && w.y < self.y - self.size * 0.1 && w.text.chars().all(|c| c.is_ascii_digit()) {
+                continue;
+            }
+            if end.is_some_and(|e| w.x0 - e > self.size * 0.12) {
+                s.push(' ');
+            }
+            s.push_str(&w.text);
+            end = Some(w.x1);
+        }
+        s
+    }
+}
+
+/// The paragraphs of a PDF. An error says why when there is no text to read: a scan, a password, or letters that cannot be decoded.
+pub fn read(bytes: &[u8]) -> Result<Vec<Para>> {
+    let pages = pdf_words(bytes)?;
+    let mut lines: Vec<Line> = Vec::new();
+    for (page, words) in pages.into_iter().enumerate() {
+        lines.extend(page_lines(words, page));
+    }
+    let lines = notes_last(without_running_lines(lines));
+    let out: Vec<Para> = paragraphs(&lines).into_iter().map(|text| Para { text, ..Default::default() }).collect();
+    let (mut letters, mut unknown) = (0usize, 0usize);
+    for c in out.iter().flat_map(|p| p.text.chars()) {
+        letters += usize::from(c.is_alphanumeric());
+        unknown += usize::from(c == '\u{fffd}' || c.is_control() || ('\u{e000}'..='\u{f8ff}').contains(&c));
+    }
+    if letters == 0 {
+        return Err("This PDF has no text to read. It may be a scan or a picture of a page. You can still read it and score it here.".into());
+    }
+    if unknown * 10 > letters {
+        return Err("This PDF's letters cannot be read as text, so it cannot be checked. You can still read it and score it here.".into());
+    }
+    Ok(out)
+}
+
+fn page_lines(mut words: Vec<Word>, page: usize) -> Vec<Line> {
+    words.sort_by(|a, b| a.y.total_cmp(&b.y));
+    let mut lines: Vec<Line> = Vec::new();
+    for w in words {
+        match lines.last_mut() {
+            // A raised note number or a lowered letter belongs to the line beside it.
+            Some(l) if (w.y - l.y).abs() < l.size.max(w.size) * 0.5 => {
+                if w.size > l.size {
+                    (l.y, l.size) = (w.y, w.size);
+                }
+                l.words.push(w);
+            }
+            _ => lines.push(Line { y: w.y, size: w.size, words: vec![w], page }),
+        }
+    }
+    for l in &mut lines {
+        l.words.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    }
+    lines
+}
+
+static PAGE_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:page\s*)?[-–]?\s*\d{1,4}\s*[-–]?(?:\s*(?:of|/)\s*\d{1,4})?$").unwrap());
+
+/// Takes out page numbers, and the header or footer lines that repeat at the same height from page to page.
+fn without_running_lines(mut lines: Vec<Line>) -> Vec<Line> {
+    let words_only = |l: &Line| l.text().chars().filter(|c| !c.is_ascii_digit()).collect::<String>().trim().to_lowercase();
+    // Twice, for a header of two lines.
+    for _ in 0..2 {
+        let pages = lines.last().map_or(0, |l| l.page + 1);
+        let mut edges: Vec<usize> = Vec::new();
+        for p in 0..pages {
+            edges.extend(lines.iter().position(|l| l.page == p));
+            edges.extend(lines.iter().rposition(|l| l.page == p));
+        }
+        edges.sort_unstable();
+        edges.dedup();
+        let drop: Vec<usize> = edges
+            .iter()
+            .copied()
+            .filter(|&i| {
+                let l = &lines[i];
+                PAGE_NUMBER.is_match(l.text().trim())
+                    || edges.iter().any(|&j| lines[j].page != l.page && (lines[j].y - l.y).abs() < 5.0 && words_only(&lines[j]) == words_only(l))
+            })
+            .collect();
+        let mut i = 0;
+        lines.retain(|_| {
+            i += 1;
+            !drop.contains(&(i - 1))
+        });
+    }
+    lines
+}
+
+/// Moves footnotes (the smaller lines that end a page) after the paper, so a sentence that runs over the page is not cut by them.
+fn notes_last(lines: Vec<Line>) -> Vec<Line> {
+    let mut sizes: Vec<f64> = lines.iter().map(|l| l.size).collect();
+    sizes.sort_by(f64::total_cmp);
+    let Some(usual) = sizes.get(sizes.len() / 2).copied() else { return lines };
+    let note = |i: usize| {
+        let page = lines[i].page;
+        lines[i..].iter().take_while(|l| l.page == page).all(|l| l.size < usual * 0.92)
+    };
+    let is_note: Vec<bool> = (0..lines.len()).map(note).collect();
+    let (notes, body): (Vec<_>, Vec<_>) = lines.into_iter().zip(is_note).partition(|x| x.1);
+    body.into_iter().chain(notes).map(|x| x.0).collect()
+}
+
+fn paragraphs(lines: &[Line]) -> Vec<String> {
+    let mut ends: Vec<f64> = lines.iter().map(Line::x1).collect();
+    ends.sort_by(f64::total_cmp);
+    // The right margin: where the longest lines end, leaving out the odd one that sticks out.
+    let right = ends.get((ends.len().saturating_sub(1)) * 98 / 100).copied().unwrap_or(0.0);
+    let gap = |i: usize| (i > 0 && i < lines.len() && lines[i].page == lines[i - 1].page).then(|| lines[i].y - lines[i - 1].y);
+    let mut out: Vec<String> = Vec::new();
+    let mut first = 0;
+    for (i, l) in lines.iter().enumerate() {
+        let text = tidy(&l.text());
+        if i == 0 || starts_paragraph(lines, i, first, right, &gap) {
+            first = i;
+            out.push(text);
+            continue;
+        }
+        let cur = out.last_mut().expect("the first line starts a paragraph");
+        let last = cur.rsplit(' ').next().unwrap_or("");
+        let link = last.starts_with("http") || last.contains("doi.org") || last.starts_with("www.");
+        // A word with a hyphen, or a link, broken across lines.
+        let joined = (cur.ends_with('-') && last.chars().count() > 1) || (link && cur.ends_with(['/', '_', '=', '&', '?']));
+        if !joined {
+            cur.push(' ');
+        }
+        cur.push_str(&text);
+    }
+    out.retain(|t| !t.trim().is_empty());
+    out
+}
+
+/// Whether line `i` starts a paragraph. `first` is the first line of the paragraph it would otherwise continue.
+fn starts_paragraph(lines: &[Line], i: usize, first: usize, right: f64, gap: &dyn Fn(usize) -> Option<f64>) -> bool {
+    let (prev, l) = (&lines[i - 1], &lines[i]);
+    if prev.size / l.size > 1.15 || l.size / prev.size > 1.15 {
+        return true;
+    }
+    // A template's own label after a finished sentence: "Summary:" alone, or "How I will use it: ..." outside a source, where a place and
+    // a publisher look the same.
+    let text = l.text();
+    if crate::checks::labels_source(&text) {
+        return true;
+    }
+    if prev.text().ends_with(['.', '!', '?', ':']) && text.chars().next().is_some_and(char::is_uppercase) {
+        let label = text.split_once(':').map(|(label, rest)| (label.split_whitespace().count(), rest.trim().is_empty()));
+        let in_source = crate::checks::opens_source(&lines[first].text());
+        if label.is_some_and(|(n, alone)| n <= 5 && (alone || !in_source)) {
+            return true;
+        }
+    }
+    // Space between paragraphs. The spacing inside this paragraph is the measure once it has two lines, and its neighbours until then.
+    if let Some(g) = gap(i) {
+        let inside = (first + 1..i).filter_map(gap).next();
+        let usual = inside.or_else(|| [gap(i - 1), gap(i + 1)].into_iter().flatten().reduce(f64::min));
+        if usual.is_some_and(|u| g > u * 1.35) {
+            return true;
+        }
+    }
+    // The line before stopped although the next word would have fitted on it.
+    let word = l.words.first().map_or(0.0, |w| w.x1 - w.x0);
+    if prev.x1() + l.size * 0.25 + word < right - 2.0 {
+        return true;
+    }
+    // A full last line. Then the indents tell: a hanging indent comes back to the margin, and a first line goes in from it while the
+    // line after it returns.
+    let step = l.size;
+    if i - first >= 2 && lines[first].x0() + step < prev.x0() && (l.x0() - lines[first].x0()).abs() < 2.0 {
+        return true;
+    }
+    // A source after a line that is full: the one before it is a source too, or the next line hangs under it.
+    let in_list = || crate::checks::opens_source(&lines[first].text()) || lines.get(i + 1).is_some_and(|n| n.x0() > l.x0() + step);
+    if (l.x0() - lines[first].x0()).abs() < 2.0 && crate::checks::opens_source(&text) && in_list() {
+        return true;
+    }
+    i - first >= 2 && l.x0() > prev.x0() + step && lines.get(i + 1).is_none_or(|n| n.x0() + step < l.x0())
+}
+
+fn tidy(s: &str) -> String {
+    s.replace('\u{fb00}', "ff").replace('\u{fb01}', "fi").replace('\u{fb02}', "fl").replace('\u{fb03}', "ffi").replace('\u{fb04}', "ffl").replace('\u{ad}', "").trim().to_string()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+
+    /// A synthetic PDF in 12-point Courier (every letter 7.2 points wide): pages of lines at (x, y from the top).
+    pub(crate) fn pdf(pages: &[Vec<(f32, f32, &str)>]) -> Vec<u8> {
+        use pdf_writer::{Content, Finish, Name, Pdf, Rect, Ref, Str};
+        let mut pdf = Pdf::new();
+        let (catalog, tree, font) = (Ref::new(1), Ref::new(2), Ref::new(3));
+        let page_ref = |i: usize| Ref::new(10 + 2 * i as i32);
+        let body_ref = |i: usize| Ref::new(11 + 2 * i as i32);
+        pdf.catalog(catalog).pages(tree);
+        pdf.pages(tree).kids((0..pages.len()).map(page_ref)).count(pages.len() as i32);
+        for (i, lines) in pages.iter().enumerate() {
+            let mut p = pdf.page(page_ref(i));
+            p.media_box(Rect::new(0.0, 0.0, 612.0, 792.0)).parent(tree).contents(body_ref(i));
+            p.resources().fonts().pair(Name(b"F1"), font);
+            p.finish();
+            let mut c = Content::new();
+            for (x, y, t) in lines {
+                c.begin_text().set_font(Name(b"F1"), 12.0).next_line(*x, 792.0 - y).show(Str(t.as_bytes())).end_text();
+            }
+            pdf.stream(body_ref(i), &c.finish());
+        }
+        pdf.type1_font(font).base_font(Name(b"Courier"));
+        pdf.finish()
+    }
+
+    fn texts(bytes: &[u8]) -> Vec<String> {
+        read(bytes).unwrap().into_iter().map(|p| p.text).collect()
+    }
+
+    #[test]
+    fn finds_paragraphs_in_double_spaced_text_and_hanging_references() {
+        let b = pdf(&[
+            vec![
+                (72.0, 40.0, "Lee 1"),
+                (250.0, 96.0, "Sleep and Learning"),
+                (108.0, 124.0, "Sleep helps students remember what they studied, and a"),
+                (72.0, 152.0, "well-rested student does better. This line is here to go on"),
+                (72.0, 180.0, "for a while so that the last line is full to the right side."),
+                (108.0, 208.0, "A second paragraph starts with an indent after a full-"),
+                (72.0, 236.0, "length line and it goes on to the next page without a stop or"),
+            ],
+            vec![
+                (72.0, 40.0, "Lee 2"),
+                (72.0, 96.0, "at all."),
+                (270.0, 124.0, "References"),
+                (72.0, 152.0, "Adams, R. T. (2021). Sleep and memory in the college years."),
+                (108.0, 180.0, "Journal of Samples, 12(3), 45-60. https://doi.org/10.12/"),
+                (108.0, 208.0, "abcd"),
+                (72.0, 236.0, "Baker, L. (2019). Naps at school and other times. Sam Press."),
+                (72.0, 264.0, "Cole, M. (2018). A longer title that goes on over the line of"),
+                (108.0, 292.0, "type. Sample Press."),
+            ],
+        ]);
+        assert_eq!(
+            texts(&b),
+            [
+                "Sleep and Learning",
+                "Sleep helps students remember what they studied, and a well-rested student does better. This line is here to go on for a while so that the last line is full to the right side.",
+                "A second paragraph starts with an indent after a full-length line and it goes on to the next page without a stop or at all.",
+                "References",
+                "Adams, R. T. (2021). Sleep and memory in the college years. Journal of Samples, 12(3), 45-60. https://doi.org/10.12/abcd",
+                "Baker, L. (2019). Naps at school and other times. Sam Press.",
+                "Cole, M. (2018). A longer title that goes on over the line of type. Sample Press.",
+            ]
+        );
+    }
+
+    #[test]
+    fn finds_paragraphs_set_apart_by_space() {
+        let full = "This is a full line of text that reaches the right margin ok";
+        let b = pdf(&[vec![(72.0, 72.0, full), (72.0, 86.0, full), (72.0, 112.0, full), (72.0, 126.0, "and ends."), (72.0, 152.0, full)]]);
+        assert_eq!(texts(&b), [format!("{full} {full}"), format!("{full} and ends."), full.to_string()]);
+    }
+
+    #[test]
+    fn a_templates_labels_start_paragraphs() {
+        let b = pdf(&[vec![
+            (72.0, 72.0, "Citation: Adams, R. (2021). Sleep. Sample Journal, 2(3), 4."),
+            (72.0, 100.0, "Summary:"),
+            (72.0, 128.0, "Adams (2021) studied students and how long they had slept."),
+            (72.0, 156.0, "How I will use it: for the first point I make in my speech."),
+            (72.0, 184.0, "Citation: Cole, M., and Baker, L. (2019). Naps. Sam Press."),
+        ]]);
+        assert_eq!(texts(&b).len(), 5, "{:?}", texts(&b));
+    }
+
+    #[test]
+    fn says_when_there_is_nothing_to_read() {
+        assert!(read(&pdf(&[vec![]])).unwrap_err().contains("no text to read"));
+        assert!(read(b"%PDF-1.4 broken").is_err());
+    }
+
+    /// Run with PDF_TRIAL_DIR set to a folder of Word papers with the PDFs Word saved from them, kept off the repository. Prints how many
+    /// of each paper's paragraphs come out of the PDF as they are in the Word file, and the first that do not.
+    #[test]
+    #[ignore]
+    fn pdf_trial_on_private_papers() {
+        let dir = std::env::var("PDF_TRIAL_DIR").expect("set PDF_TRIAL_DIR to a folder of .docx and .pdf pairs");
+        let mut files: Vec<_> = std::fs::read_dir(dir).unwrap().flatten().map(|f| f.path()).filter(|p| p.extension().is_some_and(|e| e == "docx")).collect();
+        files.sort();
+        let flat = |v: Vec<Para>| -> Vec<String> { v.iter().map(|p| p.text.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty()).collect() };
+        for f in files {
+            let word = flat(crate::work::paragraphs_of("docx", &std::fs::read(&f).unwrap()).unwrap());
+            let pdf = match read(&std::fs::read(f.with_extension("pdf")).unwrap()) {
+                Ok(v) => flat(v),
+                Err(e) => {
+                    println!("== {}: {e}", f.display());
+                    continue;
+                }
+            };
+            let missed: Vec<&String> = word.iter().filter(|t| !pdf.contains(t)).collect();
+            println!("== {}: {} of {} ({} in the PDF)", f.file_name().unwrap().to_string_lossy(), word.len() - missed.len(), word.len(), pdf.len());
+            for t in missed.iter().take(5) {
+                let start: String = t.chars().take(25).collect();
+                println!("   WORD {}\n   PDF  {}", t.chars().take(170).collect::<String>(), pdf.iter().find(|x| x.contains(start.trim())).map_or("(not found)".into(), |x| x.chars().take(170).collect::<String>()));
+            }
+        }
+    }
+}

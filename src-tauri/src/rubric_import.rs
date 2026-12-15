@@ -274,13 +274,13 @@ fn grid(t: &Table, name: &str) -> Result<Reading> {
 // PDF: text at positions, laid out into a table.
 
 #[derive(Debug, Clone)]
-struct Word {
-    x0: f64,
-    x1: f64,
+pub(crate) struct Word {
+    pub(crate) x0: f64,
+    pub(crate) x1: f64,
     /// From the top of the page, so it grows downwards.
-    y: f64,
-    size: f64,
-    text: String,
+    pub(crate) y: f64,
+    pub(crate) size: f64,
+    pub(crate) text: String,
 }
 
 #[derive(Default)]
@@ -344,17 +344,26 @@ impl pdf_extract::OutputDev for Collect {
     }
 }
 
+/// The words of a PDF, page by page, with where each stands. A damaged file is an error, never a crash.
+pub(crate) fn pdf_words(bytes: &[u8]) -> Result<Vec<Vec<Word>>> {
+    let read = || -> Result<Vec<Vec<Word>>> {
+        let doc = pdf_extract::Document::load_mem(bytes).map_err(|e| format!("This PDF could not be read: {e}"))?;
+        if doc.is_encrypted() {
+            return Err("This PDF is protected with a password, so its text cannot be read.".into());
+        }
+        let mut c = Collect::default();
+        pdf_extract::output_doc(&doc, &mut c).map_err(|e| format!("This PDF's text could not be read: {e}"))?;
+        c.flush();
+        Ok(c.pages)
+    };
+    // The PDF library stops on some malformed files.
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| Err("This PDF's text could not be read.".into()))
+}
+
 /// The PDF's text as one table: columns where the pages have vertical gaps, and rows where the line spacing opens up.
 pub fn pdf_table(bytes: &[u8]) -> Result<Table> {
-    let doc = pdf_extract::Document::load_mem(bytes).map_err(|e| format!("This PDF could not be read: {e}"))?;
-    if doc.is_encrypted() {
-        return Err("This PDF is protected with a password, so its text cannot be read.".into());
-    }
-    let mut c = Collect::default();
-    pdf_extract::output_doc(&doc, &mut c).map_err(|e| format!("This PDF's text could not be read: {e}"))?;
-    c.flush();
     let mut out = Table::new();
-    for words in c.pages {
+    for words in pdf_words(bytes)? {
         let page = page_table(words);
         // A heading row repeated on later pages is dropped.
         let skip = usize::from(!out.is_empty() && page.first().is_some_and(|r| Some(r) == out.first()));

@@ -27,7 +27,7 @@ const db: Any = {
       ],
     },
   ],
-  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "", blind: true, dual: true, dualUse: "strict", style: "apa7", apaAbstract: false, apaRunningHead: false }],
+  assignments: [{ id: 1, name: "Speech outline 1", rubricId: 1, rounding: "none", decimals: 2, lmsColumn: "", blind: true, dual: true, dualUse: "strict", style: "apa7", apaAbstract: false, apaRunningHead: false, checksOff: ["layout", "title"], annotated: true }],
   students: [
     { id: 1, name: "Ada Quill", sortName: "Quill, Ada", firstName: "Ada", lastName: "Quill", sisId: "10042", email: "aquill@example.edu", username: "aquill", lmsId: "501", section: "01" },
     { id: 2, name: "Bo Reyes", sortName: "Reyes, Bo", firstName: "Bo", lastName: "Reyes", sisId: "10043", email: "breyes@example.edu", username: "breyes", lmsId: "502", section: "01" },

@@ -5,6 +5,8 @@ pub mod ai;
 pub mod annotate;
 pub mod answers;
 pub mod catalog;
+#[macro_use]
+pub mod checks;
 pub mod crypto;
 pub mod export;
 pub mod grammar;
@@ -13,6 +15,7 @@ pub mod incoming;
 pub mod media;
 pub mod office;
 pub mod pdf;
+pub mod pdf_text;
 pub mod privacy;
 pub mod project;
 pub mod roster;
