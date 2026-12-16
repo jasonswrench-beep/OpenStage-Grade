@@ -15,6 +15,8 @@
 - Fixed: on PDFs, a title page in small type was read last and reported missing, and a wrapped line or page range that opened with a
   number was reported as a sentence starting with a numeral. Page ranges broken after their dash are read whole.
 - Fixed: a title page followed straight by the references, and a citation such as (Krane and Robin (2020)), are now recognized.
+- Fixed: names starting with letters such as "Ł" or "Ø" were sorted after "Z", so the style check called them out of order. They now
+  sort with L and O, in every style, and match a citation typed with the plain letter.
 - Style comments for the whole class, on the assignment page: checks every paper, lists the comments by kind with how many papers
   each would go on, and puts the ones you choose on the papers together. Papers already fully scored are left out unless you say
   otherwise. The batch can be taken back while the app stays open; comments you changed since are left alone.

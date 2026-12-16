@@ -15,6 +15,27 @@ pub fn word_count(s: &str) -> usize {
     s.split_whitespace().count()
 }
 
+/// A letter in lower case as it is alphabetized in English: "Ł" with l and "Ø" with o. Taking accents off does not change these, as
+/// their stroke is part of the letter.
+pub fn plain_lower(c: char) -> String {
+    let lower: String = c.to_lowercase().collect();
+    let plain = match lower.as_str() {
+        "ł" => "l",
+        "ø" => "o",
+        "đ" | "ð" => "d",
+        "ħ" => "h",
+        "ı" => "i",
+        "ŧ" => "t",
+        "ŋ" => "n",
+        "ß" => "ss",
+        "æ" => "ae",
+        "œ" => "oe",
+        "þ" => "th",
+        _ => return lower,
+    };
+    plain.to_string()
+}
+
 /// Normalises a name for matching: strips diacritics and apostrophes, lowercases,
 /// turns `&` into "and", keeps hyphens, and collapses everything else to single spaces.
 pub fn normalize_name(s: &str) -> String {
@@ -43,7 +64,7 @@ pub fn normalize_name(s: &str) -> String {
                 pending_space = true;
             }
             c if c.is_alphanumeric() => {
-                let lower: String = c.to_lowercase().collect();
+                let lower = plain_lower(c);
                 push_word(&mut out, &mut pending_space, &lower);
             }
             _ => pending_space = true,
@@ -285,6 +306,9 @@ mod tests {
         assert_eq!(normalize_name("O\u{2019}Brien"), "obrien");
         assert_eq!(normalize_name("Smith & Jones"), "smith and jones");
         assert_eq!(normalize_name("  Müller  "), "muller");
+        for (name, plain) in [("Łukasik", "lukasik"), ("Østergård", "ostergard"), ("Đorđević", "dordevic"), ("Weiß", "weiss"), ("Ærø", "aero")] {
+            assert_eq!(normalize_name(name), plain);
+        }
     }
 
     #[test]

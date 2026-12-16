@@ -33,6 +33,8 @@ mod rules;
 mod structure;
 mod text;
 
+pub use text::plain_lower;
+
 /// Paragraph alignment, as set in the word processor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

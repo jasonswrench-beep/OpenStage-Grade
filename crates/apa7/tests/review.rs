@@ -684,3 +684,13 @@ fn a_title_page_straight_before_the_list_is_a_title_page() {
     // Its text is not taken for a title page, however short.
     assert_eq!(title("Sleep and Learning\nSleep is good for every student who learns at school.\n# References\nAdams, R. (2021). Sleep. Sample Press."), 1);
 }
+
+#[test]
+fn letters_with_a_stroke_sort_with_their_plain_letter() {
+    let order = |names: [&str; 4]| {
+        let list: String = names.iter().map(|n| format!("\n{n}, K. (2019). Rest. Sample Press.")).collect();
+        review(&Document::from_text(&format!("Rest and Play\n# References{list}"))).into_iter().filter(|f| f.rule == "ref.order").count()
+    };
+    assert_eq!(order(["Krane", "\u{141}ukasik", "\u{d8}stby", "Tocar"]), 0);
+    assert_eq!(order(["Krane", "Tocar", "Zhou", "\u{141}ukasik"]), 1);
+}

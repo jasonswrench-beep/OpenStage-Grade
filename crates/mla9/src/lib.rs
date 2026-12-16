@@ -137,7 +137,7 @@ fn fold(s: &str) -> String {
             continue;
         }
         if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
+            out.push_str(&apa7::plain_lower(c));
         } else if !out.ends_with(' ') {
             out.push(' ');
         }
@@ -1301,6 +1301,7 @@ mod tests {
         let mut t = clean();
         t.swap(7, 8);
         assert_eq!(rules(&doc(&t)), ["mla.wc.order"]);
+        assert_eq!(fold("\u{141}ukasik, \u{d8}stby"), "lukasik ostby");
         // A title-first entry sorts by its title without the article; "---" follows its author.
         let mut t = clean();
         t[5] = "Sleep matters (Vega, Sleep 42; \"Rest Matters\" 2; Okafor and Lee 7; Vega, Waking 3).";

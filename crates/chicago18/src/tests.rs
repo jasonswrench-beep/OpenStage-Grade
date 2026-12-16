@@ -79,6 +79,18 @@ fn the_bibliography_is_checked_against_the_notes() {
 }
 
 #[test]
+fn letters_with_a_stroke_sort_with_their_plain_letter() {
+    let order = |last: bool| {
+        let mut doc = notes_paper();
+        let vega = doc.paragraphs.iter().position(|p| p.text.starts_with("Vega, Ana. Sleep")).unwrap();
+        let at = if last { doc.paragraphs.len() } else { vega };
+        doc.paragraphs.insert(at, entry("\u{141}ukasik, Ewa. Day Work. Knopf, 2003."));
+        review(&doc, System::Notes).iter().filter(|f| f.rule == "cms.list.order").count()
+    };
+    assert_eq!((order(false), order(true)), (0, 1));
+}
+
+#[test]
 fn a_clean_author_date_paper_is_quiet() {
     let doc = author_date_paper();
     let fs = review(&doc, System::AuthorDate);

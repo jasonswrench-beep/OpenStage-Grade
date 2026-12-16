@@ -178,7 +178,7 @@ pub fn fold(s: &str) -> String {
             continue;
         }
         if c.is_alphanumeric() {
-            out.extend(c.to_lowercase());
+            out.push_str(&apa7::plain_lower(c));
         } else if !out.ends_with(' ') {
             out.push(' ');
         }
