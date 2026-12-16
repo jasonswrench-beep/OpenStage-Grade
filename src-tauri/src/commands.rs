@@ -595,20 +595,55 @@ fn mark_list(state: State<AppState>, work_id: i64) -> Result<Vec<Mark>> {
     with(&state, |p| marks_on(p, work_id, &work_paragraphs(p, work_id)?))
 }
 
-/// The comments and edits on a paper, each on the words it was put on. A later version of Grade may break a PDF's text into paragraphs
-/// differently, so a mark whose words are no longer where they were is moved to where those words are now.
+/// Every place in a paper that holds `quote`, whatever spaces stand in either: paragraph, start, end, in characters. An earlier version of
+/// Grade lost some of a PDF's spaces, and marks made then quote the words without them.
+fn places_of(paras: &[work::Para], quote: &str) -> Vec<(usize, usize, usize)> {
+    let bare: String = quote.chars().filter(|c| !c.is_whitespace()).collect();
+    if bare.is_empty() {
+        return vec![];
+    }
+    let length = bare.chars().count();
+    let mut out = Vec::new();
+    for (i, x) in paras.iter().enumerate() {
+        let (at, text): (Vec<usize>, String) = x.text.chars().enumerate().filter(|(_, c)| !c.is_whitespace()).unzip();
+        out.extend(text.match_indices(&bare).map(|(b, _)| text[..b].chars().count()).map(|k| (i, at[k], at[k + length - 1] + 1)));
+    }
+    out
+}
+
+/// The comments and edits on a paper, each on the words it was put on. A later version of Grade may break a PDF's text into paragraphs or
+/// words differently, so a mark whose words are no longer where they were is moved to where those words are now.
 fn marks_on(p: &Project, work_id: i64, paras: &[work::Para]) -> Result<Vec<Mark>> {
     let mut marks = p.mark_list(work_id)?;
-    for m in &mut marks {
-        let there = |i: usize, start: usize| paras.get(i).is_some_and(|x| x.text.chars().skip(start).take(m.end - m.start).eq(m.quote.chars()));
-        if there(m.paragraph, m.start) {
-            continue;
-        }
-        let found = (!m.quote.trim().is_empty())
-            .then(|| paras.iter().enumerate().filter_map(|(i, x)| x.text.find(&m.quote).map(|b| (i, x.text[..b].chars().count()))).min_by_key(|(i, _)| i.abs_diff(m.paragraph)))
-            .flatten();
-        if let Some((i, start)) = found {
-            (m.paragraph, m.start, m.end) = (i, start, start + m.quote.chars().count());
+    let says = |paras: &[work::Para], m: &Mark| paras.get(m.paragraph).is_some_and(|x| x.text.chars().skip(m.start).take(m.end - m.start).eq(m.quote.chars()));
+    if marks.iter().all(|m| says(paras, m)) {
+        return Ok(marks);
+    }
+    let w = p.work_get(work_id)?;
+    let before = match work::kind_of(Path::new(&w.original_name)).as_str() {
+        "pdf" => crate::pdf_text::read_before_widths(&p.work_bytes(&w)?).unwrap_or_default(),
+        _ => vec![],
+    };
+    for m in marks.iter_mut().filter(|m| !says(paras, m)) {
+        let near = |c: &(usize, usize, usize)| (c.0.abs_diff(m.paragraph), c.1.abs_diff(m.start));
+        // The words around a mark tell a short one from the others like it.
+        let around = says(&before, m).then(|| {
+            let cs: Vec<char> = before[m.paragraph].text.chars().collect();
+            let from = m.start.saturating_sub(30);
+            let lead = cs[from..m.start].iter().filter(|c| !c.is_whitespace()).count();
+            (cs[from..cs.len().min(m.end + 30)].iter().collect::<String>(), lead)
+        });
+        let exact = around.and_then(|(words, lead)| {
+            let (i, start, _) = places_of(paras, &words).into_iter().min_by_key(near)?;
+            let length = m.quote.chars().filter(|c| !c.is_whitespace()).count();
+            let mut at = paras[i].text.chars().enumerate().skip(start).filter(|(_, c)| !c.is_whitespace()).map(|(k, _)| k).skip(lead);
+            let first = at.next()?;
+            let last = if length > 1 { at.nth(length - 2)? } else { first };
+            Some((i, first, if length == 0 { first } else { last + 1 }))
+        });
+        if let Some((i, start, end)) = exact.or_else(|| places_of(paras, &m.quote).into_iter().min_by_key(near)) {
+            (m.paragraph, m.start, m.end) = (i, start, end);
+            m.quote = paras[i].text.chars().skip(start).take(end - start).collect();
         }
     }
     Ok(marks)
@@ -2233,6 +2268,30 @@ mod tests {
         assert_eq!(accepted[0], "Lark (2021) showed that sleep helps recall.");
         p.mark_delete(ins.id.unwrap()).unwrap();
         assert_eq!(p.mark_list(w.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn marks_made_while_spaces_were_lost_stay_on_their_words() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::create(&d.path().join("c"), "C").unwrap();
+        let a = p.assignment_create("Paper 1", None).unwrap();
+        let s = p.student_save(&Student { name: "Rin Okafor".into(), ..Default::default() }).unwrap();
+        let src = d.path().join("okafor.pdf");
+        std::fs::write(&src, crate::pdf_text::tests::google_pdf(&[vec![(72.0, 72.0, 12.0, "Adams et al. (2016) saw how sleep helps students sleep more.")]])).unwrap();
+        let w = p.work_add(a.id, s, &src).unwrap();
+        let before = crate::pdf_text::read_before_widths(&p.work_bytes(&w).unwrap()).unwrap()[0].text.clone();
+        let at = |words: &str, nth: usize| before.match_indices(words).nth(nth).unwrap().0;
+        let mark = |start: usize, n: usize| Mark { id: None, work_file_id: w.id, paragraph: 0, start, end: start + n, quote: before[start..start + n].into(), note: "See this.".into(), replacement: None, comment_id: None };
+        // Words that were run together, one letter among many like it, and the second of two.
+        p.mark_save(&mark(0, at("(2016)", 0) + 6)).unwrap();
+        p.mark_save(&mark(at("helps", 0) + 4, 1)).unwrap();
+        p.mark_save(&mark(at("sleep", 1), 5)).unwrap();
+        let paras = work_paragraphs(&p, w.id).unwrap();
+        let now = marks_on(&p, w.id, &paras).unwrap();
+        let text = &paras[0].text;
+        let want = [("Adams et al. (2016)", 0), ("s", text.find("helps").unwrap() + 4), ("sleep", text.rfind("sleep").unwrap())];
+        assert_eq!(now.iter().map(|m| (m.quote.as_str(), m.start)).collect::<Vec<_>>(), want, "{before}");
+        assert!(now.iter().all(|m| mark_check_and_save(&p, m).is_ok()), "each can still be changed and saved");
     }
 
     #[test]

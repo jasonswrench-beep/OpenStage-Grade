@@ -665,3 +665,22 @@ fn a_quoted_title_in_a_citation_keeps_its_and_and_its_inside_comma() {
     let fs: Vec<Finding> = review(&doc).into_iter().filter(|f| f.rule.starts_with("cite") || f.rule.starts_with("ref")).collect();
     assert!(fs.is_empty(), "{}", describe(&doc, &fs));
 }
+
+#[test]
+fn a_citation_with_parentheses_inside_parentheses_keeps_its_first_author() {
+    let doc = Document::from_text(
+        "Rest and Play\n# Findings\nPlay mattered as much as rest. (Krane and Robin (2020)) Others agree.\n# References\nKrane, M., & Robin, J. (2020). Rest and play. Campus Life, 3(1), 4\u{2013}5.",
+    );
+    let fs: Vec<Finding> = review(&doc).into_iter().filter(|f| f.rule.starts_with("cite.m") || f.rule.starts_with("refs")).collect();
+    assert!(fs.is_empty(), "{}", describe(&doc, &fs));
+}
+
+#[test]
+fn a_title_page_straight_before_the_list_is_a_title_page() {
+    // A list of sources with no annotations: nothing between the title page and the references but short lines.
+    let text = "Sleep and Learning\nRin Okafor\nDepartment of Samples\nCMM 360, Sample Course\nDecember 2, 2026\n# References\nAdams, R. (2021). Sleep. Sample Press.";
+    let title = |t: &str| review_as(&Document::from_text(t), &PaperType::default()).into_iter().filter(|f| f.rule == "paper.title-page").count();
+    assert_eq!(title(text), 0);
+    // Its text is not taken for a title page, however short.
+    assert_eq!(title("Sleep and Learning\nSleep is good for every student who learns at school.\n# References\nAdams, R. (2021). Sleep. Sample Press."), 1);
+}

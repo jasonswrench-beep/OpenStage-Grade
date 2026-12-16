@@ -154,6 +154,10 @@ pub fn analyze(doc: &Document) -> Structure {
     .into_iter()
     .flatten()
     .min()
-    .unwrap_or(t + 1);
+    .unwrap_or_else(|| {
+        // Nothing but short lines: they are the title page until one is a sentence, or until the list when there is no text at all.
+        let sentence = after().find(|&j| word_count(&ps[j].text) >= 8 && ps[j].text.trim_end().ends_with(['.', '!', '?', ')']));
+        sentence.or(st.refs_label).unwrap_or(t + 1)
+    });
     st
 }

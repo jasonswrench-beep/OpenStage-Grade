@@ -405,6 +405,11 @@ fn scan_paragraph(
                 abbr = Some(c2.trim_matches(['[', ']']).to_string());
                 continue;
             }
+            // "(Krull and Robicheau (2020))": the first name stands right after the outer parenthesis.
+            if let Some(name) = c.strip_prefix('(').filter(|n| is_name_word(n) && !run.is_empty()) {
+                run.push(Tok { s: name, start: tok.start + 1, end: tok.start + 1 + name.len() });
+                break;
+            }
             let ends_sentence = tok.s.ends_with(['.', '!', '?', ':', ';'])
                 && !is_etal(c2)
                 && c2.chars().count() > 2;

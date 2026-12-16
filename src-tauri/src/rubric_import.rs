@@ -378,12 +378,51 @@ impl pdf_extract::OutputDev for Collect {
     }
 }
 
+/// Rewrites the letter widths a font gives for a run of letters ("76 76 278") as a list ("76 [278]"), in memory only. pdf-extract 0.12
+/// misreads runs and uses the font's default width instead, which puts words on top of each other and loses the spaces between them.
+/// PDFs from Google Docs and Chrome are full of runs.
+fn spell_out_widths(doc: &mut pdf_extract::Document) {
+    use pdf_extract::Object;
+    let fonts: Vec<_> = doc.objects.iter().filter(|(_, o)| o.as_dict().is_ok_and(|d| d.has(b"W") && d.has(b"CIDSystemInfo"))).map(|(id, _)| *id).collect();
+    for id in fonts {
+        let real = |o: &Object| doc.dereference(o).map_or(Object::Null, |x| x.1.clone());
+        let Some(Object::Array(w)) = doc.get_dictionary(id).and_then(|d| d.get(b"W")).ok().map(real) else { continue };
+        let w: Vec<Object> = w.iter().map(real).collect();
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 1 < w.len() {
+            if let Object::Array(list) = &w[i + 1] {
+                out.extend([w[i].clone(), Object::Array(list.iter().map(real).collect())]);
+                i += 2;
+                continue;
+            }
+            let (Ok(first), Ok(last), Some(width)) = (w[i].as_i64(), w[i + 1].as_i64(), w.get(i + 2)) else { break };
+            // Letter numbers have two bytes, so a longer run is a damaged file.
+            if (0..=0xffff).contains(&first) && (first..=0xffff).contains(&last) {
+                out.extend([w[i].clone(), Object::Array(vec![width.clone(); (last - first + 1) as usize])]);
+            }
+            i += 3;
+        }
+        if let Ok(d) = doc.get_dictionary_mut(id) {
+            d.set("W", Object::Array(out));
+        }
+    }
+}
+
 /// The words of a PDF, page by page, with where each stands. A damaged file is an error, never a crash.
 pub(crate) fn pdf_words(bytes: &[u8]) -> Result<Vec<Vec<Word>>> {
+    pdf_words_with(bytes, true)
+}
+
+/// As [`pdf_words`]; `widths` false leaves the letter widths misread, as Grade did before `spell_out_widths`.
+pub(crate) fn pdf_words_with(bytes: &[u8], widths: bool) -> Result<Vec<Vec<Word>>> {
     let read = || -> Result<Vec<Vec<Word>>> {
-        let doc = pdf_extract::Document::load_mem(bytes).map_err(|e| format!("This PDF could not be read: {e}"))?;
+        let mut doc = pdf_extract::Document::load_mem(bytes).map_err(|e| format!("This PDF could not be read: {e}"))?;
         if doc.is_encrypted() {
             return Err("This PDF is protected with a password, so its text cannot be read.".into());
+        }
+        if widths {
+            spell_out_widths(&mut doc);
         }
         let mut c = Collect::default();
         pdf_extract::output_doc(&doc, &mut c).map_err(|e| format!("This PDF's text could not be read: {e}"))?;
