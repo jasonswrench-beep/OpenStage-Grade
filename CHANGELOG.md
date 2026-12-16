@@ -6,6 +6,10 @@
   in page headers too. Show names brings them back, after asking. An author cited with the same surname stays readable. Select
   any name that was missed and choose Hide this. Names in pictures are not found, so check each paper yourself. The files, and
   the feedback you return, are not changed. Assignments that used blind grading now cover names on the papers as well.
+- Save copies without names, on the assignment page for the whole class or on the grading page for one paper: a new PDF of each
+  paper with names blacked out where they are found, named by the student's code. The names are gone from the file, not only
+  covered, and comments, scores and hidden details are not in it. A list afterwards says what to look at on each copy. Some names
+  may be missed, so look over every copy before you share it. Scans are left out, since their words cannot be read.
 - Comments kept with an assignment: add, order, edit and import them on the assignment page, each beside a rubric row or level
   if you like. They come first when you grade that assignment, and are put in only when you choose them. "Save for this
   assignment" under a comment box keeps one while you grade.

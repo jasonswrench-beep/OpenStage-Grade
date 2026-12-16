@@ -895,6 +895,54 @@ async function run() {
   await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Show names').click(), 1");
   check("Show names brings them back", (await settle("document.querySelector('h1')?.textContent === 'Grading: Ada Lovelace' && /Ada Lovelace/.test(document.querySelector('.paper')?.textContent ?? '')")) && (await js("return /Addie Byron/.test(document.querySelector('.paper').textContent)")));
   check("The student's file is unchanged", before.equals(fs.readFileSync(hidFile.path)));
+
+  // Copies without names: a PDF whose names are gone, from its own pages, and one made through Word or from the words alone.
+  const bare = path.join(exports, "without names");
+  fs.mkdirSync(bare, { recursive: true });
+  const styled = (t, centre) => `<w:p><w:pPr>${centre ? '<w:jc w:val="center"/>' : ""}</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="24"/></w:rPr><w:t xml:space="preserve">${t}</w:t></w:r></w:p>`;
+  const nameWork = [["Sleep and Study Habits", true], ["Dee Evans", true], ["Sample College", true], ["Iiiiiiii llllllll tttttt WWWWWWW MMMMMMM the many friends of Dee Evans thanked Bo Chen warmly for reading every one of these pages, as Evans (2010) would have wished them to, and the work went on well after that.", false]];
+  fs.writeFileSync(path.join(inbox, "dee names.docx"), zip([["[Content_Types].xml", '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'], ["_rels/.rels", '<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>'], ["word/document.xml", `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>${nameWork.map(([t, c]) => styled(t, c)).join("")}</w:body></w:document>`]]));
+  fs.writeFileSync(path.join(inbox, "cy names.txt"), "Sleep\nCy Diaz\n\nThis is a paper in plain words by Cy Diaz.\n");
+  fs.writeFileSync(path.join(inbox, "bo scan.pdf"), courierPdf([]));
+  await invoke("work_add", { assignmentId: hid.id, studentId: id.Dee, paths: [fwd(path.join(inbox, "dee names.docx"))] });
+  await invoke("work_add", { assignmentId: hid.id, studentId: id.Cy, paths: [fwd(path.join(inbox, "cy names.txt"))] });
+  await invoke("work_add", { assignmentId: hid.id, studentId: id.Bo, paths: [fwd(path.join(inbox, "bo scan.pdf"))] });
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "assignment", id: ${hid.id} })), 1`);
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.includes('Save copies without names') && !b.disabled)");
+  await js(`window.realFetch = window.fetch; window.fetch = (u, o) => /dialog.*open/.test(String(u)) ? Promise.resolve(new Response(${JSON.stringify(JSON.stringify(fwd(bare)))}, { headers: { "Content-Type": "application/json", "Tauri-Response": "ok" } })) : window.realFetch(u, o); return 1`);
+  await js("[...document.querySelectorAll('main button')].find(b=>b.textContent.includes('Save copies without names')).click(), 1");
+  await settle("document.querySelector('dialog') !== null");
+  check("Saving copies without names says first what can be missed", await js("return /Look over every copy before you share it/.test(document.querySelector('dialog').innerText)"));
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent.startsWith('Choose a folder')).click(), 1");
+  await settle("document.querySelector('dialog h2')?.textContent === 'Look these over before you share them'", 120000);
+  await js("window.fetch = window.realFetch; return 1");
+  const told = await js("return document.querySelector('dialog').innerText");
+  await shot("without-names-report.png");
+  const bareFiles = fs.readdirSync(bare);
+  check("A copy is written for each paper with words, named by code alone", bareFiles.length === 3 && bareFiles.every((f) => /^S-\d{4} - Names\.pdf$/.test(f)), bareFiles.join());
+  check("A paper with no words to read is left out, and says why", /Bo Chen: This paper is a scan/.test(told), told);
+  check("The list says what to look at", /left in \d+ places?, where it may be an author/.test(told) && /words only/.test(told), told);
+  check("Nothing is left of the pages laid out unseen", await js("return document.querySelector('.offstage') === null"));
+  const codeOf = Object.fromEntries([...told.matchAll(/(S-\d{4}) \((\w+) /g)].map((m) => [m[2], m[1]]));
+  /** Opens a copy the way a reader would: its words, its details, and how dark given boxes of its first page are (in points, from the top left). */
+  const readCopy = (who, boxes) => js(`const pdfjs = await import("/node_modules/pdfjs-dist/legacy/build/pdf.mjs"); pdfjs.GlobalWorkerOptions.workerSrc ||= "/node_modules/pdfjs-dist/legacy/build/pdf.worker.min.mjs"; const task = pdfjs.getDocument({ data: Uint8Array.from(atob(${JSON.stringify(fs.readFileSync(path.join(bare, `${codeOf[who]} - Names.pdf`)).toString("base64"))}), c => c.charCodeAt(0)), useWasm: false }); const doc = await task.promise; const page = await doc.getPage(1); const text = (await page.getTextContent()).items.map(i => i.str).join(""); const meta = JSON.stringify(await doc.getMetadata()); const v = page.getViewport({ scale: 2 }); const c = document.createElement("canvas"); c.width = v.width; c.height = v.height; await page.render({ canvas: c, viewport: v }).promise; const x = c.getContext("2d"); const light = ${JSON.stringify(boxes)}.map(([l, t, w, h]) => { const d = x.getImageData(l * 2, t * 2, w * 2, h * 2).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] > 60) n++; return Math.round(n / (d.length / 4) * 100); }); const png = c.toDataURL("image/png").split(",")[1]; await task.destroy(); return { text, meta, light, png }`);
+  // Courier is 7.2 points a letter at this size, so the place of every word is known.
+  const at = (x, y, skip, n) => [x + skip * 7.2, 792 - y - 9, n * 7.2, 11];
+  const one = await readCopy("Ada", [at(220, 672, 0, 15), at(450, 760, 0, 8), at(72, 532, 14, 12), at(72, 532, 27, 6), at(72, 546, 0, 8), at(72, 532, 45, 11)]);
+  check("On the picture, the author line, page header, full name and hidden words are solid black", [0, 1, 2, 5].every((i) => one.light[i] === 0), JSON.stringify(one.light));
+  check("The words beside a name, and a cited author, can still be read", one.light[3] > 50 && one.light[4] > 50, JSON.stringify(one.light));
+  check("The words in the copy have no name in them, and say where one was", !/Ada|Byron|LOVELACE/.test(one.text) && one.text.includes("[name removed]") && one.text.includes("Lovelace (1843)") && one.text.includes("thanks her friend"), one.text);
+  const raw = fs.readFileSync(path.join(bare, `${codeOf.Ada} - Names.pdf`)).toString("latin1");
+  check("The copy is tagged, and its details name only the code", raw.includes("/StructTreeRoot") && raw.includes("/Marked true") && one.meta.includes(codeOf.Ada) && !/Ada |Lovelace/.test(one.meta) && !/Ada |Byron/.test(raw), one.meta);
+  const dee = await readCopy("Dee", []);
+  check("A Word paper's copy has no student's name in its words", !/Dee|Bo Chen/.test(dee.text) && dee.text.includes("Evans (2010)") && dee.text.includes("[name removed]"), dee.text);
+  const cy = await readCopy("Cy", []);
+  check("A plain text paper's copy is made from its words, without the name", !/Cy|Diaz/.test(cy.text) && cy.text.includes("This is a paper in plain words by [name removed]."), cy.text);
+  if (process.env.E2E_KEEP) for (const [n, x] of Object.entries({ ada: one, dee, cy })) fs.writeFileSync(path.join(process.env.E2E_KEEP, `without-${n}.png`), Buffer.from(x.png, "base64"));
+  check("The student's file is still unchanged", before.equals(fs.readFileSync(hidFile.path)));
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='OK').click(), 1");
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${hid.id}, studentId: ${id.Ada} })), 1`);
+  check("One paper's copy can be saved from the grading page", await settle("[...document.querySelectorAll('.reader-toolbar button')].some(b=>b.textContent.includes('Save copy without names') && !b.hidden)"));
   await invoke("assignment_delete", { id: hid.id });
 
   // Exports.

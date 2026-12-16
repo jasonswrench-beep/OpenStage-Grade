@@ -4,6 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves } from "../src/logic.ts";
 import { align, letters } from "../src/match.ts";
+import { drawnLetters } from "../src/glyphs.ts";
 import { NameFinder, opening } from "../src/names.ts";
 import type { Student } from "../src/api.ts";
 
@@ -188,4 +189,25 @@ test("names: words the instructor hid are covered everywhere", () => {
 test("names: the opening is what stands before the first long paragraph", () => {
   assert.equal(opening(["Title", "Ada", "x".repeat(200), "end"]), 2);
   assert.equal(opening(["Title"]), 1);
+});
+test("names: a text for a copy without names says where each was, and counts what is left", () => {
+  const f = new NameFinder(ada, [ada, bo]);
+  assert.deepEqual(f.strip("Ada Lovelace and Bo Li read Lovelace (1843).", "body"), { text: "[name removed] and [name removed] read Lovelace (1843).", removed: 2, left: 1 });
+  assert.deepEqual(f.strip("Sleep helps.", "body"), { text: "Sleep helps.", removed: 0, left: 0 });
+});
+test("letters are placed where a page draws them, through moves, spacing and forms", () => {
+  const ops = { save: 1, restore: 2, transform: 3, beginText: 4, setFont: 5, setTextMatrix: 6, moveText: 7, setCharSpacing: 8, setHScale: 9, showText: 10, paintFormXObjectBegin: 11, paintFormXObjectEnd: 12, nextLine: 13, setLeading: 14 };
+  const g = (unicode: string, width: number) => ({ unicode, width, isSpace: unicode === " " });
+  const steps: [number, unknown[]][] = [
+    [ops.save, []], [ops.transform, [2, 0, 0, 2, 10, 0]], [ops.beginText, []], [ops.setFont, ["f", 10]], [ops.setTextMatrix, [[1, 0, 0, 1, 5, 100]]],
+    [ops.showText, [[g("A", 500), -100, g(" ", 250), g("\ufb01", 600)]]], [ops.setLeading, [12]], [ops.nextLine, []], [ops.setCharSpacing, [1]], [ops.showText, [[g("b", 500), g("c", 500)]]], [ops.restore, []],
+    [ops.paintFormXObjectBegin, [[1, 0, 0, 1, 100, 0], null]], [ops.setFont, ["f", 10]], [ops.beginText, []], [ops.moveText, [1, 2]], [ops.showText, [[g("d", 500)]]], [ops.paintFormXObjectEnd, []],
+  ];
+  const out = drawnLetters({ fnArray: steps.map((x) => x[0]), argsArray: steps.map((x) => x[1]) }, ops, () => ({}));
+  assert.equal(out.map((x) => x.c).join(""), "afibcd");
+  const left = out.map((x) => Math.round(x.box[0] * 100) / 100);
+  // "A" at 10 + 2 x 5; the ligature after its 5, the 1 of the number and the 2.5 of the space; "c" one wider for the letter spacing.
+  assert.deepEqual(left, [20, 37, 37, 20, 32, 101]);
+  assert.equal(Math.round(out[0].box[2]), 30);
+  assert.ok(out[3].box[3] < out[0].box[3]);
 });

@@ -60,6 +60,10 @@ export type View =
   | { kind: "data"; data: string; mime: string }
   | { kind: "stream"; token: string; mime: string }
   | { kind: "unsupported"; message: string };
+/** One line of words on a page of a copy without names. Its place is a share of the page; `paragraph` is -1 when it is in none. */
+export interface CleanLine { text: string; paragraph: number; x: number; y: number; w: number; h: number }
+/** One page of a copy without names: its size in points, its picture (with that size in pixels) and its words. */
+export interface CleanPage { width: number; height: number; across: number; down: number; picture: boolean; jpeg: string; lines: CleanLine[] }
 /** Where a mark stands on a page of the paper: boxes as shares of the page, from its top left. */
 export interface Place { markId: number; page: number; boxes: [number, number, number, number][] }
 export interface ScoreRow { criterionId: number; subrowId: number; levelId: number | null; score: Milli | null; comment: string; liberalLevelId: number | null; liberalScore: Milli | null }
@@ -232,6 +236,9 @@ export const api = {
     invoke<{ files: string[] }>("export_forms", { assignmentId, folder, combined, studentIds }),
   /** One graded paper as one PDF: the paper with its comments and edits, the grading form and the note to the student. */
   exportGraded: (workId: number, path: string, places: Place[] | null) => invoke<void>("export_graded", { workId, path, places }),
+  /** Writes a copy of one paper without names into a folder, named by the student's code: its cleaned pages, or its words alone when it has
+   * no pages. Returns the code and the file's name. */
+  saveWithoutNames: (workId: number, folder: string, pages: CleanPage[], words: string[]) => invoke<{ code: string; file: string }>("save_without_names", { workId, folder, pages, words }),
   /** The paper's own pages as a PDF: the file itself, or pages made by Word on this computer. */
   workPages: (workId: number) => invoke<ArrayBuffer>("work_pages", { workId }),
   /** Gets those pages ready ahead of time. */

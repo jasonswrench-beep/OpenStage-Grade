@@ -54,6 +54,7 @@ const BUTTON_ICONS: Record<string, string> = {
   "Write PDF forms…": "export",
   "Write annotated copies…": "export",
   "Save class summary…": "export",
+  "Save copies without names…": "export",
   "Delete assignment…": "delete",
   "New comment…": "add",
   "Import comments…": "import",

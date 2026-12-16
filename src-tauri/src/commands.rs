@@ -37,6 +37,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         hidden_words,
         hidden_words_add,
         hidden_words_undo,
+        save_without_names,
         comment_palette_map,
         comment_catalog_restore,
         comment_catalog_keep,
@@ -1671,6 +1672,35 @@ pub fn graded_pdf(p: &Project, template: &Template, work_id: i64, own: Option<(&
     let about = if kind == "pdf" { "The paper's words are shown here; its own layout and pictures are in the file the student handed in." } else { "" };
     let title = format!("{}: {}, graded", form.student, a.name);
     pdf::render_graded(template, &pdf::MarkedPaper { paragraphs, marks, about: about.into() }, &form, &title)
+}
+
+#[derive(Serialize)]
+pub struct WithoutNames {
+    code: String,
+    file: String,
+}
+
+/// Writes a copy of one paper without names, made from what the window cleaned: its pages, or its words when it has no pages. The file is
+/// named by the student's code, so its name gives no one away. Nothing in the course changes but the code, made the first time.
+#[tauri::command]
+fn save_without_names(app: AppHandle, state: State<AppState>, work_id: i64, folder: String, pages: Vec<pdf::CleanPage>, words: Vec<String>) -> Result<WithoutNames> {
+    let template_path = app.path().app_config_dir().ok().map(|d| d.join("grading-form.json"));
+    let template = Template::load(template_path.as_deref())?;
+    with(&state, |p| write_without_names(p, &template, work_id, Path::new(&folder), &pages, &words))
+}
+
+fn write_without_names(p: &Project, template: &Template, work_id: i64, folder: &Path, pages: &[pdf::CleanPage], words: &[String]) -> Result<WithoutNames> {
+    let w = p.work_get(work_id)?;
+    let a = p.assignment_get(w.assignment_id)?;
+    let code = p.blind_codes(a.id)?.into_iter().find(|c| c.0 == w.student_id).map(|c| c.1).ok_or("This student has no code, so a copy could not be named.")?;
+    let mine: Vec<i64> = p.work_list(a.id)?.into_iter().filter(|x| x.student_id == w.student_id).map(|x| x.id).collect();
+    let number = mine.iter().position(|id| *id == work_id).unwrap_or(0) + 1;
+    let which = if mine.len() > 1 { format!(" {number}") } else { String::new() };
+    let title = format!("{code}: {}{which}", a.name);
+    let bytes = if pages.is_empty() { pdf::render_words(template, words, &title)? } else { pdf::render_clean(template, pages, &title)? };
+    let file = format!("{code} - {}{which}.pdf", safe_file_name(&a.name));
+    std::fs::write(folder.join(&file), bytes).map_err(|e| format!("The copy could not be saved. If it is open in another program, close it there and try again. ({e})"))?;
+    Ok(WithoutNames { code, file })
 }
 
 /// The APA 7 review of one work file (.docx, .pdf, .txt, .md). Findings are advice for the instructor; nothing is changed.

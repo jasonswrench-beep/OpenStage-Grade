@@ -236,6 +236,10 @@ enum Op {
     Shade { x: f32, y: f32, w: f32, h: f32, color: (f32, f32, f32) },
     /// One of the student's own pages, with its lower left corner this far up.
     Picture { index: usize, y: f32 },
+    /// A picture that fills its page.
+    Photo { index: usize },
+    /// Words that are there to search, copy and hear, but are not seen. They are stretched to `w`.
+    Unseen { x: f32, y: f32, w: f32, size: f32, glyphs: Vec<u16> },
     /// A stretch that says something other than its letters do, such as struck-through words, with what a screen reader should say.
     BeginSaid { text: String },
     End,
@@ -1067,7 +1071,7 @@ fn xmp(title: &str, lang: &str) -> Vec<u8> {
 
 /// Lays out and writes one PDF holding the given forms, each starting on a new page.
 pub fn render(template: &Template, forms: &[Form], title: &str) -> Result<Vec<u8>> {
-    let (bytes, _) = write(template, title, 0, |b| {
+    let (bytes, _) = write(template, title, 0, &[], |b| {
         for form in forms {
             let parent = if forms.len() > 1 { b.elem(StructRole::Sect, 0) } else { 0 };
             layout_form(b, form, parent);
@@ -1079,7 +1083,7 @@ pub fn render(template: &Template, forms: &[Form], title: &str) -> Result<Vec<u8
 /// One graded paper in one PDF: the paper's words with the comments beside them and the edits shown in place, then the grading form
 /// and the note to the student.
 pub fn render_graded(template: &Template, paper: &MarkedPaper, form: &Form, title: &str) -> Result<Vec<u8>> {
-    let (bytes, _) = write(template, title, 0, |b| {
+    let (bytes, _) = write(template, title, 0, &[], |b| {
         let sect = b.elem(StructRole::Sect, 0);
         layout_paper(b, paper, form, sect);
         let sect = b.elem(StructRole::Sect, 0);
@@ -1104,7 +1108,7 @@ pub fn render_on_pages(template: &Template, own: &[u8], marks: &[Mark], places: 
     if pages.is_empty() {
         return Err("The paper has no pages.".into());
     }
-    let (bytes, held) = write(template, title, pages.len(), |b| {
+    let (bytes, held) = write(template, title, pages.len(), &[], |b| {
         let sect = b.elem(StructRole::Sect, 0);
         layout_pages(b, &pages, marks, places, form, sect);
         let sect = b.elem(StructRole::Sect, 0);
@@ -1138,6 +1142,119 @@ pub fn render_on_pages(template: &Template, own: &[u8], marks: &[Mark], places: 
     let mut done = Vec::new();
     out.save_to(&mut done).map_err(|e| format!("The PDF could not be written: {e}"))?;
     Ok(done)
+}
+
+/// One page of a copy without names, as the window made it: a picture of the page with the names painted out, and its words without them.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CleanPage {
+    /// The page's size in points, and the picture's in pixels.
+    pub width: f32,
+    pub height: f32,
+    pub across: u32,
+    pub down: u32,
+    /// The page has a picture in it, which no one has described.
+    pub picture: bool,
+    /// A JPEG, in base64.
+    pub jpeg: String,
+    pub lines: Vec<CleanLine>,
+}
+
+/// One line of words and its place, as shares of the page from its top left corner. `paragraph` is -1 when it is in none.
+#[derive(Debug, Clone, Deserialize)]
+pub struct CleanLine {
+    pub text: String,
+    pub paragraph: i64,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+struct Photo {
+    across: u32,
+    down: u32,
+    jpeg: Vec<u8>,
+}
+
+/// A copy of a paper without names, from its cleaned pages. Nothing of the student's own file goes into it.
+pub fn render_clean(template: &Template, pages: &[CleanPage], title: &str) -> Result<Vec<u8>> {
+    use base64::Engine;
+    let mut photos = Vec::new();
+    for p in pages {
+        let jpeg = base64::engine::general_purpose::STANDARD.decode(&p.jpeg).map_err(|_| "A page's picture could not be read.".to_string())?;
+        if !jpeg.starts_with(&[0xFF, 0xD8]) || p.across == 0 || p.down == 0 || !(p.width > 0.0 && p.height > 0.0) {
+            return Err("A page's picture could not be read.".into());
+        }
+        photos.push(Photo { across: p.across, down: p.down, jpeg });
+    }
+    if photos.is_empty() {
+        return Err("The paper has no pages.".into());
+    }
+    let (bytes, _) = write(template, title, 0, &photos, |b| {
+        let sect = b.elem(StructRole::Sect, 0);
+        for (i, page) in pages.iter().enumerate() {
+            let (w, h) = (page.width, page.height);
+            b.new_page_of((w, h));
+            if page.picture || page.lines.is_empty() {
+                let e = b.elem(StructRole::P, sect);
+                b.elems[e].actual = Some(format!("Page {} {}", i + 1, if page.lines.is_empty() { "has no words that can be read aloud." } else { "has a picture that is not described." }));
+                b.tag(e);
+                b.page().ops.push(Op::Photo { index: i });
+                b.end();
+            } else {
+                b.artifact(|b| b.page().ops.push(Op::Photo { index: i }));
+            }
+            for lines in page.lines.chunk_by(|a, b| a.paragraph == b.paragraph) {
+                let e = b.elem(StructRole::P, sect);
+                // Said from here, so a letter the font does not have is still said right.
+                b.elems[e].actual = Some(lines.iter().map(|l| l.text.as_str()).collect::<String>().trim().to_string());
+                b.tag(e);
+                for l in lines {
+                    let glyphs = b.regular.glyphs(&l.text);
+                    b.page().ops.push(Op::Unseen { x: l.x * w, y: h - (l.y + l.h * 0.8) * h, w: l.w * w, size: (l.h * h * 0.85).clamp(1.0, 200.0), glyphs });
+                }
+                b.end();
+            }
+        }
+    })?;
+    Ok(bytes)
+}
+
+/// A copy of a paper without names when it has no pages to show: its words, already without the names, one paragraph after another.
+pub fn render_words(template: &Template, paragraphs: &[String], title: &str) -> Result<Vec<u8>> {
+    const SIZE: f32 = 11.0;
+    let (bytes, _) = write(template, title, 0, &[], |b| {
+        let sect = b.elem(StructRole::Sect, 0);
+        let color = rgb(&b.t.colors.text);
+        let step = Builder::leading(SIZE);
+        b.new_page();
+        for text in paragraphs.iter().filter(|p| !p.trim().is_empty()) {
+            let e = b.elem(StructRole::P, sect);
+            let width = b.body_width();
+            let mut open = false;
+            for line in b.wrap(text, F::Regular, SIZE, width) {
+                if b.y - step < b.bottom() {
+                    if open {
+                        b.end();
+                        open = false;
+                    }
+                    b.new_page();
+                }
+                if !open {
+                    b.tag(e);
+                    open = true;
+                }
+                b.y -= step;
+                let (x, y) = (b.t.page.margin, b.y);
+                b.text(x, y, F::Regular, SIZE, &format!("{line} "), color);
+            }
+            if open {
+                b.end();
+            }
+            b.y -= step * 0.5;
+        }
+    })?;
+    Ok(bytes)
 }
 
 /// The same object with every reference in it moved on by `shift`.
@@ -1222,7 +1339,7 @@ impl OwnPage {
 }
 
 /// Writes the file, with room held for `own_pages` of the student's pages. Returns the numbers of the objects that hold them.
-fn write(template: &Template, title: &str, own_pages: usize, layout: impl FnOnce(&mut Builder)) -> Result<(Vec<u8>, Vec<u32>)> {
+fn write(template: &Template, title: &str, own_pages: usize, photos: &[Photo], layout: impl FnOnce(&mut Builder)) -> Result<(Vec<u8>, Vec<u32>)> {
     let regular = find_font(&template.fonts.regular).ok_or("No usable font was found on this computer for the PDF form. The template lists the fonts it looks for.")?;
     let bold = find_font(&template.fonts.bold).unwrap_or_else(|| regular.clone());
     let mut b = Builder { t: template, regular: FontData::load(regular)?, bold: FontData::load(bold)?, pages: Vec::new(), elems: Vec::new(), y: 0.0 };
@@ -1253,6 +1370,14 @@ fn write(template: &Template, title: &str, own_pages: usize, layout: impl FnOnce
     let pictures: Vec<Ref> = (0..own_pages).map(|_| next()).collect();
     for r in &pictures {
         pdf.form_xobject(*r, b"").bbox(Rect::new(0.0, 0.0, 1.0, 1.0));
+    }
+
+    let photo_refs: Vec<Ref> = photos.iter().map(|_| next()).collect();
+    for (r, p) in photo_refs.iter().zip(photos) {
+        let mut x = pdf.image_xobject(*r, &p.jpeg);
+        x.filter(Filter::DctDecode);
+        x.width(p.across as i32).height(p.down as i32).bits_per_component(8);
+        x.color_space().device_rgb();
     }
 
     let mut cat = pdf.catalog(catalog);
@@ -1298,6 +1423,16 @@ fn write(template: &Template, title: &str, own_pages: usize, layout: impl FnOnce
                 Op::Picture { index, y } => {
                     c.save_state().transform([1.0, 0.0, 0.0, 1.0, 0.0, *y]).x_object(Name(format!("Page{index}").as_bytes())).restore_state();
                 }
+                Op::Photo { index } => {
+                    c.save_state().transform([page.size.0, 0.0, 0.0, page.size.1, 0.0, 0.0]).x_object(Name(format!("Photo{index}").as_bytes())).restore_state();
+                }
+                Op::Unseen { x, y, w, size, glyphs } => {
+                    let natural: f32 = glyphs.iter().map(|g| b.regular.advance(*g)).sum::<f32>() * size / 1000.0;
+                    let bytes: Vec<u8> = glyphs.iter().flat_map(|g| reg.remap.get(*g).unwrap_or(0).to_be_bytes()).collect();
+                    let stretch = if natural > 0.0 && *w > 0.0 { (w / natural * 100.0).clamp(1.0, 1000.0) } else { 100.0 };
+                    c.save_state().begin_text().set_font(Name(b"F1"), *size).set_text_rendering_mode(pdf_writer::types::TextRenderingMode::Invisible).set_horizontal_scaling(stretch);
+                    c.next_line(*x, *y).show(Str(&bytes)).end_text().restore_state();
+                }
                 Op::BeginSaid { text } => {
                     c.begin_marked_content_with_properties(Name(b"Span")).properties().actual_text(TextStr(text));
                 }
@@ -1321,6 +1456,10 @@ fn write(template: &Template, title: &str, own_pages: usize, layout: impl FnOnce
         fonts.finish();
         res.ext_g_states().pair(Name(b"Over"), over);
         let own: Vec<usize> = page.ops.iter().filter_map(|o| if let Op::Picture { index, .. } = o { Some(*index) } else { None }).collect();
+        let photo = page.ops.iter().find_map(|o| if let Op::Photo { index } = o { Some(*index) } else { None });
+        if let Some(i) = photo {
+            res.x_objects().pair(Name(format!("Photo{i}").as_bytes()), photo_refs[i]);
+        }
         if !own.is_empty() {
             let mut x = res.x_objects();
             for i in own {
@@ -1521,6 +1660,35 @@ mod tests {
         for needle in ["Ada Quill", "32 comments and 1 edit", "Name the source.", "succeeds", "Comment 2, on \u{201c}lost\u{201d}", "Further note 29", "Comments on page 1, continued"] {
             assert!(text.contains(needle), "missing {needle}");
         }
+    }
+
+    #[test]
+    fn a_copy_without_names_holds_the_picture_and_the_cleaned_words() {
+        use base64::Engine;
+        let t = Template::load(None).unwrap();
+        if find_font(&t.fonts.regular).is_none() {
+            eprintln!("no system font; skipping");
+            return;
+        }
+        // The picture's bytes are passed through as they are, so any that open like a JPEG will do here.
+        let jpeg = base64::engine::general_purpose::STANDARD.encode([0xFF, 0xD8, 0xFF, 0xD9]);
+        let line = |text: &str, paragraph: i64, y: f32| CleanLine { text: text.into(), paragraph, x: 0.1, y, w: 0.5, h: 0.02 };
+        let page = CleanPage { width: 612.0, height: 792.0, across: 1700, down: 2200, picture: false, jpeg, lines: vec![line("[name removed] ", 0, 0.2), line("Sleep helps ", 1, 0.3), line("students learn.", 1, 0.32)] };
+        let bytes = render_clean(&t, &[page.clone(), CleanPage { picture: true, ..page.clone() }], "S-1234: Paper").unwrap();
+        let s = String::from_utf8_lossy(&bytes);
+        for needle in ["/StructTreeRoot", "/Marked true", "/DCTDecode", "/Photo1", "3 Tr", "(Page 2 has a picture that is not described.)"] {
+            assert!(s.contains(needle), "missing {needle}");
+        }
+        let doc = lopdf::Document::load_mem(&bytes).unwrap();
+        assert_eq!(doc.get_pages().len(), 2);
+        let text = pdf_extract::extract_text_from_mem(&bytes).unwrap().split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(text.contains("[name removed]") && text.contains("Sleep helps students learn."), "{text}");
+        assert!(render_clean(&t, &[CleanPage { jpeg: "bm90IGEgcGljdHVyZQ==".into(), ..page }], "x").is_err());
+
+        let many: Vec<String> = (0..80).map(|i| format!("Paragraph {i} by [name removed].")).collect();
+        let bytes = render_words(&t, &many, "S-1234: Paper").unwrap();
+        assert!(lopdf::Document::load_mem(&bytes).unwrap().get_pages().len() > 1);
+        assert!(pdf_extract::extract_text_from_mem(&bytes).unwrap().contains("Paragraph 79"));
     }
 
     #[test]

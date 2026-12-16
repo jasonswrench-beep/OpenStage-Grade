@@ -61,6 +61,7 @@ Phase 1:
 From Phase 2, already in:
 
 - Hide names: codes in place of names and file names while grading, and names covered where found on the papers. Files and exports keep real names.
+- Copies without names: new PDFs of the papers with names removed where found, to look over and then share. Not every name can be found.
 - Purge: removes all student data from a course, overwriting it in the project file.
 - Dual scoring: a strict and a liberal read of every row, side by side, each totalled. The gradebook gets the read chosen for the
   assignment, or per student, or a final score typed by hand.

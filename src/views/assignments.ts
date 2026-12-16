@@ -10,6 +10,7 @@ import { addMatchedPapers, movePaper, pickPapers, skippedList, WORK_EXTS } from 
 import { commentsSection, copyAssignments } from "./assignmentcomments.ts";
 import { assignmentSteps, courseIntro } from "./guide.ts";
 import { copyRubricFromCourse, importRubricFile } from "./rubricimport.ts";
+import { saveWithoutNames } from "./withoutnames.ts";
 
 export async function assignmentsView(main: HTMLElement): Promise<void> {
   const [list, rubrics] = await Promise.all([api.assignmentList(), api.rubricList()]);
@@ -99,7 +100,7 @@ export async function assignmentView(main: HTMLElement, id: number): Promise<voi
     settingsSection(a, rubrics),
     commentsSection(a, rubrics, own),
     studentsSection(a, rows, files),
-    exportSection(a, profiles, rows),
+    exportSection(a, profiles, rows, files),
   );
 }
 
@@ -342,7 +343,7 @@ function annotatedPanel(a: Assignment): HTMLElement {
   );
 }
 
-function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[]): HTMLElement {
+function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[], files: WorkFile[]): HTMLElement {
   const combined = h("input", { type: "checkbox" });
   const profile = h("select", {}, profiles.map((p) => h("option", { value: p.id }, p.name)));
   const hint = h("p", { class: "hint", id: "profile-hint" });
@@ -432,6 +433,28 @@ function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[]):
             }
           },
         }, "Save class summary…"),
+      ),
+      h(
+        "div",
+        { class: "panel" },
+        h("h3", {}, "Copies without names"),
+        h("p", {}, "A new PDF of each paper with names blacked out where they are found, to show to someone else. No comments or scores are included. Look over each copy before you share it."),
+        h("button", {
+          type: "button",
+          disabled: !files.length,
+          onclick: async (ev: Event) => {
+            const b = ev.currentTarget as HTMLButtonElement;
+            b.disabled = true;
+            try {
+              const order = new Map(rows.map((r, i) => [r.studentId, i]));
+              await saveWithoutNames([...files].sort((x, y) => (order.get(x.studentId) ?? 0) - (order.get(y.studentId) ?? 0)), (id) => rows.find((r) => r.studentId === id)?.name ?? "A student");
+            } catch (e) {
+              fail(e);
+            } finally {
+              b.disabled = false;
+            }
+          },
+        }, "Save copies without names…"),
       ),
     ),
   );

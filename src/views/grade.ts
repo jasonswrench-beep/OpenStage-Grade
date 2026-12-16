@@ -12,6 +12,7 @@ import { dialog, fail, field, flushSaves, h, icon, pickSave, queued, status } fr
 import { editComment } from "./comments.ts";
 import { openPages, type Pages } from "./pages.ts";
 import { createPaper, type Paper, type Sel } from "./paper.ts";
+import { saveWithoutNames } from "./withoutnames.ts";
 
 interface Row {
   key: string;
@@ -697,6 +698,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     paper?.close();
     paper = null;
     toPaper = null;
+    saveNameless.hidden = true;
     paperTools.hidden = true;
     pageTools.hidden = true;
     onPaper.hidden = true;
@@ -795,6 +797,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       viewer.replaceChildren(h("p", { class: "notice" }, problemText(e)));
     } finally {
       saveGraded.hidden = !readable();
+      saveNameless.hidden = !readable();
       if (currentWork?.id === w.id) drawNames();
     }
   }
@@ -1170,8 +1173,15 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       fail(e);
     }
   } }, "Save graded PDF");
+  /** Saves the paper shown as a new PDF without names, to show to someone else. */
+  const saveNameless = h("button", { type: "button", class: "small", hidden: true, title: "A new PDF of this paper with names blacked out where found, without comments or scores", onclick: () => {
+    const w = currentWork;
+    if (!w) return;
+    saveNameless.disabled = true;
+    void saveWithoutNames([w], () => student.name).catch(fail).finally(() => { saveNameless.disabled = false; });
+  } }, "Save copy without names…");
   const workArea = h("section", { class: "work-viewer", "aria-label": "Student work" },
-    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pageTools, onPaper, nameTools, h("span", { class: "reader-end" }, saveGraded, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
+    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pageTools, onPaper, nameTools, h("span", { class: "reader-end" }, saveGraded, saveNameless, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
     viewer,
   );
 

@@ -7,9 +7,10 @@
 
 import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
-import type { Mark, Para, Place } from "../api.ts";
+import type { CleanLine, CleanPage, Mark, Para, Place } from "../api.ts";
+import { drawnLetters, type FontShape } from "../glyphs.ts";
 import { align, letters, type Letter } from "../match.ts";
-import { COVERED, isUpper, opening, type Glyph, type NameFinder, type Where } from "../names.ts";
+import { COVERED, REMOVED, isUpper, opening, type Glyph, type NameFinder, type Where } from "../names.ts";
 import { h } from "../ui.ts";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -37,6 +38,21 @@ interface Page {
   seen: boolean;
 }
 
+/** Pages for a copy without names, and what the instructor should look at before sharing it. Page numbers start at 1. */
+export interface Clean {
+  pages: CleanPage[];
+  /** How many places were removed. */
+  removed: number;
+  /** How many times part of the student's name is left in the body, where it may be an author the paper cites. */
+  left: number;
+  /** Pages with a picture, whose words cannot be checked. */
+  pictures: number[];
+  /** Pages with no words the computer can read. */
+  unread: number[];
+  /** Pages with typed-on notes or form answers, which the copy leaves out. */
+  notes: number[];
+}
+
 export interface Pages {
   el: HTMLElement;
   /** Puts the marks on the pages. `bubble` gives the bubble for a mark with a comment; `control` makes an element open an edit. */
@@ -54,6 +70,8 @@ export interface Pages {
   cover(): number;
   /** How many places are covered now; null before the pages are first fitted. */
   covered(): number | null;
+  /** The pages as pictures with the names gone, and the words on them without the names. The pages must be in the window and fitted. */
+  clean(): Promise<Clean>;
   /** Fits the pages to the room there is. */
   fit(scale: number): void;
   /** The marks under a point in the window. */
@@ -186,13 +204,8 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[], names: Na
   // ---------------------------------------------------------------- covering names
   const lead = opening(paragraphs.map((p) => p.text));
   let covered: number | null = null;
-  /** Puts a box over each name on the pages, page headers included, and gives screen readers the line without it. The page under the box
-   * is as it was handed in. */
-  function cover(): number {
-    for (const p of pages) p.covers.replaceChildren();
-    el.querySelectorAll(".name-stand-in").forEach((x) => x.remove());
-    for (const p of pieces) p.el.removeAttribute("aria-hidden");
-    if (!names) return (covered = 0);
+  /** Every letter on the pages, with where it stands, and which of them to hide. */
+  function seek(finder: NameFinder): { g: Glyph[]; hide: Uint8Array; n: number } {
     // The top and bottom of a page are its header and footer. Elsewhere, words before the body are the title page.
     const edge = pieces.map((p) => {
       const s = pages[p.page].sheet.getBoundingClientRect();
@@ -208,11 +221,11 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[], names: Na
       return { c: l.c, loose: !before || before.piece !== l.piece || (l.start !== before.end && l.start !== before.start), upper: isUpper(texts[l.piece][l.start] ?? ""), where: (top ? "top" : "body") as Where };
     });
     const hide = new Uint8Array(shown.length);
-    const found = names.find(g);
+    const found = finder.find(g);
     for (const [a, b] of found) hide.fill(1, a, b);
     let n = found.length;
     for (let i = 0; i < lead; i++) {
-      const line = names.authorLine(paragraphs[i].text);
+      const line = finder.authorLine(paragraphs[i].text);
       if (!line) continue;
       let fresh = false;
       for (let p = starts[i]; p < starts[i + 1]; p++) {
@@ -222,6 +235,17 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[], names: Na
       }
       if (fresh) n++;
     }
+    return { g, hide, n };
+  }
+  /** Puts a box over each name on the pages, page headers included, and gives screen readers the line without it. The page under the box
+   * is as it was handed in. */
+  function cover(): number {
+    for (const p of pages) p.covers.replaceChildren();
+    el.querySelectorAll(".name-stand-in").forEach((x) => x.remove());
+    for (const p of pieces) p.el.removeAttribute("aria-hidden");
+    if (!names) return (covered = 0);
+    const { hide, n } = seek(names);
+    const texts = pieces.map((p) => p.el.textContent ?? "");
     pieces.forEach((piece, i) => {
       let said = "";
       let at = 0;
@@ -245,6 +269,96 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[], names: Na
       piece.el.after(h("span", { class: "sr-only name-stand-in" }, said + texts[i].slice(at)));
     });
     return (covered = n);
+  }
+
+  // ---------------------------------------------------------------- a copy without names
+  /** Each page is drawn as a picture and the names are painted out of it, so nothing is left under the black. The words go with it as
+   * text, without the names, for searching and for screen readers. Notes laid on a PDF, links and hidden details are left out. */
+  async function clean(): Promise<Clean> {
+    if (!names || !width) throw new Error("The pages are not ready.");
+    const SHARP = 200 / 72;
+    const { g, hide, n } = seek(names);
+    const out: Clean = { pages: [], removed: n, left: names.left(g, hide), pictures: [], unread: [], notes: [] };
+    const O = pdfjs.OPS as unknown as Record<string, number>;
+    const photo = new Set([O.paintImageXObject, O.paintInlineImageXObject, O.paintInlineImageXObjectGroup, O.paintImageXObjectRepeat, O.paintImageMaskXObject, O.paintImageMaskXObjectGroup, O.paintImageMaskXObjectRepeat]);
+    for (const [at, p] of pages.entries()) {
+      const view = p.page.getViewport({ scale: SHARP });
+      const canvas = h("canvas");
+      canvas.width = Math.ceil(view.width);
+      canvas.height = Math.ceil(view.height);
+      const annotationMode = pdfjs.AnnotationMode.DISABLE;
+      await p.page.render({ canvas, viewport: view, annotationMode }).promise;
+      const list = await p.page.getOperatorList({ annotationMode });
+      const ink = canvas.getContext("2d")!;
+      ink.setTransform(1, 0, 0, 1, 0, 0);
+      ink.globalAlpha = 1;
+      ink.globalCompositeOperation = "source-over";
+      ink.fillStyle = "#000";
+
+      const mine = pieces.map((x, i) => ({ ...x, i })).filter((x) => x.page === at);
+      const first = mine[0]?.first ?? 0;
+      const here = shown.slice(first, mine[mine.length - 1]?.last ?? 0);
+      // Where each letter is really drawn. If that cannot be worked out, whole lines are painted out below.
+      let drawn: { c: string; box: number[] }[] = [];
+      try {
+        drawn = drawnLetters(list, O, (name) => p.page.commonObjs.get(name) as FontShape).map((d) => {
+          const [x0, y0] = view.convertToViewportPoint(d.box[0], d.box[1]);
+          const [x1, y1] = view.convertToViewportPoint(d.box[2], d.box[3]);
+          return { c: d.c, box: [Math.min(x0, x1), Math.min(y0, y1), Math.max(x0, x1), Math.max(y0, y1)] };
+        });
+      } catch (e) {
+        console.error("The letters on a page could not be placed", e);
+      }
+      const spot = align(here.map((l) => l.c), drawn.map((d) => d.c));
+      const sheet = p.sheet.getBoundingClientRect();
+      const [kx, ky] = [canvas.width / sheet.width, canvas.height / sheet.height];
+      const lines: CleanLine[] = [];
+      for (const [k, piece] of mine.entries()) {
+        const r = piece.el.getBoundingClientRect();
+        const line = [(r.left - sheet.left) * kx, (r.top - sheet.top) * ky, (r.right - sheet.left) * kx, (r.bottom - sheet.top) * ky];
+        const text = piece.el.textContent ?? "";
+        const slack = Math.min(line[2] - line[0], line[3] - line[1]);
+        let said = "";
+        let done = 0;
+        for (let q = piece.first; q < piece.last; q++) {
+          if (!hide[q]) continue;
+          const from = shown[q].start;
+          const box = [Infinity, Infinity, -Infinity, -Infinity];
+          let sure = true;
+          for (;;) {
+            const b = drawn[spot[q - first]]?.box;
+            // The letter found must stand on this line.
+            const [x, y] = b ? [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2] : [NaN, NaN];
+            if (b && x > line[0] - slack && x < line[2] + slack && y > line[1] - slack / 2 && y < line[3] + slack / 2) {
+              for (const j of [0, 1]) box[j] = Math.min(box[j], b[j]);
+              for (const j of [2, 3]) box[j] = Math.max(box[j], b[j]);
+            } else sure = false;
+            if (q + 1 >= piece.last || !hide[q + 1]) break;
+            q++;
+          }
+          const [x0, y0, x1, y1] = sure ? box : line;
+          // Slanted letters reach past their own space.
+          const past = sure ? Math.min(x1 - x0, y1 - y0) * 0.12 : slack * 0.3;
+          ink.fillRect(x0 - past, y0 - (sure ? 0 : past), x1 - x0 + past * 2, y1 - y0 + (sure ? 0 : past * 2));
+          said += text.slice(done, from) + REMOVED;
+          done = shown[q].end;
+        }
+        said += text.slice(done);
+        if (!said.trim()) continue;
+        const next = mine[k + 1]?.el.getBoundingClientRect();
+        if (!/\s$/.test(said) && (!next || Math.abs(next.top - r.top) > r.height / 2)) said += " ";
+        let paragraph = -1;
+        for (let q = piece.first; q < piece.last && paragraph < 0; q++) if (inPaper[q] >= 0) paragraph = own[inPaper[q]].paragraph;
+        lines.push({ text: said, paragraph, x: line[0] / canvas.width, y: line[1] / canvas.height, w: (line[2] - line[0]) / canvas.width, h: (line[3] - line[1]) / canvas.height });
+      }
+      const picture = Array.from(list.fnArray).some((f) => photo.has(f));
+      if (picture) out.pictures.push(at + 1);
+      if (!here.length) out.unread.push(at + 1);
+      if ((await p.page.getAnnotations()).some((x: { subtype?: string }) => !["Link", "Popup"].includes(x.subtype ?? ""))) out.notes.push(at + 1);
+      out.pages.push({ width: p.width, height: p.height, across: canvas.width, down: canvas.height, picture, jpeg: canvas.toDataURL("image/jpeg", 0.9).split(",")[1], lines });
+      canvas.width = canvas.height = 0;
+    }
+    return out;
   }
 
   // ---------------------------------------------------------------- drawing
@@ -444,6 +558,7 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[], names: Na
     }),
     cover: () => (width ? cover() : 0),
     covered: () => covered,
+    clean,
     fit(reading) {
       const first = !width;
       fit(reading);

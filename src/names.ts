@@ -20,6 +20,8 @@ export interface Glyph { c: string; loose: boolean; upper: boolean; where: Where
 export const COVER = "█";
 /** What a screen reader is told in its place. */
 export const COVERED = "[name hidden]";
+/** What stands in its place in a copy saved without names. */
+export const REMOVED = "[name removed]";
 
 const plain = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}@]/gu, "");
 /** Parts of surnames that are ordinary words on their own. */
@@ -180,6 +182,32 @@ export class NameFinder {
       else out.push([from, to]);
     }
     return out;
+  }
+
+  /** How many times one part of the student's name still shows: left because it may be an author the paper cites. `hide` is what is hidden. */
+  left(g: Glyph[], hide: Uint8Array): number {
+    const any = new NameFinder({ name: "", firstName: "", lastName: "", sortName: "", email: "", sisId: "", username: "", lmsId: "" } as unknown as Student, []);
+    any.terms = [...this.parts].map((p) => phrase([p], ALL, true));
+    return any.find(g).filter(([a, b]) => hide.subarray(a, b).some((x) => !x)).length;
+  }
+
+  /** A text with its names replaced by words that say so, for a copy without names. */
+  strip(text: string, where: Where): { text: string; removed: number; left: number } {
+    const cs = Array.from(this.mask(text, where));
+    let out = "";
+    let removed = 0;
+    for (let i = 0; i < cs.length; i++) {
+      if (cs[i] !== COVER) {
+        out += cs[i];
+        continue;
+      }
+      // The words of one name are one place.
+      while (cs[i + 1] === COVER || (/\s/.test(cs[i + 1] ?? "") && cs[i + 2] === COVER)) i++;
+      out += REMOVED;
+      removed++;
+    }
+    const g = glyphs(out, where).map((x) => x.glyph);
+    return { text: out, removed, left: this.left(g, new Uint8Array(g.length)) };
   }
 
   /** In the opening lines, a short line that gives an author ("By Kate Lovelace", "Name: K. Lovelace"): the part to cover, in characters. */
