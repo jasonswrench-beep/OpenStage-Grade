@@ -4,6 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves } from "../src/logic.ts";
 import { align, letters } from "../src/match.ts";
+import { NameFinder, opening } from "../src/names.ts";
+import type { Student } from "../src/api.ts";
 
 test("parseMilli matches the Rust parser", () => {
   assert.equal(parseMilli("12.5"), 12500);
@@ -142,4 +144,48 @@ test("a paper's paragraphs are found on its pages past headers, list numbers, li
   const moved = align(text("alpha beta gamma delta epsilon zeta eta theta", "points"), text("epsilon zeta eta theta alpha beta gamma delta", "units"));
   assert.ok([...moved].every((x) => x >= 0), [...moved].join(" "));
   assert.ok([...align(text("nothing like it", "points"), text("1234567", "units"))].every((x) => x === -1));
+});
+
+const person = (id: number, name: string, firstName: string, lastName: string, more: Partial<Student> = {}): Student =>
+  ({ id, name, sortName: `${lastName}, ${firstName}`, firstName, lastName, sisId: "", email: "", username: "", lmsId: "", section: "", ...more });
+const ada = person(1, "Ada Lovelace", "Ada", "Lovelace", { email: "alovelace@example.edu", sisId: "1001234", username: "lovelace" });
+const bo = person(2, "Bo Li", "Bo", "Li");
+
+test("names: a full name is covered anywhere, in either order, and places stay the same", () => {
+  const f = new NameFinder(ada, [ada, bo]);
+  assert.equal(f.mask("I, Ada Lovelace, wrote this.", "body"), "I, ███ ████████, wrote this.");
+  assert.equal(f.mask("Lovelace, Ada (1001234)", "body"), "█████████ ███ (███████)");
+  assert.equal(f.mask("Ada B. Lovelace's paper", "body"), "███ ██ ████████'s paper");
+  assert.equal(f.mask("Ask alovelace@example.edu", "body"), "Ask █████████████████████");
+  assert.equal(f.mask("ADA LOVELACE and Bo Li", "body"), "███ ████████ and ██ ██");
+});
+test("names: an author cited with the same surname stays readable in the body", () => {
+  const f = new NameFinder(ada, [ada, bo]);
+  for (const t of ["Lovelace (1843) wrote notes.", "(Lovelace, 1843)", "Ada and Lovelace", "Canada Lovelacey", "They went to Bolivia."]) assert.equal(f.mask(t, "body"), t);
+});
+test("names: one part of the name is covered on the title page and in headers", () => {
+  const f = new NameFinder(ada, [ada, bo]);
+  assert.equal(f.mask("Lovelace 3", "top"), "████████ 3");
+  assert.equal(f.mask("Katherine Lovelace-Byron", "top"), "█████████ ██████████████");
+  assert.equal(f.mask("By Kate Byron", "top"), "By ████ █████");
+  assert.equal(f.mask("Name: kb", "top"), "Name: ██");
+  for (const t of ["by the sea", "Sleep and Learning", "Department of Communication"]) assert.equal(f.mask(t, "top"), t);
+});
+test("names: accents, hyphens and words that are also names", () => {
+  const jose = new NameFinder(person(3, "José Núñez-Díaz", "José", "Núñez-Díaz"), []);
+  assert.equal(jose.mask("Jose Nunez Diaz", "body"), "████ █████ ████");
+  assert.equal(new NameFinder(person(4, "José Núñez", "Jose", "Nunez"), []).mask("Jose\u0301 Nu\u0301n\u0303ez", "body").includes("N"), false);
+  const will = new NameFinder(person(5, "Will May", "Will", "May"), []);
+  assert.equal(will.mask("This will show what may help", "top"), "This will show what may help");
+  assert.equal(will.mask("Will, good start. You may revise.", "note"), "████, good start. You may revise.");
+});
+test("names: words the instructor hid are covered everywhere", () => {
+  const f = new NameFinder(ada, [ada], ["Countess of Byron"]);
+  assert.equal(f.mask("the countess of  Byron said", "body"), "the ████████ ██  █████ said");
+  f.setHidden([]);
+  assert.equal(f.mask("the Countess of Byron", "body"), "the Countess of Byron");
+});
+test("names: the opening is what stands before the first long paragraph", () => {
+  assert.equal(opening(["Title", "Ada", "x".repeat(200), "end"]), 2);
+  assert.equal(opening(["Title"]), 1);
 });

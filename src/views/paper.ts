@@ -13,6 +13,7 @@
 import { api, type Comment, type Mark, type Para, type Place } from "../api.ts";
 import { dialog, fail, h, status } from "../ui.ts";
 import { codeBeforeCaret, splice } from "../logic.ts";
+import { COVER, COVERED, opening, type NameFinder, type Where } from "../names.ts";
 import type { Pages } from "./pages.ts";
 
 export interface Sel { paragraph: number; start: number; end: number; quote: string }
@@ -29,6 +30,8 @@ export interface PaperOptions {
   onSelect(sel: Sel | null): void;
   /** The paper's own pages, to put the comments and edits on. Without them the paper's words are laid out instead. */
   pages?: Pages | null;
+  /** While names are hidden, finds the ones to cover. */
+  names?: NameFinder | null;
   /** How large to show the pages, as a share of the size that fits. */
   scale?(): number;
   /** Told whenever a comment or edit is added, changed or taken away. */
@@ -53,6 +56,14 @@ export interface Paper {
   fit(): void;
   /** Whether a comment or edit is being typed. */
   busy(): boolean;
+  /** A passage's words as they may be shown: with names covered while they are hidden. */
+  words(s: { paragraph: number; start: number; end: number; quote: string }): string;
+  /** Where a paragraph stands, for covering names in what is said about it. */
+  where(paragraph: number | null): Where;
+  /** Covers names again after the words to hide changed. */
+  rename(): void;
+  /** How many places are covered; null until the pages are laid out. */
+  hidden(): number | null;
   /** Stops listening and lets the pages go. */
   close(): void;
   /** How many comments and how many edits are on the paper. */
@@ -75,6 +86,28 @@ export function createPaper(o: PaperOptions): Paper {
   const root = pages ? pages.el : h("div", { class: "paper" });
   let popover: HTMLElement | null = null;
 
+  // ---------------------------------------------------------------- hidden names
+  const names = o.names ?? null;
+  const lead = opening(o.paragraphs.map((p) => p.text));
+  const where = (paragraph: number | null): Where => (paragraph === null || paragraph < lead ? "top" : "body");
+  /** The paragraphs as they are shown: the same length as the student's, so places in them are the same. */
+  let seen: string[] = [];
+  const maskAll = () => {
+    seen = o.paragraphs.map((p, i) => (names ? names.mask(p.text, where(i)) : p.text));
+  };
+  maskAll();
+  const words = (s: { paragraph: number; start: number; end: number; quote: string }) =>
+    names ? (seen[s.paragraph] === undefined ? names.mask(s.quote, "top") : chars(seen[s.paragraph]).slice(s.start, s.end).join("")) : s.quote;
+  /** What the instructor wrote, with names covered. */
+  const told = (t: string) => (names ? names.mask(t, "note") : t);
+  /** Text to show, with each covered name as a dark box that is read aloud as hidden. */
+  function shownText(t: string): Node[] {
+    if (!names || !t.includes(COVER)) return [document.createTextNode(t)];
+    return t.split(/(█+)/).filter(Boolean).flatMap((x): Node[] => x[0] === COVER
+      ? [h("span", { class: "sr-only", "data-x": "1" }, COVERED), h("span", { class: "name-block", "aria-hidden": "true" }, x)]
+      : [document.createTextNode(x)]);
+  }
+
   // ---------------------------------------------------------------- drawing
   function paraEl(p: Para, i: number): HTMLElement {
     const lvl = p.headingLevel && p.headingLevel <= 5 ? p.headingLevel + 1 : 0;
@@ -90,7 +123,7 @@ export function createPaper(o: PaperOptions): Paper {
 
   const isEdit = (m: Mark) => m.replacement !== null;
   const hasNote = (m: Mark) => m.note.trim() !== "";
-  const editName = (m: Mark) => (m.start === m.end ? `Inserted “${m.replacement}”` : m.replacement === "" ? `Deleted “${m.quote}”` : `Changed “${m.quote}” to “${m.replacement}”`);
+  const editName = (m: Mark) => (m.start === m.end ? `Inserted “${told(m.replacement ?? "")}”` : m.replacement === "" ? `Deleted “${words(m)}”` : `Changed “${words(m)}” to “${told(m.replacement ?? "")}”`);
   /** Makes the first piece of an edit the control that opens it. One edit at a time is in the Tab order. */
   function control(el: HTMLElement, m: Mark): HTMLElement {
     el.dataset.edit = String(m.id);
@@ -108,26 +141,26 @@ export function createPaper(o: PaperOptions): Paper {
     const out: Node[] = [];
     const begun = new Set<number>();
     const insEl = (m: Mark) => {
-      const el = h("ins", { class: "t-ins" + (hasNote(m) ? " c-span" : ""), "data-x": "1", "data-marks": String(m.id) }, h("span", { class: "sr-only" }, "[inserted: "), m.replacement ?? "", h("span", { class: "sr-only" }, "]"));
+      const el = h("ins", { class: "t-ins" + (hasNote(m) ? " c-span" : ""), "data-x": "1", "data-marks": String(m.id) }, h("span", { class: "sr-only" }, "[inserted: "), told(m.replacement ?? ""), h("span", { class: "sr-only" }, "]"));
       return m.start === m.end ? control(el, m) : el;
     };
     for (let k = 0; k < pts.length; k++) {
       const pos = pts[k];
       for (const m of ms) if (isEdit(m) && m.end === pos && m.end > m.start && m.replacement) out.push(insEl(m));
       for (const m of ms) if (isEdit(m) && m.start === pos && m.end === pos) out.push(insEl(m));
-      for (const m of ms) if (!isEdit(m) && m.start === pos && m.end === pos) out.push(h("span", { class: "c-point", "data-x": "1", "data-marks": String(m.id), title: m.note }, "▸"));
+      for (const m of ms) if (!isEdit(m) && m.start === pos && m.end === pos) out.push(h("span", { class: "c-point", "data-x": "1", "data-marks": String(m.id), title: told(m.note) }, "▸"));
       const next = pts[k + 1];
       if (next === undefined || next <= pos) continue;
-      let node: Node = document.createTextNode(cs.slice(pos, next).join(""));
+      let piece: Node[] = shownText(cs.slice(pos, next).join(""));
       const edit = ms.find((m) => isEdit(m) && m.start <= pos && m.end >= next && m.end > m.start);
       if (edit) {
-        const del = h("del", { class: "t-del", "data-marks": String(edit.id) }, h("span", { class: "sr-only", "data-x": "1" }, "[deleted: "), node, h("span", { class: "sr-only", "data-x": "1" }, "]"));
-        node = begun.has(edit.id!) ? del : control(del, edit);
+        const del = h("del", { class: "t-del", "data-marks": String(edit.id) }, h("span", { class: "sr-only", "data-x": "1" }, "[deleted: "), piece, h("span", { class: "sr-only", "data-x": "1" }, "]"));
+        piece = [begun.has(edit.id!) ? del : control(del, edit)];
         begun.add(edit.id!);
       }
       const cms = ms.filter((m) => hasNote(m) && m.start <= pos && m.end >= next && m.end > m.start);
-      if (cms.length) node = h("span", { class: "c-span", "data-marks": cms.map((m) => m.id).join(" ") }, node);
-      out.push(node);
+      if (cms.length) piece = [h("span", { class: "c-span", "data-marks": cms.map((m) => m.id).join(" ") }, piece)];
+      out.push(...piece);
     }
     el.replaceChildren(...out);
   }
@@ -137,14 +170,14 @@ export function createPaper(o: PaperOptions): Paper {
     const head = isEdit(m) && num ? `${kind}, comment ${num}` : kind;
     const change = isEdit(m)
       ? h("p", { class: "change" },
-        m.quote ? h("del", {}, h("span", { class: "sr-only" }, "Deleted: "), m.quote) : null,
+        m.quote ? h("del", {}, h("span", { class: "sr-only" }, "Deleted: "), words(m)) : null,
         m.quote && m.replacement ? " → " : null,
-        m.replacement ? h("ins", {}, h("span", { class: "sr-only" }, "Inserted: "), m.replacement) : null)
-      : m.quote ? h("p", { class: "quote" }, `“${shorten(m.quote)}”`) : h("p", { class: "quote" }, "At a point in the text");
+        m.replacement ? h("ins", {}, h("span", { class: "sr-only" }, "Inserted: "), told(m.replacement)) : null)
+      : m.quote ? h("p", { class: "quote" }, `“${shorten(words(m))}”`) : h("p", { class: "quote" }, "At a point in the text");
     const b = h("div", { class: "bubble" + (isEdit(m) ? " edit" : ""), id: `bubble-${m.id}`, tabindex: "-1", role: "group", "aria-label": `${head}, paragraph ${m.paragraph + 1}` },
       h("p", { class: "bubble-head" }, h("strong", {}, head)),
       change,
-      hasNote(m) ? h("p", { class: "note" }, m.note) : null,
+      hasNote(m) ? h("p", { class: "note" }, told(m.note)) : null,
       h("div", { class: "bubble-actions" },
         h("button", { type: "button", class: "small", onclick: () => changeMark(m) }, isEdit(m) ? "Change" : "Edit"),
         h("button", { type: "button", class: "small", onclick: () => remove(m) }, "Delete"),
@@ -168,7 +201,7 @@ export function createPaper(o: PaperOptions): Paper {
     else root.replaceChildren(...o.paragraphs.map((p, i) => {
       const el = paraEl(p, i);
       const ms = marks.filter((m) => m.paragraph === i);
-      fill(el, p.text, ms);
+      fill(el, seen[i], ms);
       return h("div", { class: "prow" }, el, h("div", { class: "bubbles" }, ms.filter(hasNote).map((m) => bubble(m, numbers.get(m.id!)))));
     }));
     const first = root.querySelector<HTMLElement>("[data-edit]");
@@ -235,7 +268,7 @@ export function createPaper(o: PaperOptions): Paper {
     if (pages) {
       const s = pages.selected();
       if (s === "apart") status("Select words within one paragraph to comment on them or change them.");
-      if (s === "outside") status("That is not part of the paper's text (a page header or number, say), so it cannot be marked.");
+      if (s === "outside") status("That is not part of the paper's text (a page header or number, say), so it cannot be marked." + (names ? " Hide this works on it." : ""));
       if (!s || typeof s === "string") return null;
       return { ...s, quote: chars(o.paragraphs[s.paragraph].text).slice(s.start, s.end).join("") };
     }
@@ -332,13 +365,14 @@ export function createPaper(o: PaperOptions): Paper {
   /** Opens the box under the passage. `kind` edit: one line, the new text. `kind` comment: the comment, with slash codes. */
   function openBox(kind: "edit" | "comment", s: Sel, initial: string, existing: Mark | null): void {
     closePopover();
+    if (kind === "edit" && !existing && words(s).includes(COVER)) return status("Part of that is a hidden name, so it cannot be edited now. You can comment on it, or show names first.");
     const back = () => {
       closePopover();
       const from = existing && root.querySelector<HTMLElement>(`[data-edit="${existing.id}"]`);
       if (from) from.focus({ preventScroll: true });
       else paraFocus(s.paragraph);
     };
-    const what = s.start === s.end ? "at this point" : `“${shorten(s.quote, 40)}”`;
+    const what = s.start === s.end ? "at this point" : `“${shorten(words(s), 40)}”`;
     const label = kind === "edit" ? (s.start === s.end ? "Insert at this point" : `Replace ${what} with`) : `Comment on ${what}`;
     const input = kind === "edit" ? h("input", { type: "text", id: "paper-input" }) : h("textarea", { rows: 4, id: "paper-input" });
     input.value = initial;
@@ -416,7 +450,7 @@ export function createPaper(o: PaperOptions): Paper {
 
   /** Without a selection (keyboard use), asks which paragraph and which words. */
   async function askPassage(): Promise<Sel | null> {
-    const pick = h("select", { id: "passage-para" }, o.paragraphs.map((p, i) => h("option", { value: String(i) }, `${i + 1}. ${shorten(p.text, 70)}`)));
+    const pick = h("select", { id: "passage-para" }, seen.map((text, i) => h("option", { value: String(i) }, `${i + 1}. ${shorten(text, 70)}`)));
     const words = h("input", { type: "text", id: "passage-words" });
     let found: Sel | null = null;
     await dialog("Which words?", h("div", {},
@@ -459,7 +493,7 @@ export function createPaper(o: PaperOptions): Paper {
     if (!s || e.ctrlKey || e.altKey || e.metaKey) return;
     if ((e.key === "Delete" || e.key === "Backspace") && s.end > s.start) {
       e.preventDefault();
-      save({ ...blank(s), replacement: "" }, true).then(() => status(`Deleted “${shorten(s.quote)}”, as a tracked change. Ctrl+Z takes it back.`), fail);
+      save({ ...blank(s), replacement: "" }, true).then(() => status(`Deleted “${shorten(words(s))}”, as a tracked change. Ctrl+Z takes it back.`), fail);
       return;
     }
     // A typed character starts an edit: it replaces the selected words, or is inserted at the point clicked. Space only with words selected.
@@ -519,7 +553,7 @@ export function createPaper(o: PaperOptions): Paper {
       if (!s) return false;
       try {
         await save({ ...blank(s), note: c.text, commentId: c.id }, true);
-        status(`Put ${c.code ? "/" + c.code : c.title ? `“${c.title}”` : "the comment"} on “${shorten(s.quote || "the paper")}”.`);
+        status(`Put ${c.code ? "/" + c.code : c.title ? `“${c.title}”` : "the comment"} on “${shorten(words(s) || "the paper")}”.`);
         return true;
       } catch (e) {
         fail(e);
@@ -553,6 +587,14 @@ export function createPaper(o: PaperOptions): Paper {
     places: () => (pages ? pages.places(marks) : null),
     fit: refit,
     busy: () => popover !== null,
+    words,
+    where,
+    rename() {
+      maskAll();
+      pages?.cover();
+      draw();
+    },
+    hidden: () => (pages ? pages.covered() : seen.reduce((n, t) => n + (t.match(/█+(\s+█+)*/g)?.length ?? 0), 0)),
     close() {
       off.abort();
       resized.disconnect();

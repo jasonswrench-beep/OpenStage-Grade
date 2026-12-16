@@ -9,6 +9,7 @@ import * as pdfjs from "pdfjs-dist/legacy/build/pdf.mjs";
 import workerUrl from "pdfjs-dist/legacy/build/pdf.worker.min.mjs?url";
 import type { Mark, Para, Place } from "../api.ts";
 import { align, letters, type Letter } from "../match.ts";
+import { COVERED, isUpper, opening, type Glyph, type NameFinder, type Where } from "../names.ts";
 import { h } from "../ui.ts";
 
 pdfjs.GlobalWorkerOptions.workerSrc = workerUrl;
@@ -29,6 +30,8 @@ interface Page {
   under: HTMLElement;
   over: HTMLElement;
   margin: HTMLElement;
+  /** The boxes over hidden names. */
+  covers: HTMLElement;
   /** The scale the page was last drawn at; 0 when it has not been drawn. */
   drawn: number;
   seen: boolean;
@@ -47,6 +50,10 @@ export interface Pages {
   rect(s: Spot): DOMRect | null;
   /** Where each mark stands, for the graded PDF. */
   places(marks: Mark[]): Place[];
+  /** Covers the names the finder gives, again after it changed. Returns how many places were covered. */
+  cover(): number;
+  /** How many places are covered now; null before the pages are first fitted. */
+  covered(): number | null;
   /** Fits the pages to the room there is. */
   fit(scale: number): void;
   /** The marks under a point in the window. */
@@ -54,7 +61,7 @@ export interface Pages {
   close(): void;
 }
 
-export async function openPages(data: ArrayBuffer, paragraphs: Para[]): Promise<Pages> {
+export async function openPages(data: ArrayBuffer, paragraphs: Para[], names: NameFinder | null = null): Promise<Pages> {
   const task = pdfjs.getDocument({ data: new Uint8Array(data), isEvalSupported: false, useWasm: false, enableXfa: false } as Parameters<typeof pdfjs.getDocument>[0]);
   const doc = await task.promise;
   const el = h("div", { class: "pages" });
@@ -71,10 +78,11 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[]): Promise<
     const under = h("div", { class: "page-marks" });
     const text = h("div", { class: "textLayer" });
     const over = h("div", { class: "page-marks over" });
-    const sheet = h("div", { class: "sheet", role: "group", "aria-label": `Page ${i + 1} of ${doc.numPages}` }, canvas, under, text, over);
+    const covers = h("div", { class: "page-marks", "aria-hidden": "true" });
+    const sheet = h("div", { class: "sheet", role: "group", "aria-label": `Page ${i + 1} of ${doc.numPages}` }, canvas, under, text, over, covers);
     const margin = h("div", { class: "page-margin" });
     const row = h("div", { class: "page-row" }, sheet, margin);
-    const p: Page = { page, width: view.width, height: view.height, row, sheet, canvas, under, over, margin, drawn: 0, seen: false };
+    const p: Page = { page, width: view.width, height: view.height, row, sheet, canvas, under, over, margin, covers, drawn: 0, seen: false };
     const layer = new pdfjs.TextLayer({ textContentSource: await page.getTextContent(), container: text, viewport: view });
     await layer.render();
     layer.textDivs.forEach((div) => {
@@ -139,9 +147,9 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[]): Promise<
     const l = shown[onPage[before]];
     return { piece: l.piece, at: l.end, after: true };
   }
-  function boxes(s: Spot): Box[] {
-    const out: Box[] = [];
-    const add = (piece: number, r: DOMRect, thin = false) => {
+  /** Adds the place of some words to `out`, as a share of their page. */
+  function adder(out: Box[]) {
+    return (piece: number, r: DOMRect, thin = false) => {
       const page = pieces[piece].page;
       const p = pages[page];
       const b = p.sheet.getBoundingClientRect();
@@ -156,6 +164,10 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[]): Promise<
         last.h = bottom - last.y;
       } else out.push(box);
     };
+  }
+  function boxes(s: Spot): Box[] {
+    const out: Box[] = [];
+    const add = adder(out);
     if (s.start === s.end) {
       const at = point(s);
       if (!at) return out;
@@ -169,6 +181,70 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[]): Promise<
       for (const x of r ? r.getClientRects() : []) add(run.piece, x);
     }
     return out;
+  }
+
+  // ---------------------------------------------------------------- covering names
+  const lead = opening(paragraphs.map((p) => p.text));
+  let covered: number | null = null;
+  /** Puts a box over each name on the pages, page headers included, and gives screen readers the line without it. The page under the box
+   * is as it was handed in. */
+  function cover(): number {
+    for (const p of pages) p.covers.replaceChildren();
+    el.querySelectorAll(".name-stand-in").forEach((x) => x.remove());
+    for (const p of pieces) p.el.removeAttribute("aria-hidden");
+    if (!names) return (covered = 0);
+    // The top and bottom of a page are its header and footer. Elsewhere, words before the body are the title page.
+    const edge = pieces.map((p) => {
+      const s = pages[p.page].sheet.getBoundingClientRect();
+      const r = p.el.getBoundingClientRect();
+      const y = (r.top + r.height / 2 - s.top) / s.height;
+      return y < 0.085 || y > 0.93;
+    });
+    const texts = pieces.map((p) => p.el.textContent ?? "");
+    const g = shown.map((l, q): Glyph => {
+      const before = shown[q - 1];
+      const own_ = inPaper[q] >= 0 ? own[inPaper[q]].paragraph : -1;
+      const top = edge[l.piece] || (own_ >= 0 ? own_ < lead : pieces[l.piece].page === 0);
+      return { c: l.c, loose: !before || before.piece !== l.piece || (l.start !== before.end && l.start !== before.start), upper: isUpper(texts[l.piece][l.start] ?? ""), where: (top ? "top" : "body") as Where };
+    });
+    const hide = new Uint8Array(shown.length);
+    const found = names.find(g);
+    for (const [a, b] of found) hide.fill(1, a, b);
+    let n = found.length;
+    for (let i = 0; i < lead; i++) {
+      const line = names.authorLine(paragraphs[i].text);
+      if (!line) continue;
+      let fresh = false;
+      for (let p = starts[i]; p < starts[i + 1]; p++) {
+        if (own[p].start < line[0] || own[p].end > line[1] || onPage[p] < 0) continue;
+        fresh ||= !hide[onPage[p]];
+        hide[onPage[p]] = 1;
+      }
+      if (fresh) n++;
+    }
+    pieces.forEach((piece, i) => {
+      let said = "";
+      let at = 0;
+      const out: Box[] = [];
+      const add = adder(out);
+      for (let q = piece.first; q < piece.last; q++) {
+        if (!hide[q]) continue;
+        const from = shown[q].start;
+        while (q + 1 < piece.last && hide[q + 1]) q++;
+        const to = shown[q].end;
+        for (const r of over(i, from, to)?.getClientRects() ?? []) add(i, r);
+        said += texts[i].slice(at, from) + COVERED;
+        at = to;
+      }
+      if (!out.length) return;
+      for (const b of out) {
+        // A little larger than the letters, whose shapes can reach past the space they are given.
+        pages[b.page].covers.append(box("div", "name-cover", { ...b, x: b.x - 0.003, w: b.w + 0.006, y: b.y - b.h * 0.04, h: b.h * 1.14 }));
+      }
+      piece.el.setAttribute("aria-hidden", "true");
+      piece.el.after(h("span", { class: "sr-only name-stand-in" }, said + texts[i].slice(at)));
+    });
+    return (covered = n);
   }
 
   // ---------------------------------------------------------------- drawing
@@ -234,6 +310,8 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[]): Promise<
       p.sheet.style.setProperty("--total-scale-factor", String(scale));
       if (p.seen) void paint(p);
     }
+    // Before any page is drawn: a page is painted only after this has run.
+    if (covered === null) cover();
     settle();
   }
 
@@ -364,6 +442,8 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[]): Promise<
       // A passage that runs over the page has a place on each.
       return [...new Set(spots.map((b) => b.page))].map((page) => ({ markId: m.id!, page, boxes: spots.filter((b) => b.page === page).map((b) => [b.x, b.y, b.w, b.h] as [number, number, number, number]) }));
     }),
+    cover: () => (width ? cover() : 0),
+    covered: () => covered,
     fit(reading) {
       const first = !width;
       fit(reading);

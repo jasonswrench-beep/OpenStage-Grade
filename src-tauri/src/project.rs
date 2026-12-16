@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 13;
+pub const FORMAT_VERSION: i32 = 14;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -164,6 +164,9 @@ CREATE INDEX comments_assignment ON comments(assignment_id) WHERE assignment_id 
 /// are annotated bibliographies.
 const MIGRATE_13: &str = "ALTER TABLE assignments ADD COLUMN checks_off TEXT NOT NULL DEFAULT ''; ALTER TABLE assignments ADD COLUMN annotated INTEGER NOT NULL DEFAULT 0;";
 
+/// Format 14: words the instructor chose to cover on a paper while names are hidden. They are usually names, so a locked course seals them.
+const MIGRATE_14: &str = "CREATE TABLE hidden_words (id INTEGER PRIMARY KEY, work_file_id INTEGER NOT NULL REFERENCES work_files(id) ON DELETE CASCADE, words TEXT NOT NULL); CREATE INDEX hidden_words_work ON hidden_words(work_file_id);";
+
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
 /// Chicago and Turabian each have two citation systems: notes and bibliography ("chicago18", "turabian10") and author-date ("…ad").
@@ -171,7 +174,7 @@ pub const STYLES: [&str; 8] = ["apa7", "apa7pro", "mla9", "chicago18", "chicago1
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11), (12, MIGRATE_12), (13, MIGRATE_13)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11), (12, MIGRATE_12), (13, MIGRATE_13), (14, MIGRATE_14)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -433,6 +436,10 @@ impl Project {
             };
             marks.push((id, self.get("marks.quote", q)?, self.get("marks.note", n)?, rep));
         }
+        let mut hidden = Vec::new();
+        for (id, w, _) in texts("SELECT id, words, '' FROM hidden_words")? {
+            hidden.push((id, self.get("hidden_words.words", w)?));
+        }
 
         // New copies of the files first, so a failure part-way leaves the course as it was.
         let old_cipher = std::mem::replace(&mut self.cipher, to);
@@ -497,6 +504,9 @@ impl Project {
                     self.conn
                         .execute("UPDATE marks SET quote = ?1, note = ?2, replacement = ?3 WHERE id = ?4", params![self.put("marks.quote", q)?, self.put("marks.note", n)?, rep, id])
                         .map_err(err)?;
+                }
+                for (id, w) in &hidden {
+                    self.conn.execute("UPDATE hidden_words SET words = ?1 WHERE id = ?2", params![self.put("hidden_words.words", w)?, id]).map_err(err)?;
                 }
                 match kb {
                     Some(kb) => self
@@ -1434,6 +1444,33 @@ impl Project {
     pub fn mark_delete(&self, id: i64) -> Result<()> {
         self.conn.execute("DELETE FROM marks WHERE id = ?1", params![id]).map_err(err)?;
         Ok(())
+    }
+
+    /// The words the instructor chose to cover on a paper while names are hidden, oldest first.
+    pub fn hidden_words(&self, work_file_id: i64) -> Result<Vec<String>> {
+        let mut st = self.conn.prepare("SELECT words FROM hidden_words WHERE work_file_id = ?1 ORDER BY id").map_err(err)?;
+        let raw: Vec<String> = st.query_map(params![work_file_id], |r| r.get(0)).map_err(err)?.collect::<std::result::Result<_, _>>().map_err(err)?;
+        raw.into_iter().map(|w| self.get("hidden_words.words", w)).collect()
+    }
+
+    pub fn hidden_words_add(&self, work_file_id: i64, words: &str) -> Result<Vec<String>> {
+        let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !words.chars().any(char::is_alphanumeric) {
+            return Err("Select or type the words to hide first.".into());
+        }
+        if words.chars().count() > 200 {
+            return Err("That is too long to hide. Select just the name.".into());
+        }
+        self.conn
+            .execute("INSERT INTO hidden_words(work_file_id, words) VALUES (?1, ?2)", params![work_file_id, self.put("hidden_words.words", &words)?])
+            .map_err(err)?;
+        self.hidden_words(work_file_id)
+    }
+
+    /// Takes back the words hidden last.
+    pub fn hidden_words_undo(&self, work_file_id: i64) -> Result<Vec<String>> {
+        self.conn.execute("DELETE FROM hidden_words WHERE id = (SELECT MAX(id) FROM hidden_words WHERE work_file_id = ?1)", params![work_file_id]).map_err(err)?;
+        self.hidden_words(work_file_id)
     }
 
     pub fn work_remove(&self, id: i64) -> Result<()> {
@@ -2857,7 +2894,9 @@ mod tests {
         let s = p.student_save(&Student { first_name: "Zebulon".into(), last_name: "Quizzically".into(), sis_id: "778899".into(), email: "zq@example.edu".into(), ..Default::default() }).unwrap();
         let src = d.path().join("quizzically-paper.txt");
         std::fs::write(&src, "Thesis: owls are underrated.").unwrap();
-        p.work_add(a.id, s, &src).unwrap();
+        let w1 = p.work_add(a.id, s, &src).unwrap();
+        p.hidden_words_add(w1.id, " Zeb \n Quizzo ").unwrap();
+        assert!(p.hidden_words_add(w1.id, " - ").is_err());
         let cid = r.criteria[1].id.unwrap();
         p.grade_set_comment(a.id, s, cid, 0, "Nice work, Zebulon.").unwrap();
         p.grade_set_additional(a.id, s, "See me, Quizzically.").unwrap();
@@ -2874,9 +2913,10 @@ mod tests {
         assert!(!w2.path.contains("xenakis"));
         assert_eq!(p.work_bytes(&w2).unwrap(), b"Owls again.");
         assert_eq!(p.student_list().unwrap()[0].name, "Zebulon Quizzically");
+        assert_eq!(p.hidden_words_add(w1.id, "Zebbie").unwrap(), ["Zeb Quizzo", "Zebbie"]);
         drop(p);
         assert!(Project::is_locked_at(&dir).unwrap());
-        let needles = ["Zebulon", "Quizzically", "778899", "zq@example", "owls are", "Xenakis", "112233", "Owls again", "See me"];
+        let needles = ["Zebulon", "Quizzically", "778899", "zq@example", "owls are", "Xenakis", "112233", "Owls again", "See me", "Quizzo", "Zebbie"];
         assert_absent(&dir, &needles);
 
         assert_eq!(Project::open(&dir).err().unwrap(), crypto::NEEDS_PASSPHRASE);
@@ -2899,6 +2939,7 @@ mod tests {
         assert!(!p.is_locked());
         let w = p.work_list(a.id).unwrap();
         assert!(w[0].path.ends_with("quizzically-paper.txt"));
+        assert_eq!(p.hidden_words_undo(w[0].id).unwrap(), ["Zeb Quizzo"]);
         assert_eq!(std::fs::read(&w[0].path).unwrap(), b"Thesis: owls are underrated.");
         assert_eq!(p.grade_get(a.id, s).unwrap().additional, "See me, Quizzically.");
     }

@@ -34,6 +34,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         mark_list,
         mark_save,
         mark_delete,
+        hidden_words,
+        hidden_words_add,
+        hidden_words_undo,
         comment_palette_map,
         comment_catalog_restore,
         comment_catalog_keep,
@@ -640,6 +643,21 @@ pub fn mark_check_and_save(p: &Project, mark: &Mark) -> Result<Mark> {
 #[tauri::command]
 fn mark_delete(state: State<AppState>, id: i64) -> Result<()> {
     with(&state, |p| p.mark_delete(id))
+}
+
+#[tauri::command]
+fn hidden_words(state: State<AppState>, work_id: i64) -> Result<Vec<String>> {
+    with(&state, |p| p.hidden_words(work_id))
+}
+
+#[tauri::command]
+fn hidden_words_add(state: State<AppState>, work_id: i64, words: String) -> Result<Vec<String>> {
+    with(&state, |p| p.hidden_words_add(work_id, &words))
+}
+
+#[tauri::command]
+fn hidden_words_undo(state: State<AppState>, work_id: i64) -> Result<Vec<String>> {
+    with(&state, |p| p.hidden_words_undo(work_id))
 }
 
 /// The view of one work file, read through the course's lock if it has one.

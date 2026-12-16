@@ -174,6 +174,10 @@ export const api = {
   markList: (workId: number) => invoke<Mark[]>("mark_list", { workId }),
   markSave: (mark: Mark) => invoke<Mark>("mark_save", { mark }),
   markDelete: (id: number) => invoke<void>("mark_delete", { id }),
+  /** The words the instructor chose to cover on a paper while names are hidden. */
+  hiddenWords: (workId: number) => invoke<string[]>("hidden_words", { workId }),
+  hiddenWordsAdd: (workId: number, words: string) => invoke<string[]>("hidden_words_add", { workId, words }),
+  hiddenWordsUndo: (workId: number) => invoke<string[]>("hidden_words_undo", { workId }),
 
   gradeGet: (assignmentId: number, studentId: number) => invoke<GradeSheet>("grade_get", { assignmentId, studentId }),
   gradeSetScore: (assignmentId: number, studentId: number, criterionId: number, subrowId: number, levelId: number | null, score: Milli | null) =>

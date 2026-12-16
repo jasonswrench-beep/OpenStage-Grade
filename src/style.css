@@ -399,6 +399,11 @@ html.large-text .grade-score { margin-left: 0; }
 .textLayer ::selection { background: #1554c059; color: transparent; }
 .textLayer br::selection { background: transparent; }
 .paper-tools { display: inline-flex; gap: 0.4rem; }
+/* Hidden names: a box over the page, or over the letters where the paper is shown as words. */
+.name-tools { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; font-size: 0.9rem; }
+.page-marks > .name-cover { background: #1b1b1b; border: 1px solid #1b1b1b; border-radius: 2px; forced-color-adjust: none; }
+.name-block { color: var(--text); background: var(--text); border-radius: 2px; user-select: text; }
+.name-stand-in { user-select: none; }
 .paper-tools button[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); font-weight: 600; text-decoration: underline; }
 .on-paper { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; font-weight: 600; }
 .reader-end button { margin-right: 0.75rem; }

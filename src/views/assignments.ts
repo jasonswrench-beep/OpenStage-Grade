@@ -153,7 +153,7 @@ function settingsSection(a: Assignment, rubrics: RubricSummary[]): HTMLElement {
       h("label", { class: "check" }, apaAbstract, " Students must include an abstract"),
       h("label", { class: "check" }, apaRunningHead, " Students must include a running head"),
     ] : null,
-    h("label", { class: "check" }, blind, " Blind grading: show a code in place of each student's name while grading (exports still use real names)"),
+    h("label", { class: "check" }, blind, " Hide names: show a code in place of each student's name while grading, and cover names where found on the papers (files and exports keep real names)"),
     h("label", { class: "check" }, dual, " Dual scoring: record a strict read and a liberal read of every row, side by side"),
     a.dual ? h("div", { class: "grid-form" }, field("Gradebook uses", dualUse, "For each student you can still choose the other read, or type a final score.")) : null,
     h("button", {

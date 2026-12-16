@@ -6,8 +6,9 @@
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type Mark, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
 import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
+import { COVER, NameFinder } from "../names.ts";
 import { go } from "../state.ts";
-import { fail, field, flushSaves, h, icon, pickSave, queued, status } from "../ui.ts";
+import { dialog, fail, field, flushSaves, h, icon, pickSave, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
 import { openPages, type Pages } from "./pages.ts";
 import { createPaper, type Paper, type Sel } from "./paper.ts";
@@ -85,6 +86,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   // Blind grading: each student appears as a code, in code order, and file names (which often hold names) are hidden.
   const code = new Map(codes.map((c) => [c.studentId, c.code]));
   const students = a.blind ? students0.map((s) => ({ ...s, name: code.get(s.id!) ?? "S-????" })).sort((x, y) => x.name.localeCompare(y.name)) : students0;
+  /** While names are hidden: finds them on the paper and in what is said about it, so they can be covered. */
+  const names = a.blind ? new NameFinder(students0.find((s) => s.id === studentId)!, students0) : null;
+  const hideIn = (t: string) => (names ? names.mask(t, "note") : t);
+  /** An error can name the student's file. */
+  const problemText = (e: unknown) => (names ? names.mask(String(e), "top") : String(e));
   const fileLabel = (w: WorkFile, i: number) => (a.blind ? `Work file ${i + 1}` : w.originalName);
   /** The course's copy of a built-in comment, by catalog ID (any case). */
   const byCatalogId = (id: string) => library.find((c) => c.catalogId?.toLowerCase() === id.toLowerCase()) ?? null;
@@ -384,7 +390,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   }
   function insertComment(lib: Comment, item: HTMLElement | null = null): void {
     if (toPaper && paper) {
-      const on = toPaper.quote;
+      const on = paper.words(toPaper);
       void paper.commentWith(lib).then((ok) => {
         drawTarget();
         if (!ok) return;
@@ -455,7 +461,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     );
   /** Says where a chosen comment will go: the selected words on the paper, or a comment box. */
   function drawTarget(): void {
-    const where = toPaper ? `the selected words “${toPaper.quote.length > 50 ? toPaper.quote.slice(0, 50) + "…" : toPaper.quote}”` : boxName(target ?? additional);
+    const on = toPaper ? paper?.words(toPaper) ?? "" : "";
+    const where = toPaper ? `the selected words “${on.length > 50 ? on.slice(0, 50) + "…" : on}”` : boxName(target ?? additional);
     for (const line of targetLines) {
       line.firstChild!.textContent = toPaper ? "Goes on the paper: " : "Inserts into: ";
       line.querySelector("strong")!.textContent = where;
@@ -576,8 +583,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       h("summary", {}, `About the whole paper: ${s(said, "rubric comment")}${note ? " and a note to the student" : ""}`),
       h("dl", {}, told.flatMap((x) => [
         h("dt", {}, x.label, " ", h("strong", {}, [x.level, x.score !== null ? `${formatMilli(x.score)} of ${formatMilli(x.max)}` : "not scored"].filter(Boolean).join(", "))),
-        x.text.trim() ? h("dd", {}, x.text) : null,
-      ]), note ? [h("dt", {}, "Note to the student"), h("dd", {}, additional.value)] : null),
+        x.text.trim() ? h("dd", {}, hideIn(x.text)) : null,
+      ]), note ? [h("dt", {}, "Note to the student"), h("dd", {}, hideIn(additional.value))] : null),
       h("div", { class: "button-row" },
         h("button", { type: "button", class: "small", onclick: () => setTool("rubric") }, "Change rubric comments"),
         h("button", { type: "button", class: "small", onclick: () => reveal(additional) }, "Change the note")),
@@ -590,8 +597,80 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       any ? h("button", { type: "button", class: "small", onclick: () => step(-1) }, "Previous comment") : "",
       any ? h("button", { type: "button", class: "small", onclick: () => step(1) }, "Next comment") : "",
     );
+    drawNames();
   }
   const step = (by: 1 | -1) => paper?.step(by);
+
+  // ------------------------------------------------------------------ hiding names
+  const nameCount = h("span", { "aria-live": "polite" });
+  const undoHide = h("button", { type: "button", class: "small", hidden: true, title: "Show again the words you hid last with Hide this", onclick: () => void setHidden(api.hiddenWordsUndo, "Showing the words you hid last.") }, "Undo Hide this");
+  const hideThis = h("button", { type: "button", class: "small", title: "Cover the selected words everywhere on this paper", onclick: () => void askHide().catch(fail) }, "Hide this");
+  const nameTools = h("span", { class: "name-tools", hidden: true, role: "group", "aria-label": "Hidden names" }, nameCount, hideThis, undoHide);
+  function drawNames(): void {
+    if (!names) return;
+    nameTools.hidden = !currentWork;
+    hideThis.hidden = !paper;
+    const n = paper ? paper.hidden() : 0;
+    // The pages are not laid out yet; this runs again when they are.
+    if (n === null) return;
+    const said = !paper
+      ? "Names cannot be found in this kind of file, so it may show or say one."
+      : n ? `Names hidden where found (${n} place${n === 1 ? "" : "s"}). Pictures are not checked.` : "No name was found on this paper, so one may still show. Pictures are not checked.";
+    if (nameCount.textContent !== said) nameCount.textContent = said;
+  }
+  async function setHidden(change: (workId: number) => Promise<string[]>, said: string): Promise<void> {
+    const w = currentWork;
+    if (!w || !names) return;
+    try {
+      const list = await change(w.id);
+      if (currentWork?.id !== w.id) return;
+      names.setHidden(list);
+      undoHide.hidden = !list.length;
+      paper?.rename();
+      drawOverall();
+      status(said);
+      if (undoHide.hidden && document.activeElement === document.body) hideThis.focus();
+    } catch (e) {
+      fail(e);
+    }
+  }
+  /** Hides the words selected on the paper, or asks for them when none are. */
+  async function askHide(): Promise<void> {
+    const s = getSelection();
+    const picked = s?.rangeCount && viewer.contains(s.getRangeAt(0).commonAncestorContainer) && !document.activeElement?.closest(".popover") ? s.toString().trim() : "";
+    if (picked.includes(COVER)) return status("Those words are hidden already.");
+    const hide = async (t: string) => {
+      const list = await api.hiddenWordsAdd(currentWork!.id, t);
+      await setHidden(async () => list, "Hidden everywhere on this paper. Undo Hide this shows it again.");
+    };
+    if (picked) {
+      s!.removeAllRanges();
+      return hide(picked);
+    }
+    const box = h("input", { type: "text" });
+    await dialog("Hide which words?", field("Words to cover everywhere on this paper", box, "You can also select the words on the paper first, then choose Hide this."), [
+      { label: "Hide", primary: true, run: () => hide(box.value) },
+      { label: "Cancel", run: () => undefined },
+    ]);
+  }
+  /** Hides or shows names for the whole assignment: codes in place of names, and names covered on the papers. */
+  async function setNames(hide: boolean): Promise<void> {
+    await flushSaves();
+    const now = (await api.assignmentList()).find((x) => x.id === assignmentId);
+    if (!now) return;
+    await api.assignmentUpdate({ ...now, blind: hide });
+    await go({ view: "grade", assignmentId, studentId });
+    document.querySelector<HTMLElement>(".name-toggle")?.focus();
+    status(hide ? "Names are hidden where found, for every student in this assignment. The files, and the feedback you return, keep them." : "Names are showing.");
+  }
+  const nameToggle = h("button", { type: "button", class: "name-toggle", title: a.blind ? "Show students' names again" : "Show a code in place of each name, and cover names on the papers", onclick: () => {
+    if (!a.blind) return void setNames(true).catch(fail);
+    let show = false;
+    void dialog("Show student names?", h("p", {}, "Names will show again for every student in this assignment, on this screen and on their papers."), [
+      { label: "Show names", primary: true, run: () => { show = true; } },
+      { label: "Keep them hidden", run: () => undefined },
+    ]).then(() => (show ? setNames(false) : undefined)).catch(fail);
+  } }, a.blind ? "Show names" : "Hide names");
   function openPaper(w: WorkFile, paragraphs: Para[], marks: Mark[], pages: Pages | null = null): Paper {
     return createPaper({
       workId: w.id,
@@ -599,6 +678,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       marks,
       viewer,
       pages,
+      names,
       scale: () => readingScale,
       findCode: (code) => library.find((c) => c.code.toLowerCase() === code) ?? byCatalogId(code) ?? forFinding(code),
       onSelect: (sel) => {
@@ -606,7 +686,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         drawTarget();
       },
       onChange: () => {
-        if (currentWork?.id === w.id && paper) drawOverall();
+        if (currentWork?.id !== w.id || !paper) return;
+        drawOverall();
       },
     });
   }
@@ -620,6 +701,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     pageTools.hidden = true;
     onPaper.hidden = true;
     pageView = null;
+    nameTools.hidden = true;
     pagesReady = Promise.resolve();
     findings = null;
     grammarFor = null;
@@ -639,6 +721,12 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       return;
     }
     try {
+      if (names) {
+        const hidden = await api.hiddenWords(w.id);
+        if (currentWork?.id !== w.id) return;
+        names.setHidden(hidden);
+        undoHide.hidden = !hidden.length;
+      }
       currentView = await api.workView(w.id);
       const v = currentView;
       if (v.kind === "text") {
@@ -697,16 +785,17 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
           paragraphs = await api.workText(w.id);
         } catch (e) {
           // A scan has no words to comment on; its pages are still shown.
-          scan = String(e);
+          scan = problemText(e);
         }
         if (currentWork?.id !== w.id) return;
         pagesReady = showPages(w, paragraphs, holder, note, scan);
         await pagesReady;
-      } else viewer.replaceChildren(h("p", { class: "notice" }, v.kind === "unsupported" ? v.message : "This file cannot be shown here."));
+      } else viewer.replaceChildren(h("p", { class: "notice" }, v.kind === "unsupported" ? problemText(v.message) : "This file cannot be shown here."));
     } catch (e) {
-      viewer.replaceChildren(h("p", { class: "notice" }, String(e)));
+      viewer.replaceChildren(h("p", { class: "notice" }, problemText(e)));
     } finally {
       saveGraded.hidden = !readable();
+      if (currentWork?.id === w.id) drawNames();
     }
   }
 
@@ -722,7 +811,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       while (here() && paper?.busy()) await new Promise((r) => setTimeout(r, 400));
       const marks = await api.markList(w.id);
       if (!here()) return;
-      const pages = asWords ? null : await openPages(data!.slice(0), paragraphs);
+      const pages = asWords ? null : await openPages(data!.slice(0), paragraphs, names);
       if (!here()) return pages?.close();
       paper?.close();
       toPaper = null;
@@ -757,7 +846,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       }
       note.hidden = false;
       note.className = "notice";
-      note.textContent = `${String(e).replace(/^Error: /, "")} The paper's words are shown instead, without its fonts, spacing and page layout. Open the file in its own program to judge its formatting.`;
+      note.textContent = `${problemText(e).replace(/^Error: /, "")} The paper's words are shown instead, without its fonts, spacing and page layout. Open the file in its own program to judge its formatting.`;
     }
   }
 
@@ -786,12 +875,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     const word = { error: "Error", warning: "Check", note: "Note" } as const;
     return h("ol", { class: "findings" }, items.map((f) => {
       const pc = forFinding(f.palette_code);
+      const message = names ? names.mask(f.message, paper?.where(f.paragraph) ?? "top") : f.message;
       return h("li", { class: `sev-${f.severity}` },
         h("span", { class: "sev" }, word[f.severity] + ": "),
         // A finding about the whole paper (its page header, a missing abstract) has no passage to show.
-        f.paragraph === null ? h("span", {}, f.message + " ") : h("button", { type: "button", class: "link", "aria-label": `${f.message} Show in the work`, onclick: () => highlight(f) }, f.message),
+        f.paragraph === null ? h("span", {}, message + " ") : h("button", { type: "button", class: "link", "aria-label": `${message} Show in the work`, onclick: () => highlight(f) }, message),
         pc
-          ? h("button", { type: "button", class: "small", "aria-label": `Insert the comment ${pc.title} for: ${f.message}`, onclick: () => insertComment(pc) }, `Insert ${pc.catalogId ?? "comment"}`)
+          ? h("button", { type: "button", class: "small", "aria-label": `Insert the comment ${pc.title} for: ${message}`, onclick: () => insertComment(pc) }, `Insert ${pc.catalogId ?? "comment"}`)
           : h("span", { class: "hint" }, " For your review: no checked comment for students yet."),
       );
     }));
@@ -946,7 +1036,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       // A check of the course's own names its comment; the others name a built-in Grammar comment.
       const lib = s.commentId !== null ? library.find((c) => c.id === s.commentId) ?? null : s.catalogId ? byCatalogId(s.catalogId) : null;
       const name = lib ? lib.catalogId ?? (lib.code ? "/" + lib.code : "") : "";
-      const about = short(s.quote.trim() || "a space");
+      const quote = paper ? paper.words(s) : hideIn(s.quote);
+      const about = short(quote.trim() || "a space");
       let busy = false;
       const act = (f: () => Promise<string>) => async () => {
         if (busy) return;
@@ -963,10 +1054,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       };
       const fix = s.fix;
       // An inserted comma is shown with the word it follows.
-      const becomes = fix && (fix.start === fix.end ? s.quote + fix.replacement : fix.replacement);
+      const becomes = fix && (fix.start === fix.end ? quote + hideIn(fix.replacement) : hideIn(fix.replacement));
       const li = h("li", {},
         h("button", { type: "button", class: "link", "aria-label": `“${about}” in paragraph ${s.paragraph + 1}. Show in the work`, onclick: () => highlight({ ...s, severity: "note", palette_code: null }) }, `“${about}”`),
-        " ", s.message,
+        " ", hideIn(s.message),
         becomes?.trim() ? h("span", { class: "change" }, " Suggested: ", h("strong", {}, short(becomes))) : "",
         h("div", { class: "button-row" },
           fix && paper
@@ -1018,6 +1109,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       studentPick,
       h("span", { class: "student-index" }, `${index + 1} of ${students.length}`),
     ),
+    nameToggle,
     h("button", { type: "button", class: "grade-score", "aria-live": "polite", "aria-atomic": "true", title: "Open the rubric", onclick: () => setTool("rubric") }, icon("nav-rubrics"), barTotal),
     h("button", { type: "button", class: "primary", onclick: () => moveTo(1), title: "Alt+Right or Ctrl+Enter", disabled: index === students.length - 1 }, "Next student"),
   );
@@ -1073,13 +1165,13 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       } finally {
         if (alone && currentWork === w) await pageView?.show(true);
       }
-      status(places ? `Saved the graded paper: ${path}` : `Saved the graded paper, as words without its own page layout: ${path}`);
+      status((places ? `Saved the graded paper: ${path}` : `Saved the graded paper, as words without its own page layout: ${path}`) + (names ? " Names are covered on this screen only: the saved paper still has any name the student put on it." : ""));
     } catch (e) {
       fail(e);
     }
   } }, "Save graded PDF");
   const workArea = h("section", { class: "work-viewer", "aria-label": "Student work" },
-    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pageTools, onPaper, h("span", { class: "reader-end" }, saveGraded, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
+    h("div", { class: "reader-toolbar" }, fileName, fileTabs, paperTools, pageTools, onPaper, nameTools, h("span", { class: "reader-end" }, saveGraded, h("label", { for: "reading-size", class: "quiet-label" }, "Reading size"), sizePick)),
     viewer,
   );
 

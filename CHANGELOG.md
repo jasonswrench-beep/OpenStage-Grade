@@ -2,6 +2,10 @@
 
 ## Next version
 
+- Hide names, on the grading page: a code in place of each student's name, and names covered where they are found on the papers,
+  in page headers too. Show names brings them back, after asking. An author cited with the same surname stays readable. Select
+  any name that was missed and choose Hide this. Names in pictures are not found, so check each paper yourself. The files, and
+  the feedback you return, are not changed. Assignments that used blind grading now cover names on the papers as well.
 - Comments kept with an assignment: add, order, edit and import them on the assignment page, each beside a rubric row or level
   if you like. They come first when you grade that assignment, and are put in only when you choose them. "Save for this
   assignment" under a comment box keeps one while you grade.

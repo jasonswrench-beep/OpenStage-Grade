@@ -193,9 +193,9 @@ async function openGrading(student = "Ada Lovelace") {
 }
 const railOpen = async (name) => { await click(".evaluation-rail button", name); await wait(400); };
 
-/** A one-page synthetic PDF in 12-point Courier: lines as [x, words], double spaced. */
+/** A one-page synthetic PDF in 12-point Courier: lines as [x, words], double spaced, or [x, words, height on the page]. */
 function courierPdf(lines) {
-  const body = lines.map(([x, t], i) => `BT /F1 12 Tf ${x} ${700 - i * 28} Td (${t.replace(/[()\\]/g, "\\$&")}) Tj ET`).join("\n");
+  const body = lines.map(([x, t, y], i) => `BT /F1 12 Tf ${x} ${y ?? 700 - i * 28} Td (${t.replace(/[()\\]/g, "\\$&")}) Tj ET`).join("\n");
   const objects = [
     "<< /Type /Catalog /Pages 2 0 R >>",
     "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
@@ -835,6 +835,67 @@ async function run() {
   check("Saving from Words only still uses the paper's own pages, then shows the words again", savedWords && !(await statusText()).includes("without its own page layout") && sheets(saveAs) === sheets(gradedPath)
     && (await js("return document.querySelector('.paper [data-para]') !== null && document.querySelector('.pages') === null")), await statusText());
   await invoke("assignment_delete", { id: bib.id });
+
+  // Hide names: codes for names, and names covered on the paper where they are found.
+  const long = ["This paper looks at how sleep helps students learn, and at what", "Lovelace (1843) wrote about habits of study long before schools", "kept records. Ada Lovelace thanks her friend Addie Byron for the", "many talks that shaped these pages and for reading every draft."];
+  fs.writeFileSync(path.join(inbox, "names.pdf"), courierPdf([[200, "Sleep and Learning"], [220, "Ada B. Lovelace"], [200, "Sample College"], ...long.map((t, i) => [72, t, 560 - i * 14]), [450, "LOVELACE 1", 760]]));
+  const hid = await invoke("assignment_create", { name: "Names", rubricId: rubric.id });
+  const [hidFile] = await invoke("work_add", { assignmentId: hid.id, studentId: id.Ada, paths: [fwd(path.join(inbox, "names.pdf"))] });
+  await invoke("grade_set_additional", { assignmentId: hid.id, studentId: id.Ada, text: "Ada, a good start." });
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${hid.id}, studentId: ${id.Ada} })), 1`);
+  await settle("document.querySelector('h1')?.textContent === 'Grading: Ada Lovelace' && document.querySelector('.paper [data-para]') !== null");
+  await click(".reader-toolbar button", "Pages");
+  await settle("document.querySelector('.pages[data-fitted] .sheet canvas')?.width > 300");
+  check("Names show until they are hidden", await js("return document.querySelectorAll('.name-cover').length === 0 && document.querySelector('.name-tools').hidden && document.querySelector('.name-toggle').textContent === 'Hide names'"));
+  const before = fs.readFileSync(hidFile.path);
+  await click(".name-toggle", "Hide names");
+  await settle("document.querySelector('.name-toggle')?.textContent === 'Show names' && document.querySelectorAll('.name-cover').length > 0");
+  /** For each phrase, whether every place it stands on the pages is wholly under a cover. */
+  const under = (...phrases) => js(`const covers=[...document.querySelectorAll('.name-cover')].map(c=>c.getBoundingClientRect()); const out={}; for (const p of ${JSON.stringify(phrases)}) { const hits=[]; for (const d of document.querySelectorAll('.textLayer > span:not(.name-stand-in)')) { const n=d.firstChild; if(!n) continue; for (let i=n.data.indexOf(p);i>=0;i=n.data.indexOf(p,i+1)) { const r=document.createRange(); r.setStart(n,i); r.setEnd(n,i+p.length); const b=r.getBoundingClientRect(); hits.push(covers.some(c=>c.left<=b.left+0.5&&c.right>=b.right-0.5&&c.top<=b.top+0.5&&c.bottom>=b.bottom-0.5)); } } out[p]=hits.join(); } return out`);
+  const u = await under("LOVELACE", "Ada B. Lovelace", "Ada Lovelace", "Lovelace (1843)", "Addie Byron", "Sleep and Learning");
+  check("The header, author line and full name are covered; a cited author and the title are not", u.LOVELACE === "true" && u["Ada B. Lovelace"] === "true" && u["Ada Lovelace"] === "true" && u["Lovelace (1843)"] === "false" && u["Sleep and Learning"] === "false", JSON.stringify(u));
+  const shot = async (name) => { if (!process.env.E2E_KEEP) return; await wait(500); const s = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(process.env.E2E_KEEP, name), Buffer.from((s.result ?? s).data, "base64")); };
+  await shot("names-pages.png");
+  check("The student's name is nowhere else on the screen", await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style').forEach(x=>x.remove()); return !/Ada(?!pt|die)/.test(c.textContent) && /^Grading: S-/.test(document.querySelector('h1').textContent)"), await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style').forEach(x=>x.remove()); const i=c.textContent.search(/Ada(?!pt|die)/); return document.querySelector('h1').textContent+' / '+c.textContent.slice(Math.max(0,i-60),i+60)"));
+  check("A screen reader is told a name is hidden, not the name", await js("return [...document.querySelectorAll('.textLayer > span:not(.name-stand-in)')].filter(d=>/Ada (B. )?Lovelace|LOVELACE/.test(d.textContent)).every(d=>d.getAttribute('aria-hidden')==='true' && d.nextElementSibling.textContent.includes('[name hidden]') && !/Ada/.test(d.nextElementSibling.textContent))"));
+  check("The bar says how many, and that pictures are not checked", await js("return /^Names hidden where found \\(\\d+ places?\\)\\. Pictures are not checked\\.$/.test(document.querySelector('.name-tools [aria-live]').textContent)"), await js("return document.querySelector('.name-tools').textContent"));
+  // A nickname is missed: select it and choose Hide this.
+  await js("const d=[...document.querySelectorAll('.textLayer > span:not(.name-stand-in)')].find(x=>x.textContent.includes('Addie')); const n=d.firstChild; const i=n.data.indexOf('Addie'); const r=document.createRange(); r.setStart(n,i); r.setEnd(n,i+11); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return 1");
+  await wait(200);
+  await click(".name-tools button", "Hide this");
+  await settle("[...document.querySelectorAll('.name-tools button')].some(b=>b.textContent==='Undo Hide this' && !b.hidden)");
+  check("Hide this covers the words selected", (await under("Addie Byron"))["Addie Byron"] === "true" && JSON.stringify(await invoke("hidden_words", { workId: hidFile.id })) === '["Addie Byron"]');
+  await click(".reader-toolbar button", "Words only");
+  await settle("document.querySelector('.paper [data-para]') !== null");
+  const asWords = await js("return document.querySelector('.paper').textContent");
+  check("Words only covers the same names and keeps the cited author", !/Ada|Addie/.test(asWords) && asWords.includes("Lovelace (1843)") && asWords.includes("[name hidden]"), asWords);
+  await shot("names-words.png");
+  // Hiding by keyboard, with nothing selected.
+  await js("getSelection().removeAllRanges(); return 1");
+  await click(".name-tools button", "Hide this");
+  await settle("document.querySelector('dialog input') !== null");
+  await type("Sample College");
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Hide').click(), 1");
+  await settle("!document.querySelector('.paper').textContent.includes('Sample College')");
+  check("Words to hide can be typed instead of selected", !(await js("return document.querySelector('.paper').textContent")).includes("Sample College") && (await js("return document.querySelector('dialog') === null")));
+  await click(".name-tools button", "Undo Hide this");
+  check("Undo Hide this shows the last ones again", (await settle("document.querySelector('.paper').textContent.includes('Sample College')")) && !(await js("return document.querySelector('.paper').textContent")).includes("Addie"));
+  // Leaving and coming back keeps what was hidden.
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${hid.id}, studentId: ${id.Bo} })), 1`);
+  await wait(500);
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${hid.id}, studentId: ${id.Ada} })), 1`);
+  await settle("document.querySelector('.paper [data-para]') !== null && !/Ada/.test(document.querySelector('.paper').textContent)");
+  check("What was hidden stays hidden on coming back", !/Ada|Addie/.test(await js("return document.querySelector('.paper').textContent")));
+  await click(".name-toggle", "Show names");
+  await settle("document.querySelector('dialog') !== null");
+  await key("Escape");
+  check("Showing names asks first, and Escape keeps them hidden", await js("return document.querySelector('dialog') === null && document.querySelector('.name-toggle').textContent === 'Show names'"));
+  await click(".name-toggle", "Show names");
+  await settle("document.querySelector('dialog') !== null");
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Show names').click(), 1");
+  check("Show names brings them back", (await settle("document.querySelector('h1')?.textContent === 'Grading: Ada Lovelace' && /Ada Lovelace/.test(document.querySelector('.paper')?.textContent ?? '')")) && (await js("return /Addie Byron/.test(document.querySelector('.paper').textContent)")));
+  check("The student's file is unchanged", before.equals(fs.readFileSync(hidFile.path)));
+  await invoke("assignment_delete", { id: hid.id });
 
   // Exports.
   for (const d of ["forms", "combined", "word"]) fs.mkdirSync(path.join(exports, d), { recursive: true });
