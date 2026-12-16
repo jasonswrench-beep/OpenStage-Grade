@@ -15,6 +15,9 @@
   and for one paper.
 - Fixed: two students with the same name got the same file name for their PDF grading forms, so one replaced the other. Their student
   IDs, or a number, are now added.
+- Security: PDF.js, which shows papers, is updated to 6.2.108. The version before it could let a harmful PDF run a script in programs that
+  use PDF scripting (CVE-2026-16633). Grade never turned that on, and its window blocks scripts from outside the app. Version 0.2.0 did not
+  include PDF.js.
 - Back up this course, on the Assignments page: a dated copy of the whole course, student files included, in a folder you pick. The copy
   is checked as it is made and opens like any course, named as a backup. A locked course's backup is locked too, and you are warned when
   the folder is synced to a cloud service. Backups are yours to look after: purging or locking a course does not change them.
