@@ -121,6 +121,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         apa_palette,
         blind_codes,
         course_purge,
+        course_backup,
+        course_last_backup,
+        sync_service,
         course_lock,
         course_change_passphrase,
         course_remove_lock,
@@ -1983,6 +1986,23 @@ fn course_purge(state: State<AppState>, confirm_name: String) -> Result<usize> {
         }
         p.purge()
     })
+}
+
+/// Off the window's own thread, as a course with recordings can take a while to copy.
+#[tauri::command(async)]
+fn course_backup(state: State<AppState>, folder: String, stamp: String) -> Result<crate::backup::BackupMade> {
+    with(&state, |p| p.backup(Path::new(&folder), &stamp))
+}
+
+#[tauri::command]
+fn course_last_backup(state: State<AppState>) -> Result<crate::backup::LastBackup> {
+    with(&state, |p| p.last_backup())
+}
+
+/// The cloud service that syncs a folder, if one does.
+#[tauri::command]
+fn sync_service(folder: String) -> Option<String> {
+    privacy::sync_warning(Path::new(&folder)).map(|w| w.service)
 }
 
 #[tauri::command]

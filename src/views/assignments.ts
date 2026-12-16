@@ -7,6 +7,7 @@ import { importAnswerSheet } from "./answers.ts";
 import { go, prefs } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, icon, pickFiles, pickFolder, pickSave, status, empty } from "../ui.ts";
 import { addMatchedPapers, movePaper, pickPapers, skippedList, WORK_EXTS } from "./papers.ts";
+import { backupSection } from "./backup.ts";
 import { commentsSection, copyAssignments } from "./assignmentcomments.ts";
 import { assignmentSteps, courseIntro } from "./guide.ts";
 import { copyRubricFromCourse, importRubricFile } from "./rubricimport.ts";
@@ -63,6 +64,7 @@ export async function assignmentsView(main: HTMLElement): Promise<void> {
       h("button", { type: "button", onclick: () => copyAssignments().catch(fail) }, "Copy assignments from another course…"),
       h("span", { class: "hint" }, "Brings the settings, the rubric and the assignment's own comments. Never students or their work."),
     ),
+    await backupSection(),
   );
 }
 

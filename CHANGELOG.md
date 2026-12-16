@@ -10,6 +10,11 @@
   paper with names blacked out where they are found, named by the student's code. The names are gone from the file, not only
   covered, and comments, scores and hidden details are not in it. A list afterwards says what to look at on each copy. Some names
   may be missed, so look over every copy before you share it. Scans are left out, since their words cannot be read.
+- Back up this course, on the Assignments page: a dated copy of the whole course, student files included, in a folder you pick. The copy
+  is checked as it is made and opens like any course, named as a backup. A locked course's backup is locked too, and you are warned when
+  the folder is synced to a cloud service. Backups are yours to look after: purging or locking a course does not change them.
+- Before a new version updates a course, a copy of its project file is kept in the course folder, under before-update. Only the newest
+  is kept, and it is removed when you lock or purge the course, change its passphrase or delete a student.
 - Fixed: PDFs saved from Google Docs or Chrome lost spaces between words ("Adams et al." read as "Adamset al."), so the style check
   said references were missing when they were there. Comments already on those papers stay on their words.
 - Fixed: on PDFs, a title page in small type was read last and reported missing, and a wrapped line or page range that opened with a

@@ -63,7 +63,9 @@ From Phase 2, already in:
 - Hide names: codes in place of names and file names while grading, and names covered where found on the papers. Files and exports keep real names.
 - Style comments for the whole class at once: choose which kinds to use, and take the batch back if you change your mind.
 - Copies without names: new PDFs of the papers with names removed where found, to look over and then share. Not every name can be found.
-- Purge: removes all student data from a course, overwriting it in the project file.
+- Purge: removes all student data from a course, overwriting it in the project file. Backups the instructor made are not touched.
+- Backups: a dated, checked copy of the whole course in a folder the instructor picks, opened like any course; and a copy of the project
+  file kept automatically before a new version updates it.
 - Dual scoring: a strict and a liberal read of every row, side by side, each totalled. The gradebook gets the read chosen for the
   assignment, or per student, or a final score typed by hand.
 - Feedback paragraph: "what worked" and "what was lacking", built from the chosen levels and added to Additional comments for editing.

@@ -109,7 +109,7 @@ async function purgeCourse(): Promise<void> {
   const typed = h("input", { type: "text", autocomplete: "off" });
   await dialog("Purge student data", h("div", {},
     h("p", {}, "This removes every student from this course: the roster, all student work files, scores, comments written for students, and blind-grading codes. Rubrics, assignments and your comment library stay. The removed data is overwritten in the project file, and it cannot be undone."),
-    h("p", {}, "Export anything you need to keep first."),
+    h("p", {}, "Export anything you need to keep first. Backups you made of this course are separate folders and are not touched: they still hold the student data, so delete any you should not keep."),
     field(`Type the course name (${courseName}) to confirm`, typed),
   ), [
     {

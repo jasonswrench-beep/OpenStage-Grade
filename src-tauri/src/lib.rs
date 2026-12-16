@@ -3,6 +3,7 @@
 
 pub mod annotate;
 pub mod answers;
+pub mod backup;
 pub mod catalog;
 #[macro_use]
 pub mod checks;

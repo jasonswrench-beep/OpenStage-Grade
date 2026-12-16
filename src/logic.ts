@@ -176,3 +176,17 @@ export function queued(key: string, task: () => Promise<unknown>): Promise<unkno
 export async function flushSaves(): Promise<void> {
   await Promise.all([...queues.values()].map((q) => q.tail));
 }
+
+/** The local date and time as a backup's folder is named: "2026-12-16 1015". */
+export function backupStamp(d: Date): string {
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())} ${two(d.getHours())}${two(d.getMinutes())}`;
+}
+
+/** A backup's stamp in words: "December 16, 2026 at 10:15 AM". Anything else is shown as it is. */
+export function backupDay(stamp: string): string {
+  const m = /^(\d{4})-(\d\d)-(\d\d) (\d\d)(\d\d)$/.exec(stamp);
+  if (!m) return stamp;
+  const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
+  return `${d.toLocaleDateString("en-US", { dateStyle: "long" })} at ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
+}

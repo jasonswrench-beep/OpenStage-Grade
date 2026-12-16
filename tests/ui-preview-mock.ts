@@ -140,6 +140,7 @@ const handlers: Record<string, (args: Any) => Any> = {
   assignment_list: () => db.assignments,
   assignment_update: ({ assignment }) => { db.assignments = [assignment]; return assignment; },
   blind_codes: ({ assignmentId }) => (db.assignments.find((a: Any) => a.id === assignmentId)?.blind ? [{ studentId: 1, code: "S-7302" }, { studentId: 2, code: "S-0418" }, { studentId: 3, code: "S-5561" }] : []),
+  course_last_backup: () => ({ when: "", folder: null }),
   student_list: () => db.students,
   work_list: ({ assignmentId }) => db.work.filter((w: Any) => w.assignmentId === assignmentId),
   work_view: ({ id }) => (id === 2 ? { kind: "file", path: toneWav(), mime: "audio/wav" } : { kind: "text", paragraphs: paper, formatted: true }),

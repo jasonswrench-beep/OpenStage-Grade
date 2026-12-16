@@ -235,6 +235,9 @@ impl Project {
         if version > FORMAT_VERSION {
             return Err(format!("This course was saved by a newer OpenStage Grade (format {version}). Update the app to open it."));
         }
+        if version < FORMAT_VERSION {
+            crate::backup::before_update(&conn, dir, version)?;
+        }
         migrate(&conn, version)?;
         let cipher = match key_box(&conn)? {
             Some(kb) => match passphrase {
@@ -342,7 +345,7 @@ fn sealed_name() -> String {
 }
 
 /// Overwrites a file's bytes with zeros before removing it. On solid-state drives the old blocks may survive; the lock is the protection.
-fn wipe(path: &Path) {
+pub(crate) fn wipe(path: &Path) {
     if let Ok(meta) = std::fs::metadata(path) {
         if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) {
             use std::io::Write;
@@ -402,6 +405,7 @@ impl Project {
             .execute("UPDATE meta SET value = ?1 WHERE key = 'encryption'", params![serde_json::to_string(&kb2).map_err(err)?])
             .map_err(err)?;
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
+        self.forget_before_update();
         Ok(())
     }
 
@@ -537,6 +541,7 @@ impl Project {
         }
         // Rebuild the project file so no earlier (plain or sealed) copy of a value is left in free pages or the log.
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
+        self.forget_before_update();
         Ok(())
     }
 }
@@ -1031,6 +1036,7 @@ impl Project {
         for f in files {
             let _ = std::fs::remove_file(f);
         }
+        self.forget_before_update();
         Ok(())
     }
 }
@@ -2022,6 +2028,7 @@ impl Project {
         }
         std::fs::create_dir_all(&originals).map_err(err)?;
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
+        self.forget_before_update();
         Ok(n as usize)
     }
 }
@@ -2803,6 +2810,13 @@ mod tests {
         let p = Project::open(&dir).unwrap();
         let v: i32 = p.conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
         assert_eq!(v, FORMAT_VERSION);
+        // The course as it was is kept beside it, still in the old format; opening again keeps nothing more.
+        let kept = dir.join(crate::backup::BEFORE_UPDATE).join("course from before the update (format 1).osgrade");
+        let old: i32 = Connection::open(&kept).unwrap().pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(old, 1);
+        std::fs::remove_file(&kept).unwrap();
+        drop(Project::open(&dir).unwrap());
+        assert!(!kept.exists());
         let mut a = p.assignment_list().unwrap().remove(0);
         assert!(!a.blind);
         a.blind = true;

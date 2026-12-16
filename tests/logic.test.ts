@@ -2,7 +2,7 @@
 // Run with `npm test` (Node 22.6 or later runs TypeScript directly).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves } from "../src/logic.ts";
+import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves, backupStamp, backupDay } from "../src/logic.ts";
 import { align, letters } from "../src/match.ts";
 import { drawnLetters } from "../src/glyphs.ts";
 import { NameFinder, opening } from "../src/names.ts";
@@ -210,4 +210,11 @@ test("letters are placed where a page draws them, through moves, spacing and for
   assert.deepEqual(left, [20, 37, 37, 20, 32, 101]);
   assert.equal(Math.round(out[0].box[2]), 30);
   assert.ok(out[3].box[3] < out[0].box[3]);
+});
+
+test("a backup's folder name and its date in words", () => {
+  const s = backupStamp(new Date(2026, 11, 6, 9, 5));
+  assert.equal(s, "2026-12-06 0905");
+  assert.match(backupDay(s), /^December 6, 2026 at 9:05\sAM$/);
+  assert.equal(backupDay("long ago"), "long ago");
 });

@@ -264,6 +264,10 @@ export const api = {
   apaPalette: () => invoke<PaletteComment[]>("apa_palette"),
 
   blindCodes: (assignmentId: number) => invoke<{ studentId: number; code: string }[]>("blind_codes", { assignmentId }),
+  /** A dated copy of the whole course in a new folder inside `folder`. */
+  courseBackup: (folder: string, stamp: string) => invoke<{ path: string; files: number }>("course_backup", { folder, stamp }),
+  courseLastBackup: () => invoke<{ when: string; folder: string | null }>("course_last_backup"),
+  syncService: (folder: string) => invoke<string | null>("sync_service", { folder }),
   coursePurge: (confirmName: string) => invoke<number>("course_purge", { confirmName }),
 
   privacyStatus: () => invoke<{ localOnly: boolean; syncWarning: SyncWarning | null }>("privacy_status"),

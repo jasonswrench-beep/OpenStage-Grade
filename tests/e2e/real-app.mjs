@@ -1032,6 +1032,24 @@ async function run() {
   const leftovers = () => { const out = []; const w = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); if (e.isDirectory()) w(p); else { const t = fs.readFileSync(p).toString("latin1"); for (const n of needles) if (t.includes(n) || e.name.includes(n)) out.push(`${e.name}: ${n}`); } } }; w(course); return out; };
   check("In a locked course, no student name or comment is on disk in plain text", leftovers().length === 0, leftovers().join(", "));
 
+  // Back up the course: the first by command, as the folder picker is the system's own; then from the page, which remembers the folder.
+  const usb = path.join(path.dirname(course), "e2e-backups");
+  fs.mkdirSync(usb, { recursive: true });
+  await invoke("course_backup", { folder: usb, stamp: "2026-12-16 1015" });
+  await key("1", "alt");
+  await settle("document.querySelector('h1')?.textContent === 'Assignments'");
+  check("The Assignments page says when the course was last backed up", await settle("document.querySelector('main').textContent.includes('Last backed up December 16, 2026 at 10:15')"));
+  await click("main button", "Back up this course…");
+  await settle("document.querySelector('dialog')");
+  check("The backup dialog has the last folder filled in", (await js("return document.querySelector('dialog input').value")) === usb);
+  await shot("backup.png");
+  await click("dialog button", "Back up");
+  check("Back up says where the copy went", await settle("!document.querySelector('dialog') && document.getElementById('status-msg').textContent.startsWith('Backed up, with 3 student files, to ')", 15000), await js("return document.getElementById('status-msg').textContent"));
+  const backups = fs.readdirSync(usb);
+  check("Each backup is a whole course in its own dated folder", backups.length === 2 && backups.every((b) => /^E2E Course backup \d{4}-\d\d-\d\d \d{4}$/.test(b) && fs.existsSync(path.join(usb, b, "course.osgrade"))), backups.join(", "));
+  const plainBackup = (d) => fs.readdirSync(d, { withFileTypes: true }).some((e) => e.isDirectory() ? plainBackup(path.join(d, e.name)) : needles.some((n) => fs.readFileSync(path.join(d, e.name)).toString("latin1").includes(n)));
+  check("A locked course's backup holds no student name in plain text", !plainBackup(usb));
+
   // Purge.
   await invoke("course_purge", { confirmName: "E2E Course" });
   await wait(500);
