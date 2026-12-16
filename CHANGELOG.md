@@ -19,6 +19,10 @@
   and for one paper.
 - Fixed: two students with the same name got the same file name for their PDF grading forms, so one replaced the other. Their student
   IDs, or a number, are now added.
+- Bold and italic in comments: Ctrl+B and Ctrl+I, or the B and I buttons, in rubric comments, comments on the paper, the note to the
+  student and the comment library. They show as you type and carry into the graded PDF, the PDF forms and the comments in annotated Word
+  copies. Words pasted from Word or a web page keep their bold and italic and nothing else. Grade files for a learning management system
+  take plain words only, so they leave the formatting out. Comments written before are unchanged.
 - Security: PDF.js, which shows papers, is updated to 6.2.108. The version before it could let a harmful PDF run a script in programs that
   use PDF scripting (CVE-2026-16633). Grade never turned that on, and its window blocks scripts from outside the app. Version 0.2.0 did not
   include PDF.js.

@@ -245,18 +245,25 @@ fn max_id(xml: &str) -> u32 {
 
 fn comment_xml(id: u32, author: &str, date: &str, text: &str) -> String {
     let mut paras = String::new();
-    for line in text.split('\n') {
-        let line = line.strip_suffix('\r').unwrap_or(line);
-        paras.push_str("<w:p><w:r>");
-        for (j, piece) in line.split('\t').enumerate() {
-            if j > 0 {
-                paras.push_str("<w:tab/>");
+    for line in crate::rich::lines(&text.replace("\r\n", "\n")) {
+        paras.push_str("<w:p>");
+        for s in line {
+            let look = format!("{}{}", if s.bold { "<w:b/>" } else { "" }, if s.italic { "<w:i/>" } else { "" });
+            paras.push_str("<w:r>");
+            if !look.is_empty() {
+                paras.push_str(&format!("<w:rPr>{look}</w:rPr>"));
             }
-            if !piece.is_empty() {
-                paras.push_str(&format!(r#"<w:t xml:space="preserve">{}</w:t>"#, esc(piece)));
+            for (j, piece) in s.text.split('\t').enumerate() {
+                if j > 0 {
+                    paras.push_str("<w:tab/>");
+                }
+                if !piece.is_empty() {
+                    paras.push_str(&format!(r#"<w:t xml:space="preserve">{}</w:t>"#, esc(piece)));
+                }
             }
+            paras.push_str("</w:r>");
         }
-        paras.push_str("</w:r></w:p>");
+        paras.push_str("</w:p>");
     }
     format!(r#"<w:comment w:id="{id}" w:author="{}" w:date="{date}" w:initials="{}">{paras}</w:comment>"#, esc(author), esc(&initials(author)))
 }
@@ -939,6 +946,14 @@ pub(crate) mod tests {
         assert!(comments.contains(r#"w:id="40""#) && comments.contains(r#"w:id="41""#));
         assert_eq!(part(&out, "word/_rels/document.xml.rels").matches("relationships/comments").count(), 1);
         assert_eq!(part(&out, "[Content_Types].xml").matches("/word/comments.xml").count(), 1);
+    }
+
+    #[test]
+    fn bold_and_italic_reach_the_word_comment() {
+        let xml = comment_xml(1, "Pat Grader", "2026-12-16T12:00:00Z", "Use <i>APA &\nStyle</i>, <b>now</b>; p < .05");
+        well_formed(&xml.replace("w:", ""));
+        assert!(xml.contains(r#"<w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">APA &amp;</w:t></w:r></w:p><w:p><w:r><w:rPr><w:i/></w:rPr><w:t xml:space="preserve">Style</w:t></w:r>"#), "{xml}");
+        assert!(xml.contains(r#"<w:r><w:rPr><w:b/></w:rPr><w:t xml:space="preserve">now</w:t></w:r><w:r><w:t xml:space="preserve">; p &lt; .05</w:t></w:r>"#), "{xml}");
     }
 
     #[test]

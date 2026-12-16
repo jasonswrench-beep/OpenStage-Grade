@@ -82,7 +82,7 @@ pub fn feedback_text(rubric: &Rubric, sheet: &GradeSheet) -> String {
                 let mut line = format!("{}: {} of {}.", c.title, score, format_milli(c.max));
                 if !r.comment.is_empty() {
                     line.push(' ');
-                    line.push_str(&r.comment);
+                    line.push_str(&crate::rich::plain(&r.comment));
                 }
                 parts.push(line);
             }
@@ -93,7 +93,7 @@ pub fn feedback_text(rubric: &Rubric, sheet: &GradeSheet) -> String {
                     let mut line = format!("{} {}. {}: {} of {}.", c.title, s.letter, s.title, score, format_milli(s.max));
                     if !r.comment.is_empty() {
                         line.push(' ');
-                        line.push_str(&r.comment);
+                        line.push_str(&crate::rich::plain(&r.comment));
                     }
                     parts.push(line);
                 }
@@ -101,7 +101,7 @@ pub fn feedback_text(rubric: &Rubric, sheet: &GradeSheet) -> String {
         }
     }
     if !sheet.additional.is_empty() {
-        parts.push(sheet.additional.clone());
+        parts.push(crate::rich::plain(&sheet.additional));
     }
     parts.join("\n")
 }

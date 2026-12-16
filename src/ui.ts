@@ -110,10 +110,20 @@ export function id(prefix = "f"): string {
   return `${prefix}${uid}`;
 }
 
+/** Joins a label to a comment box, which is not one of the controls a label joins by itself. */
+export function labelled(name: HTMLLabelElement, control: HTMLElement): void {
+  if (!control.isContentEditable && control.getAttribute("contenteditable") !== "true") return;
+  if (!name.id) name.id = id("label");
+  control.setAttribute("aria-labelledby", name.id);
+  name.addEventListener("click", () => control.focus());
+}
+
 /** A label and a control, joined by id. */
-export function field(label: string, control: HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement, hint?: string): HTMLElement {
+export function field(label: string, control: HTMLElement, hint?: string): HTMLElement {
   if (!control.id) control.id = id();
-  const wrap = h("div", { class: "field" }, h("label", { for: control.id }, label), control);
+  const name = h("label", { for: control.id }, label);
+  labelled(name, control);
+  const wrap = h("div", { class: "field" }, name, control);
   if (hint) {
     const hid = id("hint");
     control.setAttribute("aria-describedby", hid);
@@ -175,7 +185,7 @@ export function dialog(title: string, body: Node, actions: { label: string; prim
     });
     document.body.append(d);
     d.showModal();
-    const first = d.querySelector<HTMLElement>("input, select, textarea, button");
+    const first = d.querySelector<HTMLElement>("input, select, textarea, button, [contenteditable]");
     first?.focus();
   });
 }

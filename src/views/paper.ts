@@ -11,8 +11,10 @@
 // Positions are counted in characters (code points) of the paragraph as the file is read, the same count the Rust side uses.
 
 import { api, type Comment, type Mark, type Para, type Place } from "../api.ts";
-import { dialog, fail, h, status } from "../ui.ts";
-import { codeBeforeCaret, splice } from "../logic.ts";
+import { dialog, fail, h, labelled, status } from "../ui.ts";
+import { codeBeforeCaret } from "../logic.ts";
+import { dressed, plainText, type Span } from "../rich.ts";
+import { formatButtons, richBox, richNodes, type RichBox } from "../richbox.ts";
 import { COVER, COVERED, opening, type NameFinder, type Where } from "../names.ts";
 import type { Pages } from "./pages.ts";
 
@@ -100,6 +102,8 @@ export function createPaper(o: PaperOptions): Paper {
     names ? (seen[s.paragraph] === undefined ? names.mask(s.quote, "top") : chars(seen[s.paragraph]).slice(s.start, s.end).join("")) : s.quote;
   /** What the instructor wrote, with names covered. */
   const told = (t: string) => (names ? names.mask(t, "note") : t);
+  /** A comment with its bold and italic words, names covered while they are hidden. */
+  const noted = (t: string): Span[] => dressed(t, told(plainText(t)));
   /** Text to show, with each covered name as a dark box that is read aloud as hidden. */
   function shownText(t: string): Node[] {
     if (!names || !t.includes(COVER)) return [document.createTextNode(t)];
@@ -148,7 +152,7 @@ export function createPaper(o: PaperOptions): Paper {
       const pos = pts[k];
       for (const m of ms) if (isEdit(m) && m.end === pos && m.end > m.start && m.replacement) out.push(insEl(m));
       for (const m of ms) if (isEdit(m) && m.start === pos && m.end === pos) out.push(insEl(m));
-      for (const m of ms) if (!isEdit(m) && m.start === pos && m.end === pos) out.push(h("span", { class: "c-point", "data-x": "1", "data-marks": String(m.id), title: told(m.note) }, "▸"));
+      for (const m of ms) if (!isEdit(m) && m.start === pos && m.end === pos) out.push(h("span", { class: "c-point", "data-x": "1", "data-marks": String(m.id), title: told(plainText(m.note)) }, "▸"));
       const next = pts[k + 1];
       if (next === undefined || next <= pos) continue;
       let piece: Node[] = shownText(cs.slice(pos, next).join(""));
@@ -177,7 +181,7 @@ export function createPaper(o: PaperOptions): Paper {
     const b = h("div", { class: "bubble" + (isEdit(m) ? " edit" : ""), id: `bubble-${m.id}`, tabindex: "-1", role: "group", "aria-label": `${head}, paragraph ${m.paragraph + 1}` },
       h("p", { class: "bubble-head" }, h("strong", {}, head)),
       change,
-      hasNote(m) ? h("p", { class: "note" }, told(m.note)) : null,
+      hasNote(m) ? h("p", { class: "note" }, richNodes(noted(m.note))) : null,
       h("div", { class: "bubble-actions" },
         h("button", { type: "button", class: "small", onclick: () => changeMark(m) }, isEdit(m) ? "Change" : "Edit"),
         h("button", { type: "button", class: "small", onclick: () => remove(m) }, "Delete"),
@@ -374,7 +378,7 @@ export function createPaper(o: PaperOptions): Paper {
     };
     const what = s.start === s.end ? "at this point" : `“${shorten(words(s), 40)}”`;
     const label = kind === "edit" ? (s.start === s.end ? "Insert at this point" : `Replace ${what} with`) : `Comment on ${what}`;
-    const input = kind === "edit" ? h("input", { type: "text", id: "paper-input" }) : h("textarea", { rows: 4, id: "paper-input" });
+    const input = kind === "edit" ? h("input", { type: "text", id: "paper-input" }) : richBox({ rows: 4, id: "paper-input" });
     input.value = initial;
     let chosen: number | null = existing?.commentId ?? null;
     const commit = async () => {
@@ -406,26 +410,26 @@ export function createPaper(o: PaperOptions): Paper {
         ev.stopPropagation();
         void commit();
       } else if (kind === "comment" && (ev.key === " " || ev.key === "Tab" || ev.key === "Enter") && !ev.ctrlKey && !ev.altKey && !ev.shiftKey) {
-        const box = input as HTMLTextAreaElement;
-        const hit = codeBeforeCaret(box.value, box.selectionStart ?? 0);
+        const box = input as RichBox;
+        const hit = codeBeforeCaret(box.words, box.selectionStart);
         const lib = hit ? o.findCode(hit.code.toLowerCase()) : null;
         if (!hit || !lib) return;
         ev.preventDefault();
-        const r = splice(box.value, hit.start, hit.end, lib.text);
-        box.value = r.text;
-        box.setSelectionRange(r.caret, r.caret);
+        box.insert(hit.start, hit.end, lib.text);
         chosen = lib.id;
       }
     });
+    const name = h("label", { for: "paper-input" }, label);
+    labelled(name, input);
     const box = h("div", { class: "popover", role: "dialog", "aria-label": label },
-      h("label", { for: "paper-input" }, label),
+      kind === "comment" ? h("div", { class: "label-row" }, name, formatButtons(input as RichBox)) : name,
       input,
       problem,
       h("div", { class: "button-row" },
         h("button", { type: "button", class: "primary small", onclick: () => void commit() }, kind === "edit" ? "Save edit" : "Comment"),
         existing && kind === "edit" ? h("button", { type: "button", class: "small", onclick: () => { closePopover(); void remove(existing); } }, "Take back this edit") : null,
         h("button", { type: "button", class: "small", onclick: back }, "Cancel"),
-        h("span", { class: "hint" }, kind === "edit" ? "Enter saves. Leave it empty to delete." : "Ctrl+Enter posts. Type a slash and a code for a library comment."),
+        h("span", { class: "hint" }, kind === "edit" ? "Enter saves. Leave it empty to delete." : "Ctrl+Enter posts. Ctrl+B is bold, Ctrl+I italic. Type a slash and a code for a library comment."),
       ),
     );
     box.addEventListener("keydown", (e) => {
@@ -475,7 +479,7 @@ export function createPaper(o: PaperOptions): Paper {
 
   // ---------------------------------------------------------------- keys and clicks on the paper
   o.viewer.addEventListener("keydown", (e) => {
-    if (!root.isConnected || !root.offsetWidth || popover?.contains(e.target as Node) || (e.target as HTMLElement).closest?.("input, textarea, select, button")) return;
+    if (!root.isConnected || !root.offsetWidth || popover?.contains(e.target as Node) || (e.target as HTMLElement).closest?.("input, textarea, select, button, [contenteditable]")) return;
     const s = current();
     if (e.ctrlKey && e.altKey && (e.key === "m" || e.key === "M")) {
       e.preventDefault();

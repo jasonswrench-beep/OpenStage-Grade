@@ -5,6 +5,8 @@
 
 import { api, CHECK_KINDS, type Check, type Comment, type Pattern, type Rubric } from "../api.ts";
 import { matches, namesIn } from "../logic.ts";
+import { plainText } from "../rich.ts";
+import { formatButtons, richBox, richNodes } from "../richbox.ts";
 import { go } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickSave, status, empty } from "../ui.ts";
 import { saveSampleFile } from "./rubricimport.ts";
@@ -45,7 +47,7 @@ export async function editComment(c: Comment | null, after: () => void, initialT
   const tied = rows.findIndex((r) => r.criterionId === cm.criterionId && r.levelId === cm.levelId && (r.subrowId === (cm.subrowId ?? null) || cm.levelId !== null));
   const code = h("input", { type: "text", value: cm.code, autocomplete: "off", spellcheck: "false" });
   const title = h("input", { type: "text", value: cm.title });
-  const text = h("textarea", { rows: 6 });
+  const text = richBox({ rows: 6 });
   text.value = cm.text;
   const tags = h("input", { type: "text", value: cm.tags });
   const level = h("select", {}, h("option", { value: "" }, "(not tied to a level)"), choices.map((o) => h("option", { value: o.value, selected: o.levelId === cm.levelId }, o.label)));
@@ -58,7 +60,8 @@ export async function editComment(c: Comment | null, after: () => void, initialT
     cm.catalogId
       ? h("p", { class: "notice" }, `Built-in comment ${cm.catalogId} (${cm.subject} \u203a ${cm.section}). Changes apply to this course only. Restore the built-in text undoes them.`)
       : "",
-    field("Comment text", text, "Saved and inserted exactly as typed, including spaces and line breaks."),
+    field("Comment text", text, "Saved and inserted exactly as typed, including spaces and line breaks. Ctrl+B is bold and Ctrl+I italic."),
+    formatButtons(text),
     h("div", { class: "grid-form" },
       field("Shortcut code", code, "Type a slash and this code in any comment box to insert the comment, for example /thesis."),
       field("Title (for the list)", title),
@@ -76,7 +79,7 @@ export async function editComment(c: Comment | null, after: () => void, initialT
       primary: true,
       run: async () => {
         if (!cm.id || text.value !== cm.text) {
-          const names = text.value === warnedFor ? [] : namesIn(text.value, await api.studentList());
+          const names = text.value === warnedFor ? [] : namesIn(text.words, await api.studentList());
           if (names.length) {
             warnedFor = text.value;
             warning.textContent = `Not saved yet. This may name a student on the roster: ${names.join(", ")}. A saved comment can be used for other students and in later courses. Change it, or choose Save again to keep it as it is.`;
@@ -109,7 +112,7 @@ export async function editComment(c: Comment | null, after: () => void, initialT
           return true;
         }
         await dialog("Earlier versions", h("ol", { class: "history" }, hist.map((v) =>
-          h("li", {}, h("pre", { class: "comment-text" }, v.text), h("p", { class: "hint" }, `Saved ${v.saved} (UTC)`),
+          h("li", {}, h("pre", { class: "comment-text" }, richNodes(v.text)), h("p", { class: "hint" }, `Saved ${v.saved} (UTC)`),
             h("button", { type: "button", class: "small", onclick: async () => { await api.commentRestore(cm.id!, v.id); status("Earlier version restored. The text it replaced is kept in the history."); after(); document.querySelector<HTMLDialogElement>("dialog.dlg")?.close(); } }, "Restore this version")),
         )), [{ label: "Close", primary: true, run: () => undefined }]);
         return true;
@@ -120,7 +123,7 @@ export async function editComment(c: Comment | null, after: () => void, initialT
 }
 
 /** How a comment is named in the checks list: its ID or shortcut, then its title or opening words. */
-const commentName = (c: Comment) => `${c.catalogId ?? (c.code ? "/" + c.code : "")} ${c.title || c.text.slice(0, 50)}`.trim();
+const commentName = (c: Comment) => `${c.catalogId ?? (c.code ? "/" + c.code : "")} ${c.title || plainText(c.text).slice(0, 50)}`.trim();
 
 /** The checks the grammar check runs, each tied to a comment: the built-in ones (switch off, not delete) and the course's own. */
 function checksSection(checks: Check[], comments: Comment[], refresh: () => void): HTMLElement {
@@ -298,7 +301,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
   const refresh = () => go({ view: "comments" });
   const chosen = () => (show.value.startsWith("s:") ? catalog.find((x) => x.name === show.value.slice(2)) ?? null : null);
   const ownCodes = new Set(comments.filter((c) => !c.catalogId && c.code).map((c) => c.code.toLowerCase()));
-  const label = (c: Comment) => c.code || c.title || c.text.slice(0, 30);
+  const label = (c: Comment) => c.code || c.title || plainText(c.text).slice(0, 30);
   const drawSections = () => {
     const sub = chosen();
     section.hidden = !sub || !sub.sections.length;
@@ -311,7 +314,7 @@ export async function commentsView(main: HTMLElement): Promise<void> {
     note.textContent = sub?.pending ? `${sub.name}: ${sub.pending}. Its comments will be added in an update; until then none can be inserted.` : "";
     const shown = comments.filter((c) =>
       (show.value === "all" ? true : show.value === "mine" ? !c.catalogId : c.subject === sub?.name && (!section.value || c.section === section.value)) &&
-      matches(search.value, c.text, c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? "") &&
+      matches(search.value, plainText(c.text), c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? "") &&
       (!onlyDups.checked || dupIds.has(c.id!)) && (!onlyEdited.checked || c.edited));
     shownCount.textContent = `Showing ${shown.length} of ${comments.length}.`;
     tbody.replaceChildren(...shown.map((c) => {
@@ -347,16 +350,16 @@ export async function commentsView(main: HTMLElement): Promise<void> {
         h("td", {}, c.code ? h("code", {}, "/" + c.code) : c.catalogId ? h("span", { class: "hint" }, "(no shortcut)") : ""),
         h("td", {},
           c.catalogId ? h("span", { class: "lib-where" }, `Built-in \u00b7 ${c.subject} \u203a ${c.section} \u00b7 ${c.catalogId}`) : null,
-          c.title ? h("strong", {}, c.title) : null, h("div", { class: "comment-text" }, c.text),
+          c.title ? h("strong", {}, c.title) : null, h("div", { class: "comment-text" }, richNodes(c.text)),
           c.edited ? h("p", { class: "state state-partly" }, h("span", { "aria-hidden": "true" }, "\u270e "), "Edited for this course") : null,
           c.updateWaiting ? h("p", { class: "state state-warn" }, h("span", { "aria-hidden": "true" }, "! "), "A newer built-in text is available. Restore the built-in text to take it, or Keep mine.") : null,
           conflict ? h("p", { class: "state state-warn" }, h("span", { "aria-hidden": "true" }, "! "), `Your own comment already uses /${c.catalogId!.toLowerCase()}, so this one has no shortcut. Edit either comment to give it one.`) : null,
-          twin ? h("p", { class: "state state-warn" }, h("span", { "aria-hidden": "true" }, "! "), `Nearly the same as ${twinCode?.code ? "/" + twinCode.code : `"${(twinCode?.text ?? "").slice(0, 40)}…"`}`) : null),
+          twin ? h("p", { class: "state state-warn" }, h("span", { "aria-hidden": "true" }, "! "), `Nearly the same as ${twinCode?.code ? "/" + twinCode.code : `"${plainText(twinCode?.text ?? "").slice(0, 40)}…"`}`) : null),
         h("td", {}, c.tags),
         h("td", { class: "num" }, String(c.uses)),
         h("td", { class: "actions" }, ...actions, c.catalogId ? null :
           h("button", {
-            type: "button", class: "small danger", "aria-label": `Delete comment ${c.code || c.title || c.text.slice(0, 30)}`,
+            type: "button", class: "small danger", "aria-label": `Delete comment ${c.code || c.title || plainText(c.text).slice(0, 30)}`,
             onclick: async () => {
               if (await confirmAction("Delete this comment from the library? Feedback already written keeps its text.")) {
                 await api.commentDelete(c.id!);

@@ -5,6 +5,7 @@
 //! header rows) marked as artifacts so screen readers skip it.
 
 use crate::project::{err, Mark, Result};
+use crate::rich::{self, Span};
 use crate::work::Para;
 use pdf_writer::types::{ArtifactType, BlendMode, CidFontType, FontFlags, StructRole, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
@@ -26,6 +27,23 @@ pub struct PageSpec {
 pub struct Fonts {
     pub regular: Vec<String>,
     pub bold: Vec<String>,
+    /// Left out of templates made before comments could be italic; the usual companions of the fonts above are looked for then.
+    #[serde(default = "italic_names")]
+    pub italic: Vec<String>,
+    #[serde(default = "bold_italic_names", rename = "boldItalic")]
+    pub bold_italic: Vec<String>,
+}
+
+fn names(n: [&str; 5]) -> Vec<String> {
+    n.map(String::from).to_vec()
+}
+
+fn italic_names() -> Vec<String> {
+    names(["ariali.ttf", "Arial Italic.ttf", "LiberationSans-Italic.ttf", "DejaVuSans-Oblique.ttf", "segoeuii.ttf"])
+}
+
+fn bold_italic_names() -> Vec<String> {
+    names(["arialbi.ttf", "Arial Bold Italic.ttf", "LiberationSans-BoldItalic.ttf", "DejaVuSans-BoldOblique.ttf", "segoeuiz.ttf"])
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -224,6 +242,21 @@ fn find_font(names: &[String]) -> Option<Vec<u8>> {
 enum F {
     Regular,
     Bold,
+    Italic,
+    BoldItalic,
+    /// A comment, whose own tags say which words are bold or italic (rich.rs). Drawn in the four above.
+    Rich,
+}
+
+impl F {
+    fn of(s: &Span) -> F {
+        match (s.bold, s.italic) {
+            (false, false) => F::Regular,
+            (true, false) => F::Bold,
+            (false, true) => F::Italic,
+            (true, true) => F::BoldItalic,
+        }
+    }
 }
 
 enum Op {
@@ -270,6 +303,8 @@ struct Builder<'t> {
     t: &'t Template,
     regular: FontData,
     bold: FontData,
+    italic: FontData,
+    bold_italic: FontData,
     pages: Vec<Page>,
     elems: Vec<Elem>,
     y: f32,
@@ -278,8 +313,10 @@ struct Builder<'t> {
 impl<'t> Builder<'t> {
     fn font(&mut self, f: F) -> &mut FontData {
         match f {
-            F::Regular => &mut self.regular,
+            F::Regular | F::Rich => &mut self.regular,
             F::Bold => &mut self.bold,
+            F::Italic => &mut self.italic,
+            F::BoldItalic => &mut self.bold_italic,
         }
     }
 
@@ -323,17 +360,35 @@ impl<'t> Builder<'t> {
         r
     }
 
+    fn look(&self, f: F) -> &FontData {
+        match f {
+            F::Regular | F::Rich => &self.regular,
+            F::Bold => &self.bold,
+            F::Italic => &self.italic,
+            F::BoldItalic => &self.bold_italic,
+        }
+    }
+
     fn text(&mut self, x: f32, y: f32, font: F, size: f32, s: &str, color: (f32, f32, f32)) {
+        if font == F::Rich {
+            let mut x = x;
+            for s in rich::spans(s) {
+                let f = F::of(&s);
+                self.text(x, y, f, size, &s.text, color);
+                x += self.look(f).width(&s.text, size);
+            }
+            return;
+        }
         let glyphs = self.font(font).glyphs(s);
         self.page().ops.push(Op::Text { x, y, font, size, glyphs, color });
     }
 
     /// Breaks text into lines that fit `width`, keeping the instructor's own line breaks. Words longer than a line are split.
     fn wrap(&self, text: &str, font: F, size: f32, width: f32) -> Vec<String> {
-        let fd = match font {
-            F::Regular => &self.regular,
-            F::Bold => &self.bold,
-        };
+        if font == F::Rich {
+            return self.wrap_rich(text, size, width);
+        }
+        let fd = self.look(font);
         let mut lines = Vec::new();
         for para in text.replace("\r\n", "\n").split('\n') {
             let mut line = String::new();
@@ -358,6 +413,54 @@ impl<'t> Builder<'t> {
                 line = w;
             }
             lines.push(line);
+        }
+        lines
+    }
+
+    fn width(&self, font: F, s: &str, size: f32) -> f32 {
+        match font {
+            F::Rich => rich::spans(s).iter().map(|s| self.look(F::of(s)).width(&s.text, size)).sum(),
+            _ => self.look(font).width(s, size),
+        }
+    }
+
+    /// `wrap` for a comment with bold or italic words. Each line comes back with its own tags.
+    fn wrap_rich(&self, text: &str, size: f32, width: f32) -> Vec<String> {
+        if !text.contains('<') {
+            return self.wrap(text, F::Regular, size, width);
+        }
+        type Letter = (char, F);
+        let write = |l: &[Letter]| rich::tagged(&l.iter().map(|(c, f)| Span { text: c.to_string(), bold: matches!(f, F::Bold | F::BoldItalic), italic: matches!(f, F::Italic | F::BoldItalic) }).collect::<Vec<_>>());
+        let wide = |l: &[Letter]| l.iter().map(|(c, f)| self.look(*f).width(c.encode_utf8(&mut [0; 4]), size)).sum::<f32>();
+        let mut lines = Vec::new();
+        for para in rich::lines(&text.replace("\r\n", "\n")) {
+            let letters: Vec<Letter> = para.iter().flat_map(|s| s.text.chars().map(move |c| (c, F::of(s)))).collect();
+            let mut line: Vec<Letter> = Vec::new();
+            let mut at = 0;
+            while at <= letters.len() {
+                let end = letters[at..].iter().position(|l| l.0 == ' ').map_or(letters.len(), |n| at + n);
+                let mut more = line.clone();
+                // The space before the word goes with it, in its own look.
+                more.extend(&letters[if line.is_empty() { at } else { at - 1 }..end]);
+                if wide(&more) <= width {
+                    line = more;
+                } else {
+                    if !line.is_empty() {
+                        lines.push(write(&line));
+                    }
+                    line = Vec::new();
+                    for l in &letters[at..end] {
+                        line.push(*l);
+                        if wide(&line) > width && line.len() > 1 {
+                            line.pop();
+                            lines.push(write(&line));
+                            line = vec![*l];
+                        }
+                    }
+                }
+                at = end + 1;
+            }
+            lines.push(write(&line));
         }
         lines
     }
@@ -419,7 +522,7 @@ fn row_cells(b: &Builder, row: &FormRow) -> Cells {
                     lines.extend(b.wrap(&row.level, F::Regular, t.sizes.small, w).into_iter().map(|l| (l, F::Regular, t.sizes.small)));
                 }
             }
-            "comments" => lines.extend(b.wrap(&row.comment, F::Regular, t.sizes.body, w).into_iter().map(|l| (l, F::Regular, t.sizes.body))),
+            "comments" => lines.extend(b.wrap(&row.comment, F::Rich, t.sizes.body, w).into_iter().map(|l| (l, F::Rich, t.sizes.body))),
             _ => {}
         }
         lines.retain(|(l, _, _)| !l.trim().is_empty());
@@ -479,7 +582,7 @@ fn draw_row(b: &mut Builder, cells: &Cells, tr: Option<usize>, header: bool) {
             let mut y = top - pad;
             for (line, font, size) in lines {
                 y -= Builder::leading(*size);
-                let lw = b.font(*font).width(line, *size);
+                let lw = b.width(*font, line, *size);
                 let lx = match c.align.as_str() {
                     "center" => x + (cw - lw) / 2.0,
                     "right" => x + cw - pad - lw,
@@ -568,12 +671,12 @@ fn layout_form(b: &mut Builder, form: &Form, parent: usize) {
     b.text(x0 + t.sizes.padding * 2.0, top - hh + t.sizes.padding + t.sizes.header * 0.3, F::Bold, t.sizes.header, &t.additional_title, band_text);
     b.end();
     b.y = top - hh - t.sizes.padding * 2.0;
-    for para in form.additional.replace("\r\n", "\n").split("\n\n") {
+    for para in rich::paragraphs(&form.additional.replace("\r\n", "\n")) {
         if para.trim().is_empty() {
             continue;
         }
         let p = b.elem(StructRole::P, parent);
-        let lines = b.wrap(para, F::Regular, t.sizes.body, width);
+        let lines = b.wrap(&para, F::Rich, t.sizes.body, width);
         let mut open = false;
         for line in lines {
             if b.y - Builder::leading(t.sizes.body) < b.bottom() {
@@ -588,7 +691,7 @@ fn layout_form(b: &mut Builder, form: &Form, parent: usize) {
                 open = true;
             }
             b.y -= Builder::leading(t.sizes.body);
-            b.text(x0, b.y + t.sizes.body * 0.25, F::Regular, t.sizes.body, &line, text);
+            b.text(x0, b.y + t.sizes.body * 0.25, F::Rich, t.sizes.body, &line, text);
         }
         if open {
             b.end();
@@ -796,7 +899,7 @@ fn layout_pages(b: &mut Builder, pages: &[OwnPage], marks: &[Mark], places: &[Pl
             let e = b.elem(StructRole::P, parent);
             let head = if spots.is_empty() && !m.quote.is_empty() { format!("Comment {n}, on \u{201c}{}\u{201d}", m.quote.chars().take(60).collect::<String>()) } else { format!("Comment {n}") };
             let mut lines: Vec<(String, F, usize, bool)> = b.wrap(&head, F::Bold, small, margin.width).into_iter().map(|l| (l, F::Bold, e, false)).collect();
-            lines.extend(b.wrap(&m.note, F::Regular, small, margin.width).into_iter().map(|l| (l, F::Regular, e, false)));
+            lines.extend(b.wrap(&m.note, F::Rich, small, margin.width).into_iter().map(|l| (l, F::Rich, e, false)));
             lines.last_mut().expect("a heading").3 = true;
             if margin.waiting.is_empty() {
                 if let Some((_, y, _, h0)) = spots.first() {
@@ -962,7 +1065,7 @@ fn layout_paper(b: &mut Builder, paper: &MarkedPaper, form: &Form, parent: usize
                 let small = t.sizes.small + 0.5;
                 let c = b.elem(StructRole::P, parent);
                 let mut text: Vec<(String, F, usize, bool)> = vec![(format!("Comment {n}"), F::Bold, c, false)];
-                text.extend(b.wrap(&m.note, F::Regular, small, margin.width).into_iter().map(|l| (l, F::Regular, c, false)));
+                text.extend(b.wrap(&m.note, F::Rich, small, margin.width).into_iter().map(|l| (l, F::Rich, c, false)));
                 text.last_mut().expect("a heading").3 = true;
                 if margin.waiting.is_empty() {
                     margin.y = margin.y.min(line_top);
@@ -986,7 +1089,7 @@ struct Embedded {
     remap: subsetter::GlyphRemapper,
 }
 
-fn embed(pdf: &mut Pdf, next: &mut impl FnMut() -> Ref, font: &FontData) -> Result<Embedded> {
+fn embed(pdf: &mut Pdf, next: &mut impl FnMut() -> Ref, font: &FontData, slant: f32) -> Result<Embedded> {
     let mut remap = subsetter::GlyphRemapper::new();
     remap.remap(0);
     for g in font.used.keys() {
@@ -1019,9 +1122,9 @@ fn embed(pdf: &mut Pdf, next: &mut impl FnMut() -> Ref, font: &FontData) -> Resu
     c.finish();
     pdf.font_descriptor(desc)
         .name(Name(base.as_bytes()))
-        .flags(FontFlags::NON_SYMBOLIC)
+        .flags(if slant == 0.0 { FontFlags::NON_SYMBOLIC } else { FontFlags::NON_SYMBOLIC | FontFlags::ITALIC })
         .bbox(Rect::new(font.bbox[0], font.bbox[1], font.bbox[2], font.bbox[3]))
-        .italic_angle(0.0)
+        .italic_angle(slant)
         .ascent(font.ascent)
         .descent(font.descent)
         .cap_height(font.cap)
@@ -1342,7 +1445,9 @@ impl OwnPage {
 fn write(template: &Template, title: &str, own_pages: usize, photos: &[Photo], layout: impl FnOnce(&mut Builder)) -> Result<(Vec<u8>, Vec<u32>)> {
     let regular = find_font(&template.fonts.regular).ok_or("No usable font was found on this computer for the PDF form. The template lists the fonts it looks for.")?;
     let bold = find_font(&template.fonts.bold).unwrap_or_else(|| regular.clone());
-    let mut b = Builder { t: template, regular: FontData::load(regular)?, bold: FontData::load(bold)?, pages: Vec::new(), elems: Vec::new(), y: 0.0 };
+    let italic = find_font(&template.fonts.italic).unwrap_or_else(|| regular.clone());
+    let bold_italic = find_font(&template.fonts.bold_italic).unwrap_or_else(|| bold.clone());
+    let mut b = Builder { t: template, regular: FontData::load(regular)?, bold: FontData::load(bold)?, italic: FontData::load(italic)?, bold_italic: FontData::load(bold_italic)?, pages: Vec::new(), elems: Vec::new(), y: 0.0 };
     b.elems.push(Elem { role: StructRole::Document, parent: None, kids: Vec::new(), header_scope: false, actual: None });
     layout(&mut b);
 
@@ -1361,8 +1466,11 @@ fn write(template: &Template, title: &str, own_pages: usize, photos: &[Photo], l
     let content_refs: Vec<Ref> = b.pages.iter().map(|_| next()).collect();
     let elem_refs: Vec<Ref> = b.elems.iter().map(|_| next()).collect();
     let parent_arrays: Vec<Ref> = b.pages.iter().map(|_| next()).collect();
-    let reg = embed(&mut pdf, &mut next, &b.regular)?;
-    let bld = embed(&mut pdf, &mut next, &b.bold)?;
+    let reg = embed(&mut pdf, &mut next, &b.regular, 0.0)?;
+    let bld = embed(&mut pdf, &mut next, &b.bold, 0.0)?;
+    // Only a file with italic words in it carries the italic fonts.
+    let ital = if b.italic.used.is_empty() { None } else { Some(embed(&mut pdf, &mut next, &b.italic, -12.0)?) };
+    let bld_ital = if b.bold_italic.used.is_empty() { None } else { Some(embed(&mut pdf, &mut next, &b.bold_italic, -12.0)?) };
 
     let over = next();
     pdf.ext_graphics(over).blend_mode(BlendMode::Multiply);
@@ -1402,8 +1510,10 @@ fn write(template: &Template, title: &str, own_pages: usize, photos: &[Photo], l
                 }
                 Op::Text { x, y, font, size, glyphs, color } => {
                     let (name, map) = match font {
-                        F::Regular => (Name(b"F1"), &reg.remap),
+                        F::Regular | F::Rich => (Name(b"F1"), &reg.remap),
                         F::Bold => (Name(b"F2"), &bld.remap),
+                        F::Italic => (Name(b"F3"), &ital.as_ref().expect("embedded when used").remap),
+                        F::BoldItalic => (Name(b"F4"), &bld_ital.as_ref().expect("embedded when used").remap),
                     };
                     let bytes: Vec<u8> = glyphs.iter().flat_map(|g| map.get(*g).unwrap_or(0).to_be_bytes()).collect();
                     c.set_fill_rgb(color.0, color.1, color.2);
@@ -1453,6 +1563,11 @@ fn write(template: &Template, title: &str, own_pages: usize, photos: &[Photo], l
         let mut fonts = res.fonts();
         fonts.pair(Name(b"F1"), reg.type0);
         fonts.pair(Name(b"F2"), bld.type0);
+        for (name, f) in [(b"F3", &ital), (b"F4", &bld_ital)] {
+            if let Some(f) = f {
+                fonts.pair(Name(name), f.type0);
+            }
+        }
         fonts.finish();
         res.ext_g_states().pair(Name(b"Over"), over);
         let own: Vec<usize> = page.ops.iter().filter_map(|o| if let Op::Picture { index, .. } = o { Some(*index) } else { None }).collect();
@@ -1689,6 +1804,31 @@ mod tests {
         let bytes = render_words(&t, &many, "S-1234: Paper").unwrap();
         assert!(lopdf::Document::load_mem(&bytes).unwrap().get_pages().len() > 1);
         assert!(pdf_extract::extract_text_from_mem(&bytes).unwrap().contains("Paragraph 79"));
+    }
+
+    #[test]
+    fn bold_and_italic_words_in_comments_are_set_in_those_fonts() {
+        let t = Template::load(None).unwrap();
+        if [&t.fonts.regular, &t.fonts.bold, &t.fonts.italic, &t.fonts.bold_italic].iter().any(|f| find_font(f).is_none()) {
+            eprintln!("no system font; skipping");
+            return;
+        }
+        let mut form = sample_form("Ada Quill");
+        let sheets = |f: &Form| {
+            let bytes = render(&t, std::slice::from_ref(f), "Form").unwrap();
+            (pdf_extract::extract_text_from_mem(&bytes).unwrap().split_whitespace().collect::<Vec<_>>().join(" "), String::from_utf8_lossy(&bytes).matches("/Type /Font /Subtype /Type0").count().max(String::from_utf8_lossy(&bytes).matches("/Subtype /Type0").count()))
+        };
+        let (_, plain) = sheets(&form);
+        form.rows[3].comment = "Italicize the journal, <i>Communication Education and the Teaching of Public Speaking in Every Classroom</i>, <b>not the <i>article</i></b>. ".repeat(4);
+        form.additional = "First <i>one\n\nand two</i> &c. 3 < 4".into();
+        let (words, rich) = sheets(&form);
+        assert_eq!((plain, rich), (2, 4), "the italic fonts come along only when they are used");
+        assert!(!words.contains("<i>") && !words.contains("</b>"), "{words}");
+        assert!(words.contains("First one and two &c. 3 < 4"), "{words}");
+        assert_eq!(words.matches("Classroom, not the article.").count(), 4, "{words}");
+        if let Ok(dir) = std::env::var("GRADE_PDF_OUT") {
+            std::fs::write(Path::new(&dir).join("rich-form.pdf"), render(&t, &[form], "Form").unwrap()).unwrap();
+        }
     }
 
     #[test]

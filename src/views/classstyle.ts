@@ -3,6 +3,7 @@
 // the instructor can leave out any kind that does not suit the class before anything goes on a paper. What was put on can be taken back.
 
 import { api, STYLES, type Assignment, type Mark, type OverviewRow, type Student, type WorkFile } from "../api.ts";
+import { richNodes } from "../richbox.ts";
 import { gradingStatus } from "../logic.ts";
 import { NameFinder } from "../names.ts";
 import { go } from "../state.ts";
@@ -142,7 +143,7 @@ async function putOnAll(a: Assignment, rows: OverviewRow[], files: WorkFile[]): 
       h("caption", {}, `${many(picks.length, "comment")} for ${many(ready.size, "paper")}`),
       h("thead", {}, h("tr", {}, ["Use", "Comment", "Papers", "Places"].map((c) => h("th", { scope: "col" }, c)))),
       h("tbody", {}, picks.map((p) => h("tr", {}, h("td", {}, p.box),
-        h("th", { scope: "row" }, h("details", {}, h("summary", {}, p.title, p.name ? h("span", { class: "hint" }, ` ${p.name}`) : ""), h("p", { class: "comment-words" }, p.text))),
+        h("th", { scope: "row" }, h("details", {}, h("summary", {}, p.title, p.name ? h("span", { class: "hint" }, ` ${p.name}`) : ""), h("p", { class: "comment-words" }, richNodes(p.text)))),
         h("td", { class: "num" }, String(p.k.papers.size)), h("td", { class: "num" }, String(p.k.places))))))),
     sum, ...notes, leftOut), [
     { label: "Put them on the papers", primary: true, run: () => {

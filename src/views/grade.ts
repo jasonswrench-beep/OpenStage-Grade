@@ -5,8 +5,10 @@
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type Mark, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
-import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, splice, timestampsIn } from "../logic.ts";
+import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, timestampsIn } from "../logic.ts";
 import { COVER, NameFinder } from "../names.ts";
+import { dressed, plainText } from "../rich.ts";
+import { formatButtons, richBox, richNodes, type RichBox } from "../richbox.ts";
 import { go } from "../state.ts";
 import { dialog, fail, field, flushSaves, h, icon, pickSave, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
@@ -90,6 +92,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   /** While names are hidden: finds them on the paper and in what is said about it, so they can be covered. */
   const names = a.blind ? new NameFinder(students0.find((s) => s.id === studentId)!, students0) : null;
   const hideIn = (t: string) => (names ? names.mask(t, "note") : t);
+  /** A comment as it looks, names covered while they are hidden. */
+  const shown = (t: string) => richNodes(dressed(t, hideIn(plainText(t))));
   /** An error can name the student's file. */
   const problemText = (e: unknown) => (names ? names.mask(String(e), "top") : String(e));
   const fileLabel = (w: WorkFile, i: number) => (a.blind ? `Work file ${i + 1}` : w.originalName);
@@ -109,7 +113,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const rows = flatten(rubric);
   const mine = files.filter((f) => f.studentId === studentId);
   /** The comment box the instructor last worked in; library comments go there. */
-  let target: HTMLTextAreaElement | null = null;
+  let target: RichBox | null = null;
   /** The paper shown with its comments and edits, and the words last selected on it: library comments go there instead. */
   let paper: Paper | null = null;
   let toPaper: Sel | null = null;
@@ -191,7 +195,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   // ------------------------------------------------------------------ rubric panel
   const scoreOf = (r: Row) => sheet.rows.find((x) => `${x.criterionId}:${x.subrowId}` === r.key);
   const subId = (r: Row) => r.subrow?.id ?? 0;
-  const commentBoxes = new Map<string, HTMLTextAreaElement>();
+  const commentBoxes = new Map<string, RichBox>();
 
   /** On a level list, the keys 1 to 9 pick that level. */
   const numberKeys = (select: HTMLSelectElement, levels: Level[]) =>
@@ -226,7 +230,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       libIn.placeholder = now?.score != null ? formatMilli(now.score) : "";
     };
     showLib();
-    const box = h("textarea", { rows: 2, "aria-label": `${r.label}, comment`, "data-row": r.key });
+    const box = richBox({ rows: 2, "aria-label": `${r.label}, comment`, "data-row": r.key });
     box.value = s?.comment ?? "";
     commentBoxes.set(r.key, box);
     const desc = h("p", { class: "level-desc", id: `desc-${r.key.replace(":", "-")}` });
@@ -311,6 +315,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
         : h("div", { class: "row-controls" }, select, scoreIn),
       desc,
       box,
+      formatButtons(box),
       h("button", {
         type: "button", class: "small link",
         "aria-label": `Save the ${r.label} comment to the library`,
@@ -332,7 +337,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     ) };
   });
 
-  const additional = h("textarea", { rows: 6, id: "additional" });
+  const additional = richBox({ rows: 6, id: "additional" });
   additional.value = sheet.additional;
   wireCommentBox(additional, (text) => api.gradeSetAdditional(assignmentId, studentId, text));
   additional.addEventListener("focus", () => {
@@ -342,7 +347,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     drawComments();
   });
 
-  function wireCommentBox(box: HTMLTextAreaElement, saveFn: (text: string) => Promise<void>): void {
+  function wireCommentBox(box: RichBox, saveFn: (text: string) => Promise<void>): void {
     const key = `text:${box.dataset.row ?? box.id}`;
     const persist = () => {
       savedState("Saving…");
@@ -355,7 +360,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       // A slash code followed by Space, Tab or Enter becomes the library comment, exactly as stored.
       if (e.key !== " " && e.key !== "Tab" && e.key !== "Enter") return;
       if (e.ctrlKey || e.altKey || e.shiftKey) return;
-      const hit = codeBeforeCaret(box.value, box.selectionStart ?? 0);
+      const hit = codeBeforeCaret(box.words, box.selectionStart);
       if (!hit) return;
       const typed = hit.code.toLowerCase();
       // The instructor's own shortcut first, then a catalog ID typed as a shortcut, then an older APA review code mapped to its comment.
@@ -366,12 +371,10 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     });
   }
 
-  async function insertInto(box: HTMLTextAreaElement, start: number, end: number, lib: Comment): Promise<void> {
+  async function insertInto(box: RichBox, start: number, end: number, lib: Comment): Promise<void> {
     try {
       const text = await api.commentUse(lib.id!);
-      const r = splice(box.value, start, end, text);
-      box.value = r.text;
-      box.setSelectionRange(r.caret, r.caret);
+      box.insert(start, end, text);
       box.dispatchEvent(new Event("input"));
       lib.uses += 1;
       status(`Inserted ${lib.code ? "/" + lib.code : lib.title ? `"${lib.title}"` : "the comment"}.`);
@@ -381,9 +384,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   }
 
   /** Where a chosen comment goes: the comment box last worked in, or the note to the student. */
-  const boxName = (box: HTMLTextAreaElement) => box.getAttribute("aria-label") ?? "Note to the student";
+  const boxName = (box: RichBox) => box.getAttribute("aria-label") ?? "Note to the student";
   /** Says, under the comment just chosen, where it went, with a way to see it there. */
-  function confirmAdded(item: HTMLElement | null, box: HTMLTextAreaElement): void {
+  function confirmAdded(item: HTMLElement | null, box: RichBox): void {
     panel.querySelectorAll(".added").forEach((x) => x.remove());
     if (!item) return;
     item.after(h("p", { class: "added", role: "status" }, `Added to ${boxName(box)}. `,
@@ -401,9 +404,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       return;
     }
     const box = target ?? additional;
-    const at = box.selectionStart ?? box.value.length;
-    const atEnd = box.selectionEnd ?? at;
-    const needsSpace = at > 0 && !/\s$/.test(box.value.slice(0, at));
+    const at = box.selectionStart;
+    const atEnd = box.selectionEnd;
+    const needsSpace = at > 0 && !/\s$/.test(box.words.slice(0, at));
     // The box usually sits in a panel that is closed while the comment list is open, so focus stays here and the status says where it went.
     const done = () => {
       confirmAdded(item, box);
@@ -411,8 +414,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       else status(`Inserted into ${boxName(box)}. Choose Show it to read or tailor it.`);
     };
     if (needsSpace) {
-      box.value = box.value.slice(0, at) + " " + box.value.slice(at);
-      box.setSelectionRange(at + 1, atEnd + 1);
+      box.insert(at, at, " ");
       insertInto(box, at + 1, atEnd + 1, lib).then(done);
     } else insertInto(box, at, atEnd, lib).then(done);
   }
@@ -450,14 +452,14 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     h("li", {},
       h("button", {
         type: "button", class: "comment-item",
-        "aria-label": `Insert${c.code ? " /" + c.code : ""}: ${c.title || c.text.slice(0, 80)}${c.subject ? `, ${c.subject}, ${c.section}` : ""}`,
+        "aria-label": `Insert${c.code ? " /" + c.code : ""}: ${c.title || plainText(c.text).slice(0, 80)}${c.subject ? `, ${c.subject}, ${c.section}` : ""}`,
         onclick: (ev: Event) => insertComment(c, ev.currentTarget as HTMLElement),
       },
         fit ? h("span", { class: "fit" }, "Matches this row") : null,
         c.subject ? h("span", { class: "where" }, `${c.subject} \u203a ${c.section}`) : c.assignmentId ? h("span", { class: "where" }, "This assignment") : null,
         c.code ? h("code", {}, "/" + c.code) : null,
         c.title ? h("strong", {}, " " + c.title) : null,
-        h("span", { class: "comment-text" }, c.text),
+        h("span", { class: "comment-text" }, richNodes(c.text)),
       ),
     );
   /** Says where a chosen comment will go: the selected words on the paper, or a comment box. */
@@ -481,7 +483,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     const items = library
       .filter((c) => fits(c.subject))
       .filter((c) => (source.value === "all" ? true : source.value === "own" ? !!c.assignmentId : source.value === "mine" ? !c.catalogId && !c.assignmentId : c.subject === sub?.name && (!section.value || c.section === section.value)))
-      .filter((c) => matches(q, c.text, c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? ""))
+      .filter((c) => matches(q, plainText(c.text), c.code, c.title, c.tags, c.subject ?? "", c.section ?? "", c.catalogId ?? ""))
       .map((c) => ({ c, fit: fitOf(c, activeRow && { criterionId: activeRow.criterion.id!, subrowId: activeRow.subrow?.id ?? null }, levelId) }))
       // Within a subject, the catalog's own order (section by section); otherwise the assignment's comments in their order, then the most used.
       .sort((x, y) => Number(y.fit) - Number(x.fit) || (sub ? (catalogPos.get(x.c.catalogId ?? "") ?? 0) - (catalogPos.get(y.c.catalogId ?? "") ?? 0) : 0));
@@ -535,7 +537,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   let player: HTMLMediaElement | null = null;
   const stampList = h("ul", { class: "stamp-list", "aria-label": "Comments by time" });
   function drawStamps(): void {
-    const stamps = timestampsIn(additional.value);
+    const stamps = timestampsIn(additional.words);
     stampList.replaceChildren(
       ...stamps.map((t) =>
         h("li", {}, h("button", {
@@ -560,7 +562,6 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     const stamp = `[${formatClock(player.currentTime)}] `;
     const body = additional.value.replace(/\s+$/, "");
     additional.value = body ? `${body}\n${stamp}` : stamp;
-    additional.setSelectionRange(additional.value.length, additional.value.length);
     additional.dispatchEvent(new Event("input"));
     reveal(additional);
     status(`Added ${stamp.trim()} to the note to the student. Type the comment, or a slash and a code.`);
@@ -584,8 +585,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       h("summary", {}, `About the whole paper: ${s(said, "rubric comment")}${note ? " and a note to the student" : ""}`),
       h("dl", {}, told.flatMap((x) => [
         h("dt", {}, x.label, " ", h("strong", {}, [x.level, x.score !== null ? `${formatMilli(x.score)} of ${formatMilli(x.max)}` : "not scored"].filter(Boolean).join(", "))),
-        x.text.trim() ? h("dd", {}, hideIn(x.text)) : null,
-      ]), note ? [h("dt", {}, "Note to the student"), h("dd", {}, hideIn(additional.value))] : null),
+        x.text.trim() ? h("dd", {}, shown(x.text)) : null,
+      ]), note ? [h("dt", {}, "Note to the student"), h("dd", {}, shown(additional.value))] : null),
       h("div", { class: "button-row" },
         h("button", { type: "button", class: "small", onclick: () => setTool("rubric") }, "Change rubric comments"),
         h("button", { type: "button", class: "small", onclick: () => reveal(additional) }, "Change the note")),
@@ -1236,7 +1237,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       .map((c) => commentItem(c, false)));
   };
   const feedbackBody = h("div", {},
-    field("Note to the student", additional, "Your overall message to the student. It is printed as the last page of the PDF form and added to the annotated Word copy. Timed comments from audio and video go here too."),
+    formatButtons(additional),
+    field("Note to the student", additional, "Ctrl+B is bold and Ctrl+I italic. Your overall message to the student. It is printed as the last page of the PDF form and added to the annotated Word copy. Timed comments from audio and video go here too."),
     h("button", {
       type: "button", class: "small",
       onclick: async () => {

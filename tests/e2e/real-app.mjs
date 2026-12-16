@@ -412,7 +412,7 @@ async function run() {
   const s3 = paraText.length - 12;
   await selectIn(s3, s3 + 5);
   await key("m", "ctrl", "alt");
-  check("Ctrl+Alt+M opens a comment box on the selected words", await js("document.activeElement.id === 'paper-input' && document.activeElement.tagName === 'TEXTAREA'"));
+  check("Ctrl+Alt+M opens a comment box on the selected words", await js("document.activeElement.id === 'paper-input' && document.activeElement.classList.contains('rich-box')"));
   await type("Good point. /thesis");
   await key(" ");
   await key("Enter", "ctrl");
@@ -673,7 +673,7 @@ async function run() {
   await wait(600);
   const cyRow = async () => (await invoke("grade_get", { assignmentId: a.id, studentId: id.Cy })).rows.find((r) => r.subrowId === integration.id);
   check("Picking the level an assignment's comment goes with does not put the comment in", (await cyRow())?.comment === "" && (await cyRow())?.score === 3000, JSON.stringify(await cyRow()));
-  await js(`document.querySelector('#evaluation-panel [data-row="${rubric.criteria[1].id}:${integration.id}"] textarea').focus(), 1`);
+  await js(`document.querySelector('#evaluation-panel [data-row="${rubric.criteria[1].id}:${integration.id}"] .rich-box').focus(), 1`);
   await railOpen("Comments");
   const ownList = await js("return [...document.querySelectorAll('#evaluation-panel .comment-item')].map(b=>b.textContent)");
   check("Grading opens on This assignment, with the comment for this level first", (await from()) === "own" && ownList.length === 2 && ownList[0].startsWith("Matches this row") && ownList[0].includes("own words") && !ownList[1].includes("Matches"), JSON.stringify(ownList));
@@ -681,11 +681,11 @@ async function run() {
   await wait(800);
   check("Choosing it puts it in the row's comment byte for byte", (await cyRow())?.comment === ownText, JSON.stringify(await cyRow()));
   await railOpen("Rubric");
-  await js(`const t=document.querySelector('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] textarea'); t.focus(); t.value=''; return 1`);
+  await js(`const t=document.querySelector('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] .rich-box'); t.focus(); t.value=''; return 1`);
   await type("/thesis");
   await key("Enter");
   await wait(800);
-  check("A shortcut both use gives the assignment's comment", await js(`return document.querySelector('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] textarea').value`) === ownText);
+  check("A shortcut both use gives the assignment's comment", await js(`return document.querySelector('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] .rich-box').value`) === ownText);
   await js(`[...document.querySelectorAll('#evaluation-panel [data-row="${rubric.criteria[0].id}:0"] button')].find(b=>b.textContent==='Save for this assignment').click(), 1`);
   await settle("document.querySelector('dialog.dlg') !== null");
   await setIn("Comment text", "Saved while grading.");
@@ -887,6 +887,70 @@ async function run() {
   check("While names are hidden, the list gives none", /A classmate's name seems to be in the note/.test(ready3) && /S-\d{4}/.test(ready3) && !/\bBo\b|Ada|Lovelace|Chen/.test(ready3), ready3);
   await invoke("assignment_update", { assignment: clsNow });
   await openCls();
+  // Bold and italic, typed the way they are typed anywhere else.
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${cls.id}, studentId: ${id.Ada} })), 1`);
+  await settle("document.querySelector('h1')?.textContent === 'Grading: Ada Lovelace' && document.querySelector('.paper [data-para]') !== null");
+  await railOpen("Rubric");
+  await js("document.querySelector('#evaluation-panel .rich-box').focus(), 1");
+  const richRow = async () => { await wait(700); return (await invoke("grade_get", { assignmentId: cls.id, studentId: id.Ada })).rows.map((r) => r.comment).find(Boolean) ?? ""; };
+  const boxHas = () => js("return document.querySelector('#evaluation-panel .rich-box').value");
+  await type("See  the ");
+  await key("i", "ctrl");
+  check("Ctrl+I presses the Italic button in", await js("return document.querySelector('#evaluation-panel .format[title^=Italic]').getAttribute('aria-pressed')") === "true");
+  await type("Journal");
+  await key("i", "ctrl");
+  await type(", 3 < 4, ");
+  await key("b", "ctrl");
+  await type("now");
+  await key("b", "ctrl");
+  await type(".");
+  const typedRich = "See  the <i>Journal</i>, 3 < 4, <b>now</b>.";
+  check("Ctrl+I and Ctrl+B are kept in a rubric comment", (await richRow()) === typedRich, await richRow());
+  check("They show as italic and bold, not as tags", await js("const b=document.querySelector('#evaluation-panel .rich-box'); return !b.innerText.includes('<i>') && getComputedStyle(b.querySelector('i')).fontStyle === 'italic' && +getComputedStyle(b.querySelector('b')).fontWeight >= 700"));
+  check("The summary above the paper shows them too", await js("return document.querySelector('.overall dd em')?.textContent === 'Journal' && document.querySelector('.overall dd strong')?.textContent === 'now'"));
+  const enter = async () => { for (const type of ["keyDown", "keyUp"]) await send("Input.dispatchKeyEvent", { type, key: "Enter", code: "Enter", windowsVirtualKeyCode: 13, ...(type === "keyDown" ? { text: "\r" } : {}) }); await wait(120); };
+  for (let k = 0; k < 2; k++) { await enter(); await type(k ? "Third" : "Second"); }
+  check("Enter starts a new line", (await richRow()) === typedRich + "\nSecond\nThird", JSON.stringify(await richRow()));
+  await enter();
+  check("A line break at the end counts once", (await boxHas()) === typedRich + "\nSecond\nThird\n", JSON.stringify(await boxHas()));
+  await type("/thesis");
+  await key("Enter");
+  const withCode = await richRow();
+  check("A shortcut after formatted words still works, and leaves them as they were", withCode.startsWith(typedRich + "\nSecond\nThird\n") && withCode.length > typedRich.length + 25 && !withCode.includes("/thesis"), JSON.stringify(withCode));
+  // Words selected, made italic with the button, and put back with Ctrl+Z.
+  await js("const b=document.querySelector('#evaluation-panel .rich-box'); b.value='Read Style Guide today'; b.setSelectionRange(5, 16); document.querySelector('#evaluation-panel .format[title^=Italic]').click(); return 1");
+  check("The Italic button works on selected words", (await boxHas()) === "Read <i>Style Guide</i> today", await boxHas());
+  await js("document.querySelector('#evaluation-panel .format[title^=Italic]').click(), 1");
+  check("Pressed again, it takes the italic off", (await boxHas()) === "Read Style Guide today", await boxHas());
+  await key("b", "ctrl");
+  await js("document.execCommand('undo'), 1");
+  check("Undo takes back the bold", (await boxHas()) === "Read Style Guide today", await boxHas());
+  // Pasted from Word: the words, with bold and italic and nothing else.
+  await js(`const b=document.querySelector('#evaluation-panel .rich-box'); b.value='Add: '; b.focus(); const d=new DataTransfer(); d.setData('text/plain', 'Lark, J. (2020).  Sleep Journal, 3.\\r\\nNext'); d.setData('text/html', '<html><head><style>p{color:red}</style></head><body><p style="color:red">Lark, J.\\n (2020).&nbsp; <span style="font-style:italic">Sleep\\nJournal</span>, <b>3</b>.</p><p><img src=x onerror="window.ranPaste=1"><u>Next</u></p></body></html>'); b.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true })); return 1`);
+  const pastedRich = "Add: Lark, J. (2020).  <i>Sleep Journal</i>, <b>3</b>.\nNext";
+  check("Pasting from Word keeps the words, bold and italic, and drops the rest", (await boxHas()) === pastedRich && (await js("return window.ranPaste ?? 0")) === 0 && (await js("return !document.querySelector('#evaluation-panel .rich-box').querySelector('img,u,p,span[style*=color]')")), JSON.stringify(await boxHas()));
+  await key("u", "ctrl");
+  check("Underline is not kept", (await boxHas()) === pastedRich, await boxHas());
+  await richRow();
+  if (process.env.E2E_KEEP) { const s = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(process.env.E2E_KEEP, "rich.png"), Buffer.from((s.result ?? s).data, "base64")); }
+  // Beside words on the paper, and out again in the bubble.
+  const marksBefore = (await clsMarks())[id.Ada].length;
+  await js("const p=document.querySelector('.paper [data-para=\"1\"]') ?? document.querySelector('.paper [data-para]'); const w=document.createTreeWalker(p, NodeFilter.SHOW_TEXT); let n=w.nextNode(); while(n && n.length<6) n=w.nextNode(); const r=document.createRange(); r.setStart(n,0); r.setEnd(n,5); const s=getSelection(); s.removeAllRanges(); s.addRange(r); p.focus?.(); document.dispatchEvent(new Event('selectionchange')); return 1");
+  await wait(300);
+  await js("[...document.querySelectorAll('.reader-toolbar button')].find(b=>b.textContent.trim()==='Comment').click(), 1");
+  await settle("document.activeElement?.id === 'paper-input'");
+  if (process.env.E2E_KEEP) { const s = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(process.env.E2E_KEEP, "rich-popover.png"), Buffer.from((s.result ?? s).data, "base64")); }
+  await type("Italicize ");
+  await key("i", "ctrl");
+  await type("this");
+  await key("Enter", "ctrl");
+  await wait(700);
+  const richMark = (await invoke("mark_list", { workId: (await invoke("work_list", { assignmentId: cls.id })).find((w) => w.studentId === id.Ada).id })).find((m) => m.note.startsWith("Italicize"));
+  check("A comment on the paper keeps its italic, and its bubble shows it", richMark?.note === "Italicize <i>this</i>" && await js("return [...document.querySelectorAll('.bubble .note em')].some(e=>e.textContent==='this')"), JSON.stringify(richMark?.note));
+  if (richMark) await invoke("mark_delete", { id: richMark.id });
+  check("The paper's other comments are as they were", (await clsMarks())[id.Ada].length === marksBefore);
+  for (const r of (await invoke("grade_get", { assignmentId: cls.id, studentId: id.Ada })).rows.filter((x) => x.comment)) await invoke("grade_set_comment", { assignmentId: cls.id, studentId: id.Ada, criterionId: r.criterionId, subrowId: r.subrowId, text: "" });
+  await openCls();
   // One is changed by hand, and stays when the rest are taken back.
   await invoke("mark_save", { mark: { ...onAll[id.Ada][0], note: "My own words." } });
   await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Take back the') && !b.hidden)");
@@ -918,7 +982,8 @@ async function run() {
   check("The header, author line and full name are covered; a cited author and the title are not", u.LOVELACE === "true" && u["Ada B. Lovelace"] === "true" && u["Ada Lovelace"] === "true" && u["Lovelace (1843)"] === "false" && u["Sleep and Learning"] === "false", JSON.stringify(u));
   const shot = async (name) => { if (!process.env.E2E_KEEP) return; await wait(500); const s = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(process.env.E2E_KEEP, name), Buffer.from((s.result ?? s).data, "base64")); };
   await shot("names-pages.png");
-  check("The student's name is nowhere else on the screen", await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style').forEach(x=>x.remove()); return !/Ada(?!pt|die)/.test(c.textContent) && /^Grading: S-/.test(document.querySelector('h1').textContent)"), await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style').forEach(x=>x.remove()); const i=c.textContent.search(/Ada(?!pt|die)/); return document.querySelector('h1').textContent+' / '+c.textContent.slice(Math.max(0,i-60),i+60)"));
+  // The boxes comments are typed in hold what the instructor wrote, so they are left out here, as plain text boxes were.
+  check("The student's name is nowhere else on the screen", await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style, .rich-box').forEach(x=>x.remove()); return !/Ada(?!pt|die)/.test(c.textContent) && /^Grading: S-/.test(document.querySelector('h1').textContent)"), await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style, .rich-box').forEach(x=>x.remove()); const i=c.textContent.search(/Ada(?!pt|die)/); return document.querySelector('h1').textContent+' / '+c.textContent.slice(Math.max(0,i-60),i+60)"));
   check("A screen reader is told a name is hidden, not the name", await js("return [...document.querySelectorAll('.textLayer > span:not(.name-stand-in)')].filter(d=>/Ada (B. )?Lovelace|LOVELACE/.test(d.textContent)).every(d=>d.getAttribute('aria-hidden')==='true' && d.nextElementSibling.textContent.includes('[name hidden]') && !/Ada/.test(d.nextElementSibling.textContent))"));
   check("The bar says how many, and that pictures are not checked", await js("return /^Names hidden where found \\(\\d+ places?\\)\\. Pictures are not checked\\.$/.test(document.querySelector('.name-tools [aria-live]').textContent)"), await js("return document.querySelector('.name-tools').textContent"));
   // A nickname is missed: select it and choose Hide this.
@@ -1056,7 +1121,7 @@ async function run() {
   await openGrading("Bo Chen");
   await key("ArrowDown", "alt");
   await key("3");
-  await js("document.querySelector('#evaluation-panel textarea').focus(), 1");
+  await js("document.querySelector('#evaluation-panel .rich-box').focus(), 1");
   await type("Typed just before a crash.");
   await wait(500);
   const rowBefore = await js("document.activeElement.getAttribute('aria-label')");

@@ -3,13 +3,15 @@
 // only its comments from another course. The other course is only read, and nothing about its students is read from it.
 
 import { api, type Assignment, type Comment, type CommentsCopied, type OtherAssignments, type Rubric, type RubricSummary } from "../api.ts";
+import { plainText } from "../rich.ts";
+import { richNodes } from "../richbox.ts";
 import { go } from "../state.ts";
 import { confirmAction, dialog, fail, field, h, pickFiles, pickFolder, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
 import { rowOf } from "../logic.ts";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-const nameOf = (c: Comment) => (c.code ? "/" + c.code : c.title || c.text.trim().slice(0, 40));
+const nameOf = (c: Comment) => (c.code ? "/" + c.code : c.title || plainText(c.text).trim().slice(0, 40));
 
 /** The assignment page's "Comments for this assignment". It redraws itself, so it stays open and keeps its place while you work in it. */
 export function commentsSection(a: Assignment, rubrics: RubricSummary[], first: Comment[]): HTMLElement {
@@ -48,7 +50,7 @@ export function commentsSection(a: Assignment, rubrics: RubricSummary[], first: 
   const row = (c: Comment, i: number) =>
     h("tr", {},
       h("td", {}, c.code ? h("code", {}, "/" + c.code) : ""),
-      h("td", {}, c.title ? h("strong", {}, c.title) : null, h("div", { class: "comment-text" }, c.text)),
+      h("td", {}, c.title ? h("strong", {}, c.title) : null, h("div", { class: "comment-text" }, richNodes(c.text))),
       h("td", {}, rowName(c)),
       h("td", { class: "num" }, String(c.uses)),
       h("td", { class: "actions" },

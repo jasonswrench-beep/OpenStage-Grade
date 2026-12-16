@@ -5,6 +5,7 @@
 
 import type { ReadyRow, Student } from "./api.ts";
 import { nameOf, plain } from "./names.ts";
+import { plainText } from "./rich.ts";
 
 /** First names that are also ordinary words. Alone, they count only where someone is spoken to: "Grace, your thesis is clear." */
 const WORDS = new Set(["april", "art", "august", "autumn", "bill", "case", "chance", "chase", "christian", "dawn", "drew", "faith", "france", "grace", "grant", "harmony", "hope", "ivy", "joy", "june", "justice", "major", "mark", "may", "melody", "miles", "page", "paris", "rich", "rose", "sky", "summer", "will", "winter"]);
@@ -13,7 +14,8 @@ const TITLE = /^(mr|ms|mrs|mx|miss)$/;
 interface Word { word: string; text: string; capital: boolean; start: number; end: number }
 
 /** Names of classmates in something written for a student, as they stand there. */
-export function classmatesNamed(text: string, student: Student, students: Student[]): string[] {
+export function classmatesNamed(stored: string, student: Student, students: Student[]): string[] {
+  const text = plainText(stored);
   const own = nameOf(student);
   const mine = new Set([...own.first, ...own.last]);
   const words: Word[] = [...text.matchAll(/[\p{L}\p{M}\p{N}]+(?:['’-][\p{L}\p{M}\p{N}]+)*/gu)].map((m) => {

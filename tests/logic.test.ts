@@ -7,6 +7,7 @@ import { align, letters } from "../src/match.ts";
 import { drawnLetters } from "../src/glyphs.ts";
 import { NameFinder, opening } from "../src/names.ts";
 import { classmatesNamed, lookAt, started } from "../src/ready.ts";
+import { cut, dressed, pasted, plainText, spansOf, tagged } from "../src/rich.ts";
 import type { ReadyRow, Student } from "../src/api.ts";
 
 test("parseMilli matches the Rust parser", () => {
@@ -258,4 +259,20 @@ test("what is unfinished is put into words", () => {
   assert.deepEqual(say(wrong), ["\"Maria\", a name from your roster, is in 2 comments on the paper."]);
   assert.ok(!say(wrong, true).join().includes("Maria"), "no name is given while names are hidden");
   assert.ok(started(row) && !started({ ...row, scored: false, said: [], papers: [{ workId: 1, marks: 0, unread: 0 }] }));
+});
+
+test("bold and italic in a comment: pairs of tags count, anything else is words", () => {
+  const s = (text: string, bold = false, italic = false) => ({ text, bold, italic });
+  assert.deepEqual(spansOf("See <i>The Journal</i>, <b>not <i>this</i></b>."), [s("See "), s("The Journal", false, true), s(", "), s("not ", true), s("this", true, true), s(".")]);
+  for (const t of ["", "p < .05 and a <b> alone", "</i> first", "5 <6> 7", "a  b\r\n c ", "<I>x</I>"]) {
+    assert.equal(plainText(t), t);
+    assert.equal(tagged(spansOf(t)), t);
+  }
+  assert.equal(tagged(spansOf("<b>a<i>b</b>c</i>")), "<b>a<i>b</i></b><i>c</i>");
+  assert.equal(tagged(cut(spansOf("ab<i>cd</i>ef"), 1, 3)), "b<i>c</i>");
+  assert.equal(tagged(dressed("Hi <b>Ada</b>!", "Hi \u2588\u2588\u2588!")), "Hi <b>\u2588\u2588\u2588</b>!");
+  // Pasted words keep their looks when both copies say the same thing, and come in plain when they do not.
+  assert.equal(tagged(pasted("The  Journal of\nSpeech, 3", [s("The\n Journal of Speech", false, true), s(", 3")])), "<i>The  Journal of\nSpeech</i>, 3");
+  assert.equal(tagged(pasted("one two", [s("one", true), s(" three")])), "one two");
+  assert.deepEqual(classmatesNamed("Nice, <b>Maria</b>.", pupil(1, "Ada Lovelace"), [pupil(2, "Maria Lopez")]), ["Maria"]);
 });
