@@ -404,6 +404,9 @@ html.large-text .grade-score { margin-left: 0; }
 .page-marks > .name-cover { background: #1b1b1b; border: 1px solid #1b1b1b; border-radius: 2px; forced-color-adjust: none; }
 .name-block { color: var(--text); background: var(--text); border-radius: 2px; user-select: text; }
 .name-stand-in { user-select: none; }
+.class-style { max-height: 34vh; overflow-y: auto; }
+.class-style th[scope="row"] { font-weight: normal; }
+.comment-words { white-space: pre-wrap; max-width: 60ch; }
 /* Where pages are laid out, unseen, to make a copy without names. */
 .offstage { position: fixed; left: -5000px; top: 0; width: 1300px; height: 800px; overflow: hidden; visibility: hidden; }
 .paper-tools button[aria-pressed="true"] { background: var(--selected); border-color: var(--accent); font-weight: 600; text-decoration: underline; }

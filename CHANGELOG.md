@@ -10,6 +10,9 @@
   paper with names blacked out where they are found, named by the student's code. The names are gone from the file, not only
   covered, and comments, scores and hidden details are not in it. A list afterwards says what to look at on each copy. Some names
   may be missed, so look over every copy before you share it. Scans are left out, since their words cannot be read.
+- Style comments for the whole class, on the assignment page: checks every paper, lists the comments by kind with how many papers
+  each would go on, and puts the ones you choose on the papers together. Papers already fully scored are left out unless you say
+  otherwise. The batch can be taken back while the app stays open; comments you changed since are left alone.
 - Comments kept with an assignment: add, order, edit and import them on the assignment page, each beside a rubric row or level
   if you like. They come first when you grade that assignment, and are put in only when you choose them. "Save for this
   assignment" under a comment box keeps one while you grade.

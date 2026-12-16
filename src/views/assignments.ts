@@ -10,6 +10,7 @@ import { addMatchedPapers, movePaper, pickPapers, skippedList, WORK_EXTS } from 
 import { commentsSection, copyAssignments } from "./assignmentcomments.ts";
 import { assignmentSteps, courseIntro } from "./guide.ts";
 import { copyRubricFromCourse, importRubricFile } from "./rubricimport.ts";
+import { classStyleSection } from "./classstyle.ts";
 import { saveWithoutNames } from "./withoutnames.ts";
 
 export async function assignmentsView(main: HTMLElement): Promise<void> {
@@ -100,6 +101,7 @@ export async function assignmentView(main: HTMLElement, id: number): Promise<voi
     settingsSection(a, rubrics),
     commentsSection(a, rubrics, own),
     studentsSection(a, rows, files),
+    classStyleSection(a, rows, files) ?? "",
     exportSection(a, profiles, rows, files),
   );
 }

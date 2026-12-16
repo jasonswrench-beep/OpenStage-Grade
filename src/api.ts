@@ -179,6 +179,12 @@ export const api = {
   markSave: (mark: Mark) => invoke<Mark>("mark_save", { mark }),
   markDelete: (id: number) => invoke<void>("mark_delete", { id }),
   /** The words the instructor chose to cover on a paper while names are hidden. */
+  /** The style check's comments for one paper, each on its words, and how many are on it already or cannot go on it. Nothing is changed. */
+  styleComments: (workId: number) => invoke<{ marks: Mark[]; already: number; rest: number }>("style_comments", { workId }),
+  /** Puts several comments on one paper, all or none. Returns them as saved. */
+  marksPut: (workId: number, marks: Mark[]) => invoke<Mark[]>("marks_put", { workId, marks }),
+  /** Takes back comments put on together, except any changed since. Returns how many. */
+  marksTakeBack: (marks: Mark[]) => invoke<number>("marks_take_back", { marks }),
   hiddenWords: (workId: number) => invoke<string[]>("hidden_words", { workId }),
   hiddenWordsAdd: (workId: number, words: string) => invoke<string[]>("hidden_words_add", { workId, words }),
   hiddenWordsUndo: (workId: number) => invoke<string[]>("hidden_words_undo", { workId }),

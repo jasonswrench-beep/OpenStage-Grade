@@ -1446,6 +1446,33 @@ impl Project {
         Ok(())
     }
 
+    /// Saves several marks, all or none.
+    pub fn marks_save_all(&self, marks: &[Mark]) -> Result<Vec<Mark>> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let out = marks.iter().map(|m| self.mark_save(m)).collect::<Result<Vec<_>>>()?;
+        tx.commit().map_err(err)?;
+        Ok(out)
+    }
+
+    /// Deletes those of `marks` that are still exactly as given. Compared whole, since the number of a deleted mark can be used again.
+    pub fn marks_take_back(&self, marks: &[Mark]) -> Result<usize> {
+        let tx = self.conn.unchecked_transaction().map_err(err)?;
+        let mut now = std::collections::HashMap::new();
+        let mut n = 0;
+        for m in marks {
+            if !now.contains_key(&m.work_file_id) {
+                now.insert(m.work_file_id, self.mark_list(m.work_file_id)?);
+            }
+            let same = |o: &Mark| (o.id, o.paragraph, o.start, o.end, &o.quote, &o.note, &o.replacement) == (m.id, m.paragraph, m.start, m.end, &m.quote, &m.note, &m.replacement);
+            if let (Some(id), true) = (m.id, now[&m.work_file_id].iter().any(same)) {
+                self.mark_delete(id)?;
+                n += 1;
+            }
+        }
+        tx.commit().map_err(err)?;
+        Ok(n)
+    }
+
     /// The words the instructor chose to cover on a paper while names are hidden, oldest first.
     pub fn hidden_words(&self, work_file_id: i64) -> Result<Vec<String>> {
         let mut st = self.conn.prepare("SELECT words FROM hidden_words WHERE work_file_id = ?1 ORDER BY id").map_err(err)?;

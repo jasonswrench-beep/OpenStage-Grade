@@ -836,6 +836,43 @@ async function run() {
     && (await js("return document.querySelector('.paper [data-para]') !== null && document.querySelector('.pages') === null")), await statusText());
   await invoke("assignment_delete", { id: bib.id });
 
+  // Style comments on every paper of an assignment at once, chosen by kind, and taken back.
+  const cls = await invoke("assignment_create", { name: "Class style", rubricId: rubric.id });
+  const planted = fs.readFileSync(path.join(repo, "crates/apa7/tests/fixtures/planted_errors.md"));
+  for (const n of ["Ada", "Bo"]) { const f = path.join(inbox, `${n} class.md`); fs.writeFileSync(f, planted); await invoke("work_add", { assignmentId: cls.id, studentId: id[n], paths: [fwd(f)] }); }
+  await invoke("work_add", { assignmentId: cls.id, studentId: id.Cy, paths: [fwd(path.join(inbox, "Chen_Bo_speech.wav"))] });
+  const clsFiles = await invoke("work_list", { assignmentId: cls.id });
+  const clsMarks = async () => { const out = {}; for (const f of clsFiles.filter((f) => f.studentId !== id.Cy)) out[f.studentId] = await invoke("mark_list", { workId: f.id }); return out; };
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "assignment", id: ${cls.id} })), 1`);
+  await settle("document.querySelector('#class-style-h') !== null && document.querySelector('h1')?.textContent === 'Class style'");
+  await click("main button", "Check every paper");
+  await settle("document.querySelector('dialog h2')?.textContent === 'Choose the style comments to add'", 30000);
+  if (process.env.E2E_KEEP) { const s = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(process.env.E2E_KEEP, "class-style.png"), Buffer.from((s.result ?? s).data, "base64")); }
+  const offer = await js("const d=document.querySelector('dialog'); return { rows: d.querySelectorAll('tbody tr').length, two: [...d.querySelectorAll('tbody tr')].every(r=>r.cells[2].textContent==='2'), text: d.textContent }");
+  check("The whole class is checked, and the comments are listed by kind", offer.rows > 5 && offer.two && /1 paper could not be checked/.test(offer.text) && /Cy Diaz: The style check reads/.test(offer.text), offer.text);
+  check("Nothing goes on a paper before it is chosen", Object.values(await clsMarks()).every((m) => m.length === 0));
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Untick all').click(), 1");
+  await js("[...document.querySelectorAll('dialog .dlg-actions button')][0].click(), 1");
+  await wait(200);
+  check("With nothing ticked, it asks for at least one", await js("return /Tick at least one/.test(document.querySelector('dialog .dlg-error')?.textContent ?? '')"));
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Tick all').click(), 1");
+  const dropped = await js("const r=document.querySelector('dialog tbody tr'); r.querySelector('input').click(); return r.querySelector('.comment-words').textContent");
+  const promised = Number(/Chosen: (\d+) comments? on 2 papers/.exec(await js("return document.querySelector('dialog').textContent"))?.[1]);
+  await js("[...document.querySelectorAll('dialog .dlg-actions button')][0].click(), 1");
+  await settle("/^Put \\d+ style comments on 2 papers/.test(document.querySelector('[role=status]').innerText)", 20000);
+  const onAll = await clsMarks();
+  check("The chosen comments go on every paper, and an unticked one on none", onAll[id.Ada].length + onAll[id.Bo].length === promised && onAll[id.Ada].length > 5 && Object.values(onAll).flat().every((m) => m.note && m.note !== dropped), `${promised}: ${onAll[id.Ada].length}, ${onAll[id.Bo].length}`);
+  // One is changed by hand, and stays when the rest are taken back.
+  await invoke("mark_save", { mark: { ...onAll[id.Ada][0], note: "My own words." } });
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Take back the') && !b.hidden)");
+  await js(`window.realFetch = window.fetch; window.fetch = (u, o) => /dialog/.test(String(u)) ? Promise.resolve(new Response(/message/.test(String(u)) ? '"Take back"' : "true", { headers: { "Content-Type": "application/json", "Tauri-Response": "ok" } })) : window.realFetch(u, o); return 1`);
+  await click("main button", "Take back the");
+  const took = await settle("/^Took back \\d+/.test(document.querySelector('[role=status]').innerText)", 10000);
+  await js("window.fetch = window.realFetch; return 1");
+  const leftOn = Object.values(await clsMarks()).flat();
+  check("The batch can be taken back, and a comment changed since stays", took && leftOn.length === 1 && leftOn[0].note === "My own words.", `${await statusText()} / ${leftOn.length}`);
+  await invoke("assignment_delete", { id: cls.id });
+
   // Hide names: codes for names, and names covered on the paper where they are found.
   const long = ["This paper looks at how sleep helps students learn, and at what", "Lovelace (1843) wrote about habits of study long before schools", "kept records. Ada Lovelace thanks her friend Addie Byron for the", "many talks that shaped these pages and for reading every draft."];
   fs.writeFileSync(path.join(inbox, "names.pdf"), courierPdf([[200, "Sleep and Learning"], [220, "Ada B. Lovelace"], [200, "Sample College"], ...long.map((t, i) => [72, t, 560 - i * 14]), [450, "LOVELACE 1", 760]]));

@@ -34,6 +34,9 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         mark_list,
         mark_save,
         mark_delete,
+        style_comments,
+        marks_put,
+        marks_take_back,
         hidden_words,
         hidden_words_add,
         hidden_words_undo,
@@ -644,6 +647,94 @@ pub fn mark_check_and_save(p: &Project, mark: &Mark) -> Result<Mark> {
 #[tauri::command]
 fn mark_delete(state: State<AppState>, id: i64) -> Result<()> {
     with(&state, |p| p.mark_delete(id))
+}
+
+/// The style check's comments for one paper: each on its words, ready to put on.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StyleComments {
+    marks: Vec<Mark>,
+    /// How many are on the paper already, word for word in the same place.
+    already: usize,
+    /// How many findings have no passage, or no comment for students yet.
+    rest: usize,
+}
+
+/// Checks one paper's style and gives the comments that could go on it. Nothing is changed.
+#[tauri::command]
+async fn style_comments(app: AppHandle, work_id: i64) -> Result<StyleComments> {
+    with(&app.state::<AppState>(), |p| style_comments_for(p, work_id))
+}
+
+pub fn style_comments_for(p: &Project, work_id: i64) -> Result<StyleComments> {
+    let w = p.work_get(work_id)?;
+    let a = p.assignment_get(w.assignment_id)?;
+    let kind = work::kind_of(Path::new(&w.original_name));
+    if !["docx", "pdf", "txt", "md"].contains(&kind.as_str()) {
+        return Err("The style check reads Word, PDF, text and Markdown files. This file is another kind.".into());
+    }
+    let bytes = p.work_bytes(&w)?;
+    let paras = work::paragraphs_of(&kind, &bytes)?;
+    // Where each finding is, and the built-in comment it goes with.
+    let found: Vec<(Option<usize>, Option<usize>, Option<usize>, Option<String>)> = if let Some(paper) = a.apa_paper() {
+        let code = |c: Option<&str>| c.and_then(|c| crate::catalog::palette_map().get(c)).cloned();
+        work::apa_findings(&kind, &bytes, &paper, &a.checks())?.into_iter().map(|f| (f.paragraph, f.start, f.end, code(f.palette_code.as_deref()))).collect()
+    } else if work::has_style_review(&a.style) {
+        work::style_findings(&a.style, &kind, &bytes, &a.checks())?.into_iter().map(|f| (f.paragraph, f.start, f.end, f.palette_code.map(String::from))).collect()
+    } else {
+        return Err("This assignment's style has no automatic check.".into());
+    };
+    let on = marks_on(p, work_id, &paras)?;
+    let mut out = StyleComments { marks: vec![], already: 0, rest: 0 };
+    for (paragraph, start, end, code) in found {
+        let comment = code.map(|c| p.catalog_comment(&c)).transpose()?.flatten();
+        let (Some(comment), Some(paragraph)) = (comment, paragraph) else {
+            out.rest += 1;
+            continue;
+        };
+        let start = start.unwrap_or(0);
+        let end = end.unwrap_or(start);
+        let Some(text) = paras.get(paragraph).map(|x| &x.text) else {
+            out.rest += 1;
+            continue;
+        };
+        let same = |m: &Mark| m.paragraph == paragraph && m.start == start && m.end == end && m.note == comment.text;
+        if on.iter().any(same) {
+            out.already += 1;
+        } else if !out.marks.iter().any(same) {
+            let quote = text.chars().skip(start).take(end.saturating_sub(start)).collect();
+            out.marks.push(Mark { id: None, work_file_id: work_id, paragraph, start, end, quote, note: comment.text, replacement: None, comment_id: comment.id });
+        }
+    }
+    Ok(out)
+}
+
+/// Puts several comments on one paper, all or none. Each must still quote the paper. Returns them as saved.
+#[tauri::command]
+async fn marks_put(app: AppHandle, work_id: i64, marks: Vec<Mark>) -> Result<Vec<Mark>> {
+    with(&app.state::<AppState>(), |p| put_marks(p, work_id, &marks))
+}
+
+pub fn put_marks(p: &Project, work_id: i64, marks: &[Mark]) -> Result<Vec<Mark>> {
+    let paras = work_paragraphs(p, work_id)?;
+    let on = marks_on(p, work_id, &paras)?;
+    let mut fresh = Vec::new();
+    for m in marks {
+        let quoted = paras.get(m.paragraph).is_some_and(|x| m.start <= m.end && m.end <= x.text.chars().count() && x.text.chars().skip(m.start).take(m.end - m.start).eq(m.quote.chars()));
+        if m.id.is_some() || m.work_file_id != work_id || m.replacement.is_some() || !quoted {
+            return Err("A comment did not match the paper, so none were put on it.".into());
+        }
+        if !on.iter().any(|o| o.paragraph == m.paragraph && o.start == m.start && o.end == m.end && o.note == m.note) {
+            fresh.push(m.clone());
+        }
+    }
+    p.marks_save_all(&fresh)
+}
+
+/// Takes back comments put on together. One that was changed or deleted since is left as it is. Returns how many were taken back.
+#[tauri::command]
+fn marks_take_back(state: State<AppState>, marks: Vec<Mark>) -> Result<usize> {
+    with(&state, |p| p.marks_take_back(&marks))
 }
 
 #[tauri::command]
@@ -2142,6 +2233,50 @@ mod tests {
         assert_eq!(accepted[0], "Lark (2021) showed that sleep helps recall.");
         p.mark_delete(ins.id.unwrap()).unwrap();
         assert_eq!(p.mark_list(w.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn style_comments_go_on_and_come_off_together() {
+        let d = tempfile::tempdir().unwrap();
+        let p = Project::create(&d.path().join("c"), "C").unwrap();
+        let a = p.assignment_create("Paper 1", None).unwrap();
+        let s = p.student_save(&Student { name: "Rin Okafor".into(), ..Default::default() }).unwrap();
+        let src = d.path().join("okafor.md");
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../crates/apa7/tests/fixtures/planted_errors.md"), &src).unwrap();
+        let w = p.work_add(a.id, s, &src).unwrap().id;
+        let ready = style_comments_for(&p, w).unwrap();
+        assert!(ready.marks.len() > 5 && ready.already == 0);
+        assert!(p.mark_list(w).unwrap().is_empty(), "checking changes nothing");
+        // Every comment is the course's own copy, byte for byte.
+        for m in &ready.marks {
+            assert_eq!(m.note, p.comment_list().unwrap().into_iter().find(|c| c.id == m.comment_id).unwrap().text);
+        }
+        // One that does not match stops them all.
+        let mut wrong = ready.marks.clone();
+        wrong.last_mut().unwrap().quote = "not there".into();
+        assert!(put_marks(&p, w, &wrong).is_err());
+        assert!(p.mark_list(w).unwrap().is_empty());
+        let put = put_marks(&p, w, &ready.marks).unwrap();
+        assert_eq!(put.len(), ready.marks.len());
+        assert!(put_marks(&p, w, &ready.marks).unwrap().is_empty(), "never put on twice");
+        let again = style_comments_for(&p, w).unwrap();
+        assert!(again.marks.is_empty() && again.already >= put.len());
+        // Taking them back leaves one changed since, and a comment made by hand that has taken over a deleted one's number.
+        let mut changed = put[0].clone();
+        changed.note = "In my own words.".into();
+        p.mark_save(&changed).unwrap();
+        let last = put.last().unwrap();
+        p.mark_delete(last.id.unwrap()).unwrap();
+        let mine = p.mark_save(&Mark { id: None, note: "By hand.".into(), ..last.clone() }).unwrap();
+        assert_eq!(p.marks_take_back(&put).unwrap(), put.len() - 2);
+        let left: Vec<String> = p.mark_list(w).unwrap().into_iter().map(|m| m.note).collect();
+        assert_eq!(left.len(), 2);
+        assert!(left.contains(&changed.note) && left.contains(&mine.note));
+        // A style with no check says so.
+        let mut b = p.assignment_get(a.id).unwrap();
+        b.style = "none".into();
+        p.assignment_update(&b).unwrap();
+        assert!(style_comments_for(&p, w).is_err());
     }
 
     #[test]
