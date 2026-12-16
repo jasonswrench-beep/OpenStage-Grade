@@ -10,6 +10,11 @@
   paper with names blacked out where they are found, named by the student's code. The names are gone from the file, not only
   covered, and comments, scores and hidden details are not in it. A list afterwards says what to look at on each copy. Some names
   may be missed, so look over every copy before you share it. Scans are left out, since their words cannot be read.
+- Save graded PDFs, on the assignment page: the graded PDF of every paper at once, each named for its student. Papers not fully scored
+  are left out unless you include them, and a list afterwards says which ones to look at. Scans are included on their own pages, here
+  and for one paper.
+- Fixed: two students with the same name got the same file name for their PDF grading forms, so one replaced the other. Their student
+  IDs, or a number, are now added.
 - Back up this course, on the Assignments page: a dated copy of the whole course, student files included, in a folder you pick. The copy
   is checked as it is made and opens like any course, named as a backup. A locked course's backup is locked too, and you are warned when
   the folder is synced to a cloud service. Backups are yours to look after: purging or locking a course does not change them.

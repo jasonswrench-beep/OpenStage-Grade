@@ -241,6 +241,8 @@ export const api = {
   exportForms: (assignmentId: number, folder: string, combined: boolean, studentIds: number[] | null) =>
     invoke<{ files: string[] }>("export_forms", { assignmentId, folder, combined, studentIds }),
   /** One graded paper as one PDF: the paper with its comments and edits, the grading form and the note to the student. */
+  /** The graded PDF of one paper of a class, into `folder` under the student's name. Returns the file's name. */
+  exportGradedClass: (workId: number, folder: string, places: Place[] | null) => invoke<string>("export_graded_class", { workId, folder, places }),
   exportGraded: (workId: number, path: string, places: Place[] | null) => invoke<void>("export_graded", { workId, path, places }),
   /** Writes a copy of one paper without names into a folder, named by the student's code: its cleaned pages, or its words alone when it has
    * no pages. Returns the code and the file's name. */

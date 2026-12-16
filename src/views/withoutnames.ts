@@ -7,30 +7,12 @@
 import { api, type Student, type WorkFile } from "../api.ts";
 import { NameFinder, opening } from "../names.ts";
 import { dialog, errorText, h, pickFolder, status } from "../ui.ts";
-import { openPages, type Clean } from "./pages.ts";
+import { withPages, type Clean } from "./pages.ts";
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const onPages = (ns: number[]) => `${ns.length === 1 ? "page" : "pages"} ${ns.join(", ")}`;
 
 const SCAN = "This paper is a scan or a picture, with no words the computer can read, so names cannot be found.";
-
-/** The paper's pages with the names gone. They are laid out out of sight, because the place of each word is read from the layout. */
-async function cleanPages(data: ArrayBuffer, paragraphs: Parameters<typeof openPages>[1], names: NameFinder): Promise<Clean> {
-  const stage = h("div", { class: "offstage", "aria-hidden": "true", inert: true });
-  document.body.append(stage);
-  const pages = await openPages(data, paragraphs, names).catch((e) => {
-    stage.remove();
-    throw e;
-  });
-  try {
-    stage.append(pages.el);
-    pages.fit(1);
-    return await pages.clean();
-  } finally {
-    pages.close();
-    stage.remove();
-  }
-}
 
 /** Asks for a folder and writes a copy without names for each paper, then says what to check. `shown` is how the screen names a student. */
 export async function saveWithoutNames(works: WorkFile[], shown: (studentId: number) => string): Promise<void> {
@@ -74,7 +56,7 @@ export async function saveWithoutNames(works: WorkFile[], shown: (studentId: num
       // Word may be missing, or the course locked; then the words are used.
       else if (kind === "docx") data = await api.workPages(w.id).catch(() => null);
       if (data) {
-        clean = await cleanPages(data, paragraphs, names);
+        clean = await withPages(data, paragraphs, names, (pages) => pages.clean());
         if (clean.unread.length === clean.pages.length) throw new Error(SCAN);
         ({ removed, left } = clean);
         if (clean.pictures.length) check.push(`Pictures are not checked: look at ${onPages(clean.pictures)}.`);

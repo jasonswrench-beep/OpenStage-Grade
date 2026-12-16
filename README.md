@@ -57,6 +57,7 @@ Phase 1:
   the instructor can switch any of the nine patterns off, or add words of their own with their own advice; every comment still opens
   by saying the pattern does not show that AI was used.
 - Comments and tracked edits on Word papers, right on the page: comments in a margin, edits in the text.
+- Graded PDFs to hand back, for one paper or the whole class: the student's own pages with the comments and edits, then the rubric and the note.
 
 From Phase 2, already in:
 

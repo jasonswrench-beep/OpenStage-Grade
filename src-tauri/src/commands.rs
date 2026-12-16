@@ -100,6 +100,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         export_grades,
         export_summary,
         export_graded,
+        export_graded_class,
         work_pages,
         work_pages_ready,
         export_forms,
@@ -595,7 +596,13 @@ fn work_view(state: State<AppState>, id: i64) -> Result<View> {
 
 #[tauri::command]
 fn mark_list(state: State<AppState>, work_id: i64) -> Result<Vec<Mark>> {
-    with(&state, |p| marks_on(p, work_id, &work_paragraphs(p, work_id)?))
+    with(&state, |p| {
+        // A scan has no words to read, and no marks to find in them.
+        if p.mark_list(work_id)?.is_empty() {
+            return Ok(vec![]);
+        }
+        marks_on(p, work_id, &work_paragraphs(p, work_id)?)
+    })
 }
 
 /// Every place in a paper that holds `quote`, whatever spaces stand in either: paragraph, start, end, in characters. An earlier version of
@@ -1733,6 +1740,7 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
     let (a, forms) = with(&state, |p| {
         let a = p.assignment_get(assignment_id)?;
         let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
+        let names = file_names(p)?;
         let mut forms = Vec::new();
         for s in p.student_list()? {
             let sid = s.id.unwrap_or_default();
@@ -1743,7 +1751,7 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
             } else if !p.grade_get(a.id, sid)?.any_scored() {
                 continue;
             }
-            forms.push(form_for(p, &a, &rubric, &s)?);
+            forms.push((names[&sid].clone(), form_for(p, &a, &rubric, &s)?));
         }
         Ok((a, forms))
     })?;
@@ -1754,11 +1762,12 @@ fn export_forms(app: AppHandle, state: State<AppState>, assignment_id: i64, fold
     let mut files = Vec::new();
     if combined {
         let path = folder.join(format!("{} - grading forms.pdf", safe_file_name(&a.name)));
+        let forms: Vec<Form> = forms.into_iter().map(|f| f.1).collect();
         std::fs::write(&path, pdf::render(&template, &forms, &format!("{} grading forms", a.name))?).map_err(project::err)?;
         files.push(path.to_string_lossy().into_owned());
     } else {
-        for f in &forms {
-            let path = folder.join(format!("{} - {}.pdf", safe_file_name(&f.student), safe_file_name(&a.name)));
+        for (name, f) in &forms {
+            let path = folder.join(format!("{name} - {}.pdf", safe_file_name(&a.name)));
             std::fs::write(&path, pdf::render(&template, std::slice::from_ref(f), &format!("{}: {}", a.name, f.student))?).map_err(project::err)?;
             files.push(path.to_string_lossy().into_owned());
         }
@@ -1778,22 +1787,79 @@ async fn export_graded(app: AppHandle, work_id: i64, path: String, places: Optio
         Some(places) => Some((own_pages(&app, work_id).await?, places)),
         None => None,
     };
-    let bytes = with(&state, |p| graded_pdf(p, &template, work_id, own.as_ref().map(|(b, l)| (b.as_slice(), l.as_slice()))))?;
+    let bytes = with(&state, |p| graded_pdf(p, &template, work_id, own.as_ref().map(|(b, l)| (b.as_slice(), l.as_slice())), false))?;
     std::fs::write(&path, bytes).map_err(|e| format!("The PDF could not be saved. If it is open in another program, close it there and try again. ({e})"))
 }
 
-pub fn graded_pdf(p: &Project, template: &Template, work_id: i64, own: Option<(&[u8], &[pdf::Place])>) -> Result<Vec<u8>> {
+/// The same PDF, for one paper of a class being handed back: it goes in `folder`, named for the student, and has the student's real name
+/// on it even while names are hidden. Returns the file's name. One saved earlier under that name is replaced.
+#[tauri::command]
+async fn export_graded_class(app: AppHandle, work_id: i64, folder: String, places: Option<Vec<pdf::Place>>) -> Result<String> {
+    let state = app.state::<AppState>();
+    let template_path = app.path().app_config_dir().ok().map(|d| d.join("grading-form.json"));
+    let template = Template::load(template_path.as_deref())?;
+    let own = match places {
+        Some(places) => Some((own_pages(&app, work_id).await?, places)),
+        None => None,
+    };
+    with(&state, |p| write_graded(p, &template, work_id, Path::new(&folder), own.as_ref().map(|(b, l)| (b.as_slice(), l.as_slice()))))
+}
+
+fn write_graded(p: &Project, template: &Template, work_id: i64, folder: &Path, own: Option<(&[u8], &[pdf::Place])>) -> Result<String> {
+    let w = p.work_get(work_id)?;
+    let a = p.assignment_get(w.assignment_id)?;
+    let bytes = graded_pdf(p, template, work_id, own, true)?;
+    let name = file_names(p)?.remove(&w.student_id).ok_or("That student is no longer in the course.")?;
+    let file = format!("{name} - {}{} (graded).pdf", safe_file_name(&a.name), which_file(p, &w)?);
+    std::fs::write(folder.join(&file), bytes).map_err(|e| format!("The PDF could not be saved. If it is open in another program, close it there and try again. ({e})"))?;
+    Ok(file)
+}
+
+/// The name each student's files are given. Two students with the same name get their student IDs, or a number, as well, so one student's
+/// file never replaces another's.
+fn file_names(p: &Project) -> Result<std::collections::HashMap<i64, String>> {
+    let all: Vec<(i64, String, String)> = p.student_list()?.into_iter().map(|s| (s.id.unwrap_or_default(), safe_file_name(&s.name), safe_file_name(&s.sis_id))).collect();
+    let mut used = std::collections::HashSet::new();
+    let mut out = std::collections::HashMap::new();
+    for (id, name, sis) in &all {
+        // File names that differ only in capitals are the same file on Windows and on most Macs.
+        let shared = all.iter().filter(|x| x.1.to_lowercase() == name.to_lowercase()).count() > 1;
+        let base = if shared && !sis.is_empty() { format!("{name} ({sis})") } else { name.clone() };
+        let mut file = base.clone();
+        let mut n = 2;
+        while !used.insert(file.to_lowercase()) {
+            file = format!("{base} {n}");
+            n += 1;
+        }
+        out.insert(*id, file);
+    }
+    Ok(out)
+}
+
+/// " 2" for a student's second file for an assignment; nothing when there is only one.
+fn which_file(p: &Project, w: &WorkFile) -> Result<String> {
+    let mine: Vec<i64> = p.work_list(w.assignment_id)?.into_iter().filter(|x| x.student_id == w.student_id).map(|x| x.id).collect();
+    let number = mine.iter().position(|id| *id == w.id).unwrap_or(0) + 1;
+    Ok(if mine.len() > 1 { format!(" {number}") } else { String::new() })
+}
+
+/// `hand_back`: the copy goes to the student, so it has their name on it even while names are hidden.
+pub fn graded_pdf(p: &Project, template: &Template, work_id: i64, own: Option<(&[u8], &[pdf::Place])>, hand_back: bool) -> Result<Vec<u8>> {
     let w = p.work_get(work_id)?;
     let a = p.assignment_get(w.assignment_id)?;
     let rubric = p.rubric_get(a.rubric_id.ok_or("This assignment has no rubric yet.")?)?;
     let student = p.student_list()?.into_iter().find(|s| s.id == Some(w.student_id)).ok_or("That student is no longer in the course.")?;
     let mut form = form_for(p, &a, &rubric, &student)?;
-    if a.blind {
+    if a.blind && !hand_back {
         // Saving a copy to look at must not show whose paper it is.
         form.student = p.blind_codes(a.id)?.into_iter().find(|c| c.0 == w.student_id).map(|c| c.1).unwrap_or_default();
     }
     let kind = work::kind_of(Path::new(&w.original_name));
-    let paragraphs = work::paragraphs_of(&kind, &p.work_bytes(&w)?)?;
+    let paragraphs = match work::paragraphs_of(&kind, &p.work_bytes(&w)?) {
+        // A scan has no words to read, but its pages can still be handed back with the rubric. Comments are never dropped to do it.
+        Err(_) if own.is_some() && p.mark_list(work_id)?.is_empty() => vec![],
+        read => read?,
+    };
     let marks = marks_on(p, work_id, &paragraphs)?;
     if let Some((pages, places)) = own {
         return pdf::render_on_pages(template, pages, &marks, places, &form, &format!("{}: {}, graded", form.student, a.name));
@@ -1822,9 +1888,7 @@ fn write_without_names(p: &Project, template: &Template, work_id: i64, folder: &
     let w = p.work_get(work_id)?;
     let a = p.assignment_get(w.assignment_id)?;
     let code = p.blind_codes(a.id)?.into_iter().find(|c| c.0 == w.student_id).map(|c| c.1).ok_or("This student has no code, so a copy could not be named.")?;
-    let mine: Vec<i64> = p.work_list(a.id)?.into_iter().filter(|x| x.student_id == w.student_id).map(|x| x.id).collect();
-    let number = mine.iter().position(|id| *id == work_id).unwrap_or(0) + 1;
-    let which = if mine.len() > 1 { format!(" {number}") } else { String::new() };
+    let which = which_file(p, &w)?;
     let title = format!("{code}: {}{which}", a.name);
     let bytes = if pages.is_empty() { pdf::render_words(template, words, &title)? } else { pdf::render_clean(template, pages, &title)? };
     let file = format!("{code} - {}{which}.pdf", safe_file_name(&a.name));
@@ -2288,6 +2352,55 @@ mod tests {
         assert_eq!(accepted[0], "Lark (2021) showed that sleep helps recall.");
         p.mark_delete(ins.id.unwrap()).unwrap();
         assert_eq!(p.mark_list(w.id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn graded_papers_are_handed_back_under_real_and_separate_names() {
+        let d = tempfile::tempdir().unwrap();
+        let mut p = Project::create(&d.path().join("c"), "C").unwrap();
+        let level = |label: &str, score| project::Level { id: None, label: label.into(), score, description: String::new() };
+        let rubric = p
+            .rubric_save(&Rubric {
+                id: None,
+                name: "R".into(),
+                weighted: false,
+                criteria: vec![project::Criterion { id: None, title: "Thesis".into(), description: String::new(), max: 10_000, weight: None, subrows: vec![], levels: vec![level("Full", 10_000)] }],
+            })
+            .unwrap();
+        let mut a = p.assignment_create("Paper: 1", rubric.id).unwrap();
+        a.blind = true;
+        p.assignment_update(&a).unwrap();
+        let add = |name: &str, sis: &str| p.student_save(&Student { name: name.into(), sis_id: sis.into(), ..Default::default() }).unwrap();
+        let (one, two, three, four) = (add("Rin Okafor", "77"), add("rin okafor", ""), add("Rin Okafor", "78"), add("Bo Chen", "79"));
+        let names = file_names(&p).unwrap();
+        assert_eq!((names[&one].as_str(), names[&three].as_str(), names[&four].as_str()), ("Rin Okafor (77)", "Rin Okafor (78)", "Bo Chen"));
+        assert_eq!(names[&two], "rin okafor");
+        let paper = d.path().join("paper.txt");
+        std::fs::write(&paper, "A paper about sleep.").unwrap();
+        let template = Template::load(None).unwrap();
+        let out = d.path().join("out");
+        std::fs::create_dir(&out).unwrap();
+        let (x, y) = (p.work_add(a.id, one, &paper).unwrap(), p.work_add(a.id, three, &paper).unwrap());
+        let file = write_graded(&p, &template, x.id, &out, None).unwrap();
+        assert_eq!(file, "Rin Okafor (77) - Paper_ 1 (graded).pdf");
+        write_graded(&p, &template, y.id, &out, None).unwrap();
+        write_graded(&p, &template, x.id, &out, None).unwrap();
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), 2, "saving again replaces, and only that student's");
+        // Names are hidden on this assignment, but the student's own copy has the name; the one kept to look at has the code.
+        let title = |b: &[u8]| {
+            let d = lopdf::Document::load_mem(b).unwrap();
+            let pages: Vec<u32> = d.get_pages().into_keys().collect();
+            d.extract_text(&pages).unwrap()
+        };
+        assert!(title(&std::fs::read(out.join(&file)).unwrap()).contains("Okafor"));
+        assert!(!title(&graded_pdf(&p, &template, x.id, None, false).unwrap()).contains("Okafor"));
+        // A scan has no words, but is handed back on its pages; without them there is nothing to show.
+        let scan = d.path().join("scan.pdf");
+        std::fs::write(&scan, crate::pdf_text::tests::google_pdf(&[vec![]])).unwrap();
+        let z = p.work_add(a.id, four, &scan).unwrap();
+        assert!(write_graded(&p, &template, z.id, &out, None).is_err());
+        let pages = p.work_bytes(&z).unwrap();
+        assert_eq!(write_graded(&p, &template, z.id, &out, Some((&pages, &[]))).unwrap(), "Bo Chen - Paper_ 1 (graded).pdf");
     }
 
     #[test]

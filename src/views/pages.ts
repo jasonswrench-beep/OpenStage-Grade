@@ -571,3 +571,21 @@ export async function openPages(data: ArrayBuffer, paragraphs: Para[], names: Na
     },
   };
 }
+
+/** Lays a paper's pages out out of sight while `use` works with them, because the place of each word is read from the layout. */
+export async function withPages<T>(data: ArrayBuffer, paragraphs: Para[], names: NameFinder | null, use: (pages: Pages) => T | Promise<T>): Promise<T> {
+  const stage = h("div", { class: "offstage", "aria-hidden": "true", inert: true });
+  document.body.append(stage);
+  const pages = await openPages(data, paragraphs, names).catch((e) => {
+    stage.remove();
+    throw e;
+  });
+  try {
+    stage.append(pages.el);
+    pages.fit(1);
+    return await use(pages);
+  } finally {
+    pages.close();
+    stage.remove();
+  }
+}

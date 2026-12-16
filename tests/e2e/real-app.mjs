@@ -980,6 +980,33 @@ async function run() {
   await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='OK').click(), 1");
   await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${hid.id}, studentId: ${id.Ada} })), 1`);
   check("One paper's copy can be saved from the grading page", await settle("[...document.querySelectorAll('.reader-toolbar button')].some(b=>b.textContent.includes('Save copy without names') && !b.hidden)"));
+
+  // Graded PDFs for the class, while names are still hidden on screen.
+  const back = path.join(exports, "graded class");
+  fs.mkdirSync(back, { recursive: true });
+  const hidNow = (await invoke("assignment_list")).find((x) => x.id === hid.id);
+  await invoke("assignment_update", { assignment: { ...hidNow, blind: true } });
+  await js(`import("/src/state.ts").then((m) => m.go({ view: "assignment", id: ${hid.id} })), 1`);
+  await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.includes('Save graded PDFs') && !b.disabled)");
+  await js(`window.realFetch = window.fetch; window.fetch = (u, o) => /dialog.*open/.test(String(u)) ? Promise.resolve(new Response(${JSON.stringify(JSON.stringify(fwd(back)))}, { headers: { "Content-Type": "application/json", "Tauri-Response": "ok" } })) : window.realFetch(u, o); return 1`);
+  await js("[...document.querySelectorAll('main button')].find(b=>b.textContent.includes('Save graded PDFs')).click(), 1");
+  await settle("document.querySelector('dialog') !== null");
+  await shot("graded-class.png");
+  check("Graded PDFs for the class: papers not fully scored are left out unless included, and real names are mentioned", await js("const d=document.querySelector('dialog'); return /No paper is fully scored yet/.test(d.innerText) && /not fully scored/.test(d.innerText) && /real name/.test(d.innerText) && d.querySelector('input[type=checkbox]').checked === false"), await js("return document.querySelector('dialog').innerText"));
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent.startsWith('Choose a folder')).click(), 1");
+  await wait(300);
+  check("With nothing to save it says so and stays open", fs.readdirSync(back).length === 0 && (await js("return document.querySelector('dialog input[type=checkbox]') !== null")));
+  await js("document.querySelector('dialog input[type=checkbox]').click(); [...document.querySelectorAll('dialog button')].find(b=>b.textContent.startsWith('Choose a folder')).click(); return 1");
+  await settle("/saved$/.test(document.querySelector('dialog h2')?.textContent ?? '')", 120000);
+  await js("window.fetch = window.realFetch; return 1");
+  const gradedSaid = await js("return document.querySelector('dialog').innerText");
+  await shot("graded-class-report.png");
+  const gradedFiles = fs.readdirSync(back).sort();
+  check("Every kind of paper gives one graded PDF, a scan too, named for its student", gradedFiles.join() === ["Ada Lovelace", "Bo Chen", "Cy Diaz", "Dee Evans"].map((n) => `${n} - Names (graded).pdf`).join(), `${gradedFiles.join()} ${gradedSaid}`);
+  check("Each is a tagged PDF", gradedFiles.every((f) => fs.readFileSync(path.join(back, f)).toString("latin1").includes("/StructTreeRoot")));
+  check("The list on screen names students by code while names are hidden", /S-\d{4}/.test(gradedSaid) && !/Lovelace|Chen|Diaz|Evans/.test(gradedSaid), gradedSaid);
+  check("Nothing is left of the pages laid out unseen, after the class too", await js("return document.querySelector('.offstage') === null"));
+  await js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='OK').click(), 1");
   await invoke("assignment_delete", { id: hid.id });
 
   // Exports.

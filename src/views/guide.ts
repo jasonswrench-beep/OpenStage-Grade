@@ -103,7 +103,7 @@ export function assignmentSteps(a: Assignment, rubrics: RubricSummary[], rows: O
 
   const exportStep: Step = {
     title: "Give back and record",
-    why: "PDF forms and annotated Word copies to return to students, and a grade file to upload to your learning management system by hand.",
+    why: "Graded PDFs, PDF forms or annotated Word copies to return to students, and a grade file to upload to your learning management system by hand.",
     state: graded ? "partly" : "todo",
     said: graded ? "Ready" : "After grading",
     body: [h("div", { class: "button-row" }, h("button", {

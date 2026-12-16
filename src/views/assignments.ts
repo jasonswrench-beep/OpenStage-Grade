@@ -12,6 +12,7 @@ import { commentsSection, copyAssignments } from "./assignmentcomments.ts";
 import { assignmentSteps, courseIntro } from "./guide.ts";
 import { copyRubricFromCourse, importRubricFile } from "./rubricimport.ts";
 import { classStyleSection } from "./classstyle.ts";
+import { saveGradedClass } from "./gradedclass.ts";
 import { saveWithoutNames } from "./withoutnames.ts";
 
 export async function assignmentsView(main: HTMLElement): Promise<void> {
@@ -367,6 +368,28 @@ function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[], 
     h(
       "div",
       { class: "export-grid" },
+      h(
+        "div",
+        { class: "panel" },
+        h("h3", {}, "Graded papers"),
+        h("p", {}, "One PDF for each student to hand back: the paper with your comments and edits on its own pages, then the rubric and your note."),
+        h("button", {
+          type: "button",
+          class: "primary",
+          disabled: !files.length || !a.rubricId,
+          onclick: async (ev: Event) => {
+            const b = ev.currentTarget as HTMLButtonElement;
+            b.disabled = true;
+            try {
+              await saveGradedClass(a, rows, files);
+            } catch (e) {
+              fail(e);
+            } finally {
+              b.disabled = false;
+            }
+          },
+        }, "Save graded PDFs…"),
+      ),
       h(
         "div",
         { class: "panel" },
