@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 pub const DB_NAME: &str = "course.osgrade";
 pub const ORIGINALS: &str = "originals";
 /// The project format this release writes. Older files are migrated forward on open; newer ones are refused.
-pub const FORMAT_VERSION: i32 = 14;
+pub const FORMAT_VERSION: i32 = 15;
 
 pub type Result<T> = std::result::Result<T, String>;
 
@@ -167,6 +167,9 @@ const MIGRATE_13: &str = "ALTER TABLE assignments ADD COLUMN checks_off TEXT NOT
 /// Format 14: words the instructor chose to cover on a paper while names are hidden. They are usually names, so a locked course seals them.
 const MIGRATE_14: &str = "CREATE TABLE hidden_words (id INTEGER PRIMARY KEY, work_file_id INTEGER NOT NULL REFERENCES work_files(id) ON DELETE CASCADE, words TEXT NOT NULL); CREATE INDEX hidden_words_work ON hidden_words(work_file_id);";
 
+/// Format 15: comments put on with the whole class's, until the paper they are on is opened.
+const MIGRATE_15: &str = "ALTER TABLE marks ADD COLUMN unread INTEGER NOT NULL DEFAULT 0;";
+
 /// The styles an assignment can have: APA 7 for a student paper ("apa7") or a professional one ("apa7pro"), and the rest. Only APA 7 has
 /// an automatic review so far; "none" is for work that follows no manual.
 /// Chicago and Turabian each have two citation systems: notes and bibliography ("chicago18", "turabian10") and author-date ("…ad").
@@ -174,7 +177,7 @@ pub const STYLES: [&str; 8] = ["apa7", "apa7pro", "mla9", "chicago18", "chicago1
 
 /// Brings a project file from format `from` up to FORMAT_VERSION, one step at a time, each step in its own transaction.
 fn migrate(conn: &Connection, from: i32) -> Result<()> {
-    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11), (12, MIGRATE_12), (13, MIGRATE_13), (14, MIGRATE_14)];
+    let steps: &[(i32, &str)] = &[(2, MIGRATE_2), (3, MIGRATE_3), (4, MIGRATE_4), (5, MIGRATE_5), (6, MIGRATE_6), (7, MIGRATE_7), (8, MIGRATE_8), (9, MIGRATE_9), (10, MIGRATE_10), (11, MIGRATE_11), (12, MIGRATE_12), (13, MIGRATE_13), (14, MIGRATE_14), (15, MIGRATE_15)];
     for (to, sql) in steps {
         if from < *to {
             conn.execute_batch(&format!("BEGIN; {sql} PRAGMA user_version = {to}; COMMIT;")).map_err(|e| {
@@ -1456,8 +1459,21 @@ impl Project {
     pub fn marks_save_all(&self, marks: &[Mark]) -> Result<Vec<Mark>> {
         let tx = self.conn.unchecked_transaction().map_err(err)?;
         let out = marks.iter().map(|m| self.mark_save(m)).collect::<Result<Vec<_>>>()?;
+        for m in &out {
+            self.conn.execute("UPDATE marks SET unread = 1 WHERE id = ?1", params![m.id]).map_err(err)?;
+        }
         tx.commit().map_err(err)?;
         Ok(out)
+    }
+
+    /// How many comments were put on a paper with the whole class's and not seen since.
+    pub fn marks_unread(&self, work_file_id: i64) -> Result<usize> {
+        self.conn.query_row("SELECT COUNT(*) FROM marks WHERE work_file_id = ?1 AND unread = 1", params![work_file_id], |r| r.get::<_, i64>(0)).map(|n| n as usize).map_err(err)
+    }
+
+    /// The paper was opened, with its comments on it.
+    pub fn marks_seen(&self, work_file_id: i64) -> Result<()> {
+        self.conn.execute("UPDATE marks SET unread = 0 WHERE work_file_id = ?1 AND unread = 1", params![work_file_id]).map(|_| ()).map_err(err)
     }
 
     /// Deletes those of `marks` that are still exactly as given. Compared whole, since the number of a deleted mark can be used again.

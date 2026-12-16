@@ -23,7 +23,7 @@ export const COVERED = "[name hidden]";
 /** What stands in its place in a copy saved without names. */
 export const REMOVED = "[name removed]";
 
-const plain = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}@]/gu, "");
+export const plain = (s: string) => s.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}@]/gu, "");
 /** Parts of surnames that are ordinary words on their own. */
 const SMALL = new Set(["de", "da", "di", "do", "dos", "del", "della", "der", "den", "des", "du", "la", "le", "el", "al", "bin", "ibn", "van", "von", "jr", "sr", "ii", "iii", "iv", "and", "the", "of"]);
 
@@ -38,7 +38,7 @@ interface Term {
 
 const words = (s: string) => s.split(/[\s,]+/).map(plain).filter(Boolean);
 
-function nameOf(s: Student): { first: string[]; last: string[] } {
+export function nameOf(s: Student): { first: string[]; last: string[] } {
   let first = words(s.firstName);
   let last = words(s.lastName);
   if (!first.length || !last.length) {

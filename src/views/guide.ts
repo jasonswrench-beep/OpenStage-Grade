@@ -35,8 +35,17 @@ function rubricLabel(r: RubricSummary): string {
   return `${r.name} (${r.weighted ? "weighted" : formatMilli(r.max) + " points"})`;
 }
 
+/** Moves to a heading on this page, for the keyboard as well as the eye. */
+function goTo(id: string): void {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.setAttribute("tabindex", "-1");
+  el.scrollIntoView({ block: "start" });
+  el.focus();
+}
+
 /** The steps for one assignment, at the top of its page. */
-export function assignmentSteps(a: Assignment, rubrics: RubricSummary[], rows: OverviewRow[], files: WorkFile[], onImportRubric: () => void, onCopyRubric: () => void): HTMLElement {
+export function assignmentSteps(a: Assignment, rubrics: RubricSummary[], rows: OverviewRow[], files: WorkFile[], onImportRubric: () => void, onCopyRubric: () => void, look = 0): HTMLElement {
   const rubric = rubrics.find((r) => r.id === a.rubricId) ?? null;
   const withWork = rows.filter((r) => r.files > 0).length;
   const graded = rows.filter((r) => gradingStatus(r.scoredRows, r.total?.complete ?? false) === "graded").length;
@@ -103,19 +112,10 @@ export function assignmentSteps(a: Assignment, rubrics: RubricSummary[], rows: O
 
   const exportStep: Step = {
     title: "Give back and record",
-    why: "Graded PDFs, PDF forms or annotated Word copies to return to students, and a grade file to upload to your learning management system by hand.",
+    why: "Ready to return lists anything unfinished. Then make graded PDFs, PDF forms or annotated Word copies to return to students, and a grade file to upload to your learning management system by hand.",
     state: graded ? "partly" : "todo",
-    said: graded ? "Ready" : "After grading",
-    body: [h("div", { class: "button-row" }, h("button", {
-      type: "button", class: "small",
-      onclick: () => {
-        const el = document.getElementById("export-h");
-        if (!el) return;
-        el.setAttribute("tabindex", "-1");
-        el.scrollIntoView({ block: "start" });
-        el.focus();
-      },
-    }, "Go to Export"))],
+    said: !graded ? "After grading" : look ? `${look} to look at first` : "Ready",
+    body: [h("div", { class: "button-row" }, graded ? h("button", { type: "button", class: "small", onclick: () => goTo("ready-h") }, "Go to Ready to return") : null, h("button", { type: "button", class: "small", onclick: () => goTo("export-h") }, "Go to Export"))],
   };
 
   return h("section", { class: "panel steps-panel", "aria-labelledby": "steps-h" },

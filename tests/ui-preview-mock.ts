@@ -144,6 +144,8 @@ const handlers: Record<string, (args: Any) => Any> = {
   student_list: () => db.students,
   work_list: ({ assignmentId }) => db.work.filter((w: Any) => w.assignmentId === assignmentId),
   work_view: ({ id }) => (id === 2 ? { kind: "file", path: toneWav(), mime: "audio/wav" } : { kind: "text", paragraphs: paper, formatted: true }),
+  marks_seen: () => null,
+  ready_check: () => db.students.map((s: Any) => ({ studentId: s.id, scored: s.id === 1, unscored: s.id === 1 ? ["Introduction B. Thesis"] : [], noFinal: false, papers: s.id === 3 ? [] : [{ workId: s.id, marks: 0, unread: 0 }], said: s.id === 1 ? [{ place: "the note to the student", text: "Good start, Bo." }] : [] })),
   overview: ({ assignmentId }) => db.students.map((s: Any) => {
     const t = total(assignmentId, s.id);
     return { studentId: s.id, name: s.name, files: db.work.filter((w: Any) => w.studentId === s.id).length, scoredRows: rows(assignmentId, s.id).filter((r: Any) => r.score != null).length, total: t };

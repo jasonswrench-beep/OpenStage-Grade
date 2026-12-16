@@ -673,6 +673,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     ]).then(() => (show ? setNames(false) : undefined)).catch(fail);
   } }, a.blind ? "Show names" : "Hide names");
   function openPaper(w: WorkFile, paragraphs: Para[], marks: Mark[], pages: Pages | null = null): Paper {
+    if (marks.length) void api.marksSeen(w.id).catch(fail);
     return createPaper({
       workId: w.id,
       paragraphs,

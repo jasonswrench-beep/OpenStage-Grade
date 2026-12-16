@@ -10,6 +10,10 @@
   paper with names blacked out where they are found, named by the student's code. The names are gone from the file, not only
   covered, and comments, scores and hidden details are not in it. A list afterwards says what to look at on each copy. Some names
   may be missed, so look over every copy before you share it. Scans are left out, since their words cannot be read.
+- Ready to return, on the assignment page above Export: lists students whose grading has begun and has something unfinished. It looks for rows
+  with no score, papers with no comments, style comments added with the whole class on papers not opened since, and a classmate's name in the
+  comments or note. Each has a button that opens the student. Nothing stops you from returning the work. Nicknames and misspelled names are
+  missed. Courses are updated to a new format (15) as they open, which version 0.2.0 cannot read.
 - Save graded PDFs, on the assignment page: the graded PDF of every paper at once, each named for its student. Papers not fully scored
   are left out unless you include them, and a list afterwards says which ones to look at. Scans are included on their own pages, here
   and for one paper.

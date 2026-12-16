@@ -9,6 +9,8 @@ export interface CourseInfo { name: string; dir: string; syncWarning: SyncWarnin
 /** The error a locked course gives when opened without its passphrase (crypto.rs NEEDS_PASSPHRASE). */
 export const NEEDS_PASSPHRASE = "This course is locked. Enter its passphrase to open it.";
 export interface SyncWarning { service: string; message: string }
+/** What one student's grading has and lacks (ready.rs). `marks` is null for a file that cannot carry comments, such as a recording. */
+export interface ReadyRow { studentId: number; scored: boolean; unscored: string[]; noFinal: boolean; papers: { workId: number; marks: number | null; unread: number }[]; said: { place: string; text: string }[] }
 export interface Level { id: number | null; label: string; score: Milli; description: string }
 export interface Subrow { id: number | null; letter: string; title: string; max: Milli; levels: Level[] }
 export interface Criterion { id: number | null; title: string; description: string; max: Milli; weight: Milli | null; levels: Level[]; subrows: Subrow[] }
@@ -185,6 +187,10 @@ export const api = {
   marksPut: (workId: number, marks: Mark[]) => invoke<Mark[]>("marks_put", { workId, marks }),
   /** Takes back comments put on together, except any changed since. Returns how many. */
   marksTakeBack: (marks: Mark[]) => invoke<number>("marks_take_back", { marks }),
+  /** The paper is on the screen with its comments, so those put on with the whole class's count as seen. */
+  marksSeen: (workId: number) => invoke<void>("marks_seen", { workId }),
+  /** What is unfinished for each student of an assignment. */
+  readyCheck: (assignmentId: number) => invoke<ReadyRow[]>("ready_check", { assignmentId }),
   hiddenWords: (workId: number) => invoke<string[]>("hidden_words", { workId }),
   hiddenWordsAdd: (workId: number, words: string) => invoke<string[]>("hidden_words_add", { workId, words }),
   hiddenWordsUndo: (workId: number) => invoke<string[]>("hidden_words_undo", { workId }),

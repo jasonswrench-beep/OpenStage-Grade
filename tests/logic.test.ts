@@ -6,7 +6,8 @@ import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFo
 import { align, letters } from "../src/match.ts";
 import { drawnLetters } from "../src/glyphs.ts";
 import { NameFinder, opening } from "../src/names.ts";
-import type { Student } from "../src/api.ts";
+import { classmatesNamed, lookAt, started } from "../src/ready.ts";
+import type { ReadyRow, Student } from "../src/api.ts";
 
 test("parseMilli matches the Rust parser", () => {
   assert.equal(parseMilli("12.5"), 12500);
@@ -217,4 +218,44 @@ test("a backup's folder name and its date in words", () => {
   assert.equal(s, "2026-12-06 0905");
   assert.match(backupDay(s), /^December 6, 2026 at 9:05\sAM$/);
   assert.equal(backupDay("long ago"), "long ago");
+});
+
+const pupil = (id: number, name: string): Student => ({ id, name, sortName: name, firstName: "", lastName: "", sisId: "", email: "", username: "", lmsId: "", section: "" });
+
+test("a classmate's name in the feedback is found, and an author's is left alone", () => {
+  const roster = [pupil(1, "Ada Lovelace"), pupil(2, "Maria Lopez"), pupil(3, "Grace Kim"), pupil(4, "Ada Chen"), pupil(5, "Essay 2"), pupil(6, "Bj\u00f6rn \u0141uk")];
+  const named = (text: string, id = 1) => classmatesNamed(text, roster.find((s) => s.id === id)!, roster);
+  assert.deepEqual(named("Nice work, Maria."), ["Maria"]);
+  assert.deepEqual(named("Maria\u2019s thesis is clear."), ["Maria"]);
+  assert.deepEqual(named("See me, maria lopez."), [], "a name has a capital");
+  assert.deepEqual(named("Lopez, Maria did well."), ["Lopez, Maria"]);
+  assert.deepEqual(named("Ask Ms. Lopez about this."), ["Lopez"]);
+  assert.deepEqual(named("Bj\u00f6rn, a good start."), ["Bj\u00f6rn"]);
+  // The student's own name, or part of it, is not a classmate's.
+  assert.deepEqual(named("Ada, a good start."), []);
+  assert.deepEqual(named("Ada Chen, a good start."), ["Ada Chen"]);
+  // Authors under discussion.
+  for (const t of ["Lopez (2020) found this.", "Maria Gonzalez found this.", "Maria (2020) says so.", "Compare Lopez and Kim.", "Marian wrote this."]) assert.deepEqual(named(t), [], t);
+  // A name that is also a word.
+  assert.deepEqual(named("Grace, your thesis is clear."), ["Grace"]);
+  for (const t of ["Amazing Grace is a hymn.", "The theme is Grace.", "Essay 2 was stronger."]) assert.deepEqual(named(t), [], t);
+});
+
+test("what is unfinished is put into words", () => {
+  const roster = [pupil(1, "Ada Lovelace"), pupil(2, "Maria Lopez")];
+  const row: ReadyRow = { studentId: 1, scored: true, unscored: [], noFinal: false, papers: [{ workId: 1, marks: 2, unread: 0 }], said: [{ place: "the note to the student", text: "Good." }] };
+  const say = (change: Partial<ReadyRow>, hidden = false) => lookAt({ ...row, ...change }, roster[0], roster, hidden);
+  assert.deepEqual(say({}), []);
+  assert.deepEqual(say({ unscored: ["Thesis"] }), ["No score for Thesis."]);
+  assert.deepEqual(say({ unscored: ["A", "B", "C", "D", "E"] }), ["No score for A; B; C; and 2 more."]);
+  assert.deepEqual(say({ scored: false, unscored: ["A", "B"] }), ["Nothing is scored yet."]);
+  assert.deepEqual(say({ noFinal: true }).length, 1);
+  assert.deepEqual(say({ said: [], papers: [{ workId: 1, marks: 0, unread: 0 }] }), ["No comments or note yet."], "said once, not twice");
+  assert.deepEqual(say({ papers: [{ workId: 1, marks: 0, unread: 0 }] }), ["No comments on the paper itself."]);
+  assert.deepEqual(say({ papers: [{ workId: 1, marks: null, unread: 0 }] }), [], "a recording cannot carry comments");
+  assert.deepEqual(say({ papers: [{ workId: 1, marks: 3, unread: 0 }, { workId: 2, marks: 3, unread: 1 }] }), ["1 style comment added with the whole class, and the paper (file 2) has not been opened since."]);
+  const wrong = { said: [{ place: "a comment on the paper", text: "Maria, see this." }, { place: "a comment on the paper", text: "Good, Maria." }] };
+  assert.deepEqual(say(wrong), ["\"Maria\", a name from your roster, is in 2 comments on the paper."]);
+  assert.ok(!say(wrong, true).join().includes("Maria"), "no name is given while names are hidden");
+  assert.ok(started(row) && !started({ ...row, scored: false, said: [], papers: [{ workId: 1, marks: 0, unread: 0 }] }));
 });

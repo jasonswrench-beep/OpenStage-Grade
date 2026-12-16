@@ -862,6 +862,31 @@ async function run() {
   await settle("/^Put \\d+ style comments on 2 papers/.test(document.querySelector('[role=status]').innerText)", 20000);
   const onAll = await clsMarks();
   check("The chosen comments go on every paper, and an unticked one on none", onAll[id.Ada].length + onAll[id.Bo].length === promised && onAll[id.Ada].length > 5 && Object.values(onAll).flat().every((m) => m.note && m.note !== dropped), `${promised}: ${onAll[id.Ada].length}, ${onAll[id.Bo].length}`);
+  // Ready to return: the bulk comments count as unread until the paper is opened, and a classmate's name is noticed.
+  const readyText = () => js("return document.querySelector('section[aria-labelledby=ready-h]')?.innerText ?? ''");
+  const openCls = async () => { await js(`import("/src/state.ts").then((m) => m.go({ view: "assignment", id: ${cls.id} })), 1`); await settle("document.querySelector('#ready-h') !== null && document.querySelector('h1')?.textContent === 'Class style'"); };
+  await invoke("grade_set_additional", { assignmentId: cls.id, studentId: id.Ada, text: "Bo, a good start." });
+  await openCls();
+  const ready1 = await readyText();
+  const unread = `${onAll[id.Ada].length} style comments added with the whole class`;
+  check("Ready to return lists unread style comments, unscored work and a classmate's name", ready1.includes(unread) && /Nothing is scored yet/.test(ready1) && /"Bo", a name from your roster, is in the note to the student/.test(ready1), ready1);
+  await js("document.querySelector('#ready-h').scrollIntoView({ block: 'start' }), 1");
+  if (process.env.E2E_KEEP) { await wait(400); const s = await send("Page.captureScreenshot", { format: "png" }); fs.writeFileSync(path.join(process.env.E2E_KEEP, "ready.png"), Buffer.from((s.result ?? s).data, "base64")); }
+  await js("document.querySelector('section[aria-labelledby=ready-h] button[aria-label=\"Open Ada Lovelace\"]').click(), 1");
+  check("Open goes to that student", await settle("document.querySelector('h1')?.textContent === 'Grading: Ada Lovelace' && document.querySelector('.paper [data-para]') !== null"));
+  await wait(500);
+  await invoke("grade_set_additional", { assignmentId: cls.id, studentId: id.Ada, text: "Ada, a good start." });
+  await openCls();
+  const ready2 = await readyText();
+  check("Once the paper is opened and the note corrected, both are off the list, and the other paper's stay", !ready2.includes("from your roster") && (ready2.match(/added with the whole class/g) ?? []).length === 1, ready2);
+  const clsNow = (await invoke("assignment_list")).find((x) => x.id === cls.id);
+  await invoke("grade_set_additional", { assignmentId: cls.id, studentId: id.Ada, text: "Bo, a good start." });
+  await invoke("assignment_update", { assignment: { ...clsNow, blind: true } });
+  await openCls();
+  const ready3 = await readyText();
+  check("While names are hidden, the list gives none", /A classmate's name seems to be in the note/.test(ready3) && /S-\d{4}/.test(ready3) && !/\bBo\b|Ada|Lovelace|Chen/.test(ready3), ready3);
+  await invoke("assignment_update", { assignment: clsNow });
+  await openCls();
   // One is changed by hand, and stays when the rest are taken back.
   await invoke("mark_save", { mark: { ...onAll[id.Ada][0], note: "My own words." } });
   await settle("[...document.querySelectorAll('main button')].some(b=>b.textContent.startsWith('Take back the') && !b.hidden)");

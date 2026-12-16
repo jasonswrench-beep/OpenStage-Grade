@@ -19,6 +19,7 @@ pub mod pdf;
 pub mod pdf_text;
 pub mod privacy;
 pub mod project;
+pub mod ready;
 pub mod roster;
 pub mod rubric_import;
 pub mod score;

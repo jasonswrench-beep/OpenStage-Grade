@@ -36,6 +36,8 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         mark_delete,
         style_comments,
         marks_put,
+        marks_seen,
+        ready_check,
         marks_take_back,
         hidden_words,
         hidden_words_add,
@@ -780,6 +782,18 @@ pub fn put_marks(p: &Project, work_id: i64, marks: &[Mark]) -> Result<Vec<Mark>>
 #[tauri::command]
 fn marks_take_back(state: State<AppState>, marks: Vec<Mark>) -> Result<usize> {
     with(&state, |p| p.marks_take_back(&marks))
+}
+
+/// The grading page has shown this paper with its comments on it.
+#[tauri::command]
+fn marks_seen(state: State<AppState>, work_id: i64) -> Result<()> {
+    with(&state, |p| p.marks_seen(work_id))
+}
+
+/// What is unfinished, student by student. Reads the course and changes nothing.
+#[tauri::command]
+async fn ready_check(app: AppHandle, assignment_id: i64) -> Result<Vec<crate::ready::ReadyRow>> {
+    with(&app.state::<AppState>(), |p| p.ready_check(assignment_id))
 }
 
 #[tauri::command]

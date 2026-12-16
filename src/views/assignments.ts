@@ -13,6 +13,7 @@ import { assignmentSteps, courseIntro } from "./guide.ts";
 import { copyRubricFromCourse, importRubricFile } from "./rubricimport.ts";
 import { classStyleSection } from "./classstyle.ts";
 import { saveGradedClass } from "./gradedclass.ts";
+import { readyFor, readySection } from "./ready.ts";
 import { saveWithoutNames } from "./withoutnames.ts";
 
 export async function assignmentsView(main: HTMLElement): Promise<void> {
@@ -97,15 +98,18 @@ export async function assignmentView(main: HTMLElement, id: number): Promise<voi
   // Blind grading: codes in place of names, in code order.
   const code = new Map(codes.map((c) => [c.studentId, c.code]));
   const rows = a.blind ? rows0.map((r) => ({ ...r, name: code.get(r.studentId) ?? "S-????" })).sort((x, y) => x.name.localeCompare(y.name)) : rows0;
+  const ready = await readyFor(a, rows);
+  const look = ready.rows.filter((r) => r.look.length);
   main.append(
     h("p", { class: "crumbs" }, h("button", { type: "button", class: "link", onclick: () => go({ view: "assignments" }) }, "Assignments"), " / "),
     h("h1", { tabindex: "-1" }, a.name),
-    assignmentSteps(a, rubrics, rows, files, () => importRubricFile(a.id).catch(fail), () => copyRubricFromCourse(a.id).catch(fail)),
+    assignmentSteps(a, rubrics, rows, files, () => importRubricFile(a.id).catch(fail), () => copyRubricFromCourse(a.id).catch(fail), look.length),
     settingsSection(a, rubrics),
     commentsSection(a, rubrics, own),
     studentsSection(a, rows, files),
     classStyleSection(a, rows, files) ?? "",
-    exportSection(a, profiles, rows, files),
+    readySection(a, rows, ready) ?? "",
+    exportSection(a, profiles, rows, files, new Set(look.map((r) => r.studentId))),
   );
 }
 
@@ -348,7 +352,7 @@ function annotatedPanel(a: Assignment): HTMLElement {
   );
 }
 
-function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[], files: WorkFile[]): HTMLElement {
+function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[], files: WorkFile[], look: Set<number>): HTMLElement {
   const combined = h("input", { type: "checkbox" });
   const profile = h("select", {}, profiles.map((p) => h("option", { value: p.id }, p.name)));
   const hint = h("p", { class: "hint", id: "profile-hint" });
@@ -381,7 +385,7 @@ function exportSection(a: Assignment, profiles: Profile[], rows: OverviewRow[], 
             const b = ev.currentTarget as HTMLButtonElement;
             b.disabled = true;
             try {
-              await saveGradedClass(a, rows, files);
+              await saveGradedClass(a, rows, files, look);
             } catch (e) {
               fail(e);
             } finally {

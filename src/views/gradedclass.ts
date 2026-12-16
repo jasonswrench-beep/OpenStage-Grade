@@ -10,13 +10,14 @@ import { withPages } from "./pages.ts";
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const READABLE = ["pdf", "docx", "txt", "md"];
 
-/** `rows` are in the order of the page, and name students as the page does: by code while names are hidden. */
-export async function saveGradedClass(a: Assignment, rows: OverviewRow[], files: WorkFile[]): Promise<void> {
+/** `unsure`: the students listed under Ready to return. `rows` are in the order of the page, and name students as the page does: by code while names are hidden. */
+export async function saveGradedClass(a: Assignment, rows: OverviewRow[], files: WorkFile[], unsure: Set<number>): Promise<void> {
   const row = new Map(rows.map((r, i) => [r.studentId, { ...r, at: i }]));
   const works = files.filter((w) => row.has(w.studentId)).sort((x, y) => row.get(x.studentId)!.at - row.get(y.studentId)!.at);
   const full = (w: WorkFile) => row.get(w.studentId)?.total?.complete ?? false;
   const done = works.filter(full).length;
   const part = works.length - done;
+  const flagged = new Set(works.filter((w) => full(w) && unsure.has(w.studentId)).map((w) => w.studentId)).size;
   if (!works.length) return status("There are no papers to save yet.");
 
   const all = h("input", { type: "checkbox" });
@@ -25,6 +26,7 @@ export async function saveGradedClass(a: Assignment, rows: OverviewRow[], files:
     h("p", {}, "Makes one PDF for each paper: the student's own pages with your comments and edits, then the rubric and your note. Each file is named for the student, ready to hand back."),
     h("p", {}, done ? `${many(done, "paper")} fully scored.` : "No paper is fully scored yet."),
     part ? h("label", { class: "check" }, all, part === 1 ? " Include the 1 paper that is not fully scored" : ` Include the ${part} papers that are not fully scored`) : null,
+    flagged ? h("p", { class: "notice" }, h("strong", {}, "Before you return them: "), `${many(flagged, "fully scored student")} ${flagged === 1 ? "has" : "have"} something to look at under Ready to return, on this page.`) : null,
     a.blind ? h("p", { class: "notice" }, h("strong", {}, "Names: "), "they are hidden on this screen, but these PDFs and their file names show each student's real name, since they go back to the students.") : null,
     h("p", { class: "hint" }, "A graded PDF saved earlier in the same folder is replaced. The PDFs are not encrypted.")), [
     {
