@@ -50,9 +50,11 @@ pdf-extract = "0.12.1"
 lopdf = { version = "0.42", default-features = false, features = ["wasm_js"] }
 regex = "1.13.2"
 
-# Keeps one MPL 2.0 crate out of the build (see crates/colored).
+# Keeps one MPL 2.0 crate out of the build (see crates/colored), and zip versions with known security faults (see crates/zip7 and zip8).
 [patch.crates-io]
 colored = { path = "../crates/colored" }
+zip7 = { package = "zip", path = "../crates/zip7" }
+zip8 = { package = "zip", path = "../crates/zip8" }
 
 [dev-dependencies]
 tempfile = "3"

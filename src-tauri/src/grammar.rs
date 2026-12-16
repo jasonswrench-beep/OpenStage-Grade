@@ -365,6 +365,18 @@ mod tests {
         check(&[Para { text: text.into(), ..Default::default() }], true, checks).into_iter().filter(|s| s.rule.starts_with("check-")).map(|s| s.quote).collect()
     }
 
+    /// Harper's rule packs are the only thing that uses crates/zip8, the stand-in for an unsafe zip version.
+    #[test]
+    fn the_zip_stand_in_writes_and_reads() {
+        use harper_core::weirpack::{Weirpack, WeirpackManifest};
+        let manifest = WeirpackManifest::from_reader(r#"{"author":"a","version":"1","description":"d","license":"l"}"#.as_bytes()).unwrap();
+        let mut pack = Weirpack::new(manifest);
+        pack.add_rule("One", "expr main test");
+        let bytes = pack.to_bytes().unwrap();
+        assert_eq!(Weirpack::from_bytes(&bytes).unwrap().rules, pack.rules);
+        assert!(Weirpack::from_bytes(&bytes[..bytes.len() / 2]).is_err(), "a cut-off file is refused");
+    }
+
     #[test]
     fn the_built_in_checks_find_vague_this_and_it() {
         let b = built_in();
