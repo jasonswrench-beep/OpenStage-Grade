@@ -36,6 +36,8 @@
   include PDF.js.
 - Security: two old copies of the zip library, asked for by the grammar checker and by a part that is listed but never built, are replaced by
   the fixed version 9 that Grade already reads Word files with. Grade did not open any file with the old copies.
+- Fixed: a style, citation, grammar or writing pattern check that finished after you left the grading page put its message over a newer
+  one on the page you had moved to. A check now says nothing once its page is closed.
 - Back up this course, on the Assignments page: a dated copy of the whole course, student files included, in a folder you pick. The copy
   is checked as it is made and opens like any course, named as a backup. A locked course's backup is locked too, and you are warned when
   the folder is synced to a cloud service. Backups are yours to look after: purging or locking a course does not change them.
