@@ -1,6 +1,6 @@
 # Changes
 
-## Next version
+## 0.3.0
 
 - Hide names, on the grading page: a code in place of each student's name, and names covered where they are found on the papers,
   in page headers too. Show names brings them back, after asking. An author cited with the same surname stays readable. Select
