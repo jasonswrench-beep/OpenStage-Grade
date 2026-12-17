@@ -427,7 +427,7 @@ async function run() {
   await key("ArrowRight", "alt");
   await settle("document.querySelector('h1')?.textContent === 'Grading: Bo Chen' && document.querySelector('audio') !== null");
   await settle("document.querySelector('audio').readyState >= 1");
-  const audio = await js("const p=document.querySelector('audio'); p.muted=true; await p.play().catch(()=>{}); await new Promise(r=>setTimeout(r,1500)); p.pause(); return [p.duration, p.currentTime, p.error?.code ?? null]");
+  const audio = await js("const p=document.querySelector('audio'); p.muted=true; await p.play().catch(()=>{}); for (let t=0; t<10000 && !(p.currentTime>0.5); t+=100) await new Promise(r=>setTimeout(r,100)); p.pause(); return [p.duration, p.currentTime, p.error?.code ?? null]");
   check("Audio work plays in the grading screen", Math.round(audio[0]) === 20 && audio[1] > 0.5 && audio[2] === null, JSON.stringify(audio));
   await js("document.querySelector('audio').currentTime = 12.4, 1");
   await key("t", "alt");
@@ -991,6 +991,34 @@ async function run() {
   await openCls();
   await invoke("assignment_delete", { id: cls.id });
 
+  // Papers from students who are not on the roster.
+  const late = await invoke("assignment_create", { name: "Late papers", rubricId: rubric.id });
+  for (const f of ["Hopper_Grace.txt", "outline two.txt", "outline three.txt"]) fs.writeFileSync(path.join(inbox, f), "A made-up paper.\n");
+  await js(`Promise.all([import("/src/views/papers.ts"), import("/src/api.ts")]).then(async ([p, m]) => p.addMatchedPapers((await m.api.assignmentList()).find((x) => x.id === ${late.id}), await m.api.overview(${late.id}), ${JSON.stringify(["Hopper_Grace.txt", "outline two.txt", "outline three.txt"].map((f) => fwd(path.join(inbox, f))))})), 1`);
+  await settle("document.querySelectorAll('dialog select').length === 3");
+  const pickNew = (i) => js(`const s=document.querySelectorAll('dialog select')[${i}]; s.value='new'; s.dispatchEvent(new Event('change')); return 1`);
+  const nameAt = (i, t) => js(`document.querySelectorAll('dialog .new-student input')[${i}].value=${JSON.stringify(t)}; return 1`);
+  const addThem = () => js("[...document.querySelectorAll('dialog button')].find(b=>b.textContent==='Add the chosen papers').click(), 1");
+  check("The name box shows only for a new student", await js("return [...document.querySelectorAll('dialog .new-student')].every(x=>x.hidden) && document.querySelector('#new-student-hint').hidden"));
+  await pickNew(0);
+  await pickNew(1);
+  check("A new student's name comes from the file", await js("return document.querySelectorAll('dialog .new-student input')[0].value === 'Hopper Grace' && !document.querySelectorAll('dialog .new-student')[0].hidden && document.querySelectorAll('dialog .new-student')[2].hidden && !document.querySelector('#new-student-hint').hidden"));
+  await nameAt(1, "ada lovelace");
+  await addThem();
+  await settle("!document.querySelector('dialog .dlg-error').hidden");
+  const rosterSize = (await invoke("student_list")).length;
+  check("A name already on the roster is questioned, and nothing is added", (await js("return document.querySelector('dialog .dlg-error').textContent")).includes("already on the roster") && rosterSize === Object.keys(id).length && (await invoke("work_list", { assignmentId: late.id })).length === 0, String(rosterSize));
+  await nameAt(0, "Hopper, Grace");
+  await nameAt(1, "Grace Hopper");
+  await addThem();
+  await settle("document.querySelector('dialog') === null");
+  const grace = (await invoke("student_list")).filter((s) => s.name === "Grace Hopper");
+  const latePapers = await invoke("work_list", { assignmentId: late.id });
+  check("Two papers with one new name make one student, sorted by last name", grace.length === 1 && grace[0].sortName === "Hopper, Grace" && latePapers.length === 2 && latePapers.every((w) => w.studentId === grace[0].id), JSON.stringify([grace, latePapers.length]));
+  check("The message says a student was added", /2 paper\(s\).*1 new student added to the roster/.test(await statusText()), await statusText());
+  await invoke("assignment_delete", { id: late.id });
+  await invoke("student_delete", { id: grace[0].id });
+
   // Hide names: codes for names, and names covered on the paper where they are found.
   const long = ["This paper looks at how sleep helps students learn, and at what", "Lovelace (1843) wrote about habits of study long before schools", "kept records. Ada Lovelace thanks her friend Addie Byron for the", "many talks that shaped these pages and for reading every draft."];
   fs.writeFileSync(path.join(inbox, "names.pdf"), courierPdf([[200, "Sleep and Learning"], [220, "Ada B. Lovelace"], [200, "Sample College"], ...long.map((t, i) => [72, t, 560 - i * 14]), [450, "LOVELACE 1", 760]]));
@@ -1013,6 +1041,18 @@ async function run() {
   await shot("names-pages.png");
   // The boxes comments are typed in hold what the instructor wrote, so they are left out here, as plain text boxes were.
   check("The student's name is nowhere else on the screen", await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style, .rich-box').forEach(x=>x.remove()); return !/Ada(?!pt|die)/.test(c.textContent) && /^Grading: S-/.test(document.querySelector('h1').textContent)"), await js("const c=document.body.cloneNode(true); c.querySelectorAll('.textLayer > span:not(.name-stand-in), script, style, .rich-box').forEach(x=>x.remove()); const i=c.textContent.search(/Ada(?!pt|die)/); return document.querySelector('h1').textContent+' / '+c.textContent.slice(Math.max(0,i-60),i+60)"));
+  await railOpen("Note to student");
+  const coveredIn = (sel) => js(`const b=document.querySelector(${JSON.stringify(sel)}); return [...(CSS.highlights.get('hidden-name')??[])].filter(r=>b.contains(r.startContainer)).map(r=>r.toString())`);
+  check("A name in the note's box is covered and the rest is not", JSON.stringify(await coveredIn("#additional")) === '["Ada"]' && (await js("return document.querySelector('#additional').value")) === "Ada, a good start.", JSON.stringify(await coveredIn("#additional")));
+  await js("const b=document.querySelector('#additional'); b.scrollIntoView({block:'center'}); b.focus(); b.setSelectionRange(0, b.words.length); return 1");
+  await shot("names-box-selected.png");
+  await js("const b=document.querySelector('#additional'); b.setSelectionRange(b.words.length, b.words.length); return 1");
+  await type(" Well done, Ada Lovelace.");
+  check("A name is covered as it is typed, and stays in the note", JSON.stringify(await coveredIn("#additional")) === '["Ada","Ada","Lovelace"]' && (await js("return document.querySelector('#additional').value")) === "Ada, a good start. Well done, Ada Lovelace.", JSON.stringify(await coveredIn("#additional")));
+  await wait(900);
+  await shot("names-box.png");
+  check("The note is saved with its names", (await invoke("grade_get", { assignmentId: hid.id, studentId: id.Ada })).additional === "Ada, a good start. Well done, Ada Lovelace.");
+  await js("const b=document.querySelector('#additional'); b.focus(); b.setSelectionRange(0, 0); return 1");
   check("A screen reader is told a name is hidden, not the name", await js("return [...document.querySelectorAll('.textLayer > span:not(.name-stand-in)')].filter(d=>/Ada (B. )?Lovelace|LOVELACE/.test(d.textContent)).every(d=>d.getAttribute('aria-hidden')==='true' && d.nextElementSibling.textContent.includes('[name hidden]') && !/Ada/.test(d.nextElementSibling.textContent))"));
   check("The bar says how many, and that pictures are not checked", await js("return /^Names hidden where found \\(\\d+ places?\\)\\. Pictures are not checked\\.$/.test(document.querySelector('.name-tools [aria-live]').textContent)"), await js("return document.querySelector('.name-tools').textContent"));
   // A nickname is missed: select it and choose Hide this.
@@ -1036,6 +1076,21 @@ async function run() {
   check("Words to hide can be typed instead of selected", !(await js("return document.querySelector('.paper').textContent")).includes("Sample College") && (await js("return document.querySelector('dialog') === null")));
   await click(".name-tools button", "Undo Hide this");
   check("Undo Hide this shows the last ones again", (await settle("document.querySelector('.paper').textContent.includes('Sample College')")) && !(await js("return document.querySelector('.paper').textContent")).includes("Addie"));
+  // An edit typed on the paper.
+  await js("const p=[...document.querySelectorAll('.paper [data-para]')].find(x=>x.textContent.includes('This paper looks')); const w=document.createTreeWalker(p, NodeFilter.SHOW_TEXT); let n; while ((n=w.nextNode()) && !n.data.includes('This paper')); const i=n.data.indexOf('paper'); const r=document.createRange(); r.setStart(n,i); r.setEnd(n,i+5); const s=getSelection(); s.removeAllRanges(); s.addRange(r); return 1");
+  await wait(200);
+  await click(".reader-toolbar button", "Edit");
+  await settle("document.activeElement?.id === 'paper-input'");
+  await js("document.activeElement.setSelectionRange(0, document.activeElement.words.length); return 1");
+  await type("essay by Ada Lovelace");
+  check("A name typed in an edit is covered too", JSON.stringify(await coveredIn("#paper-input")) === '["Ada","Lovelace"]' && (await js("return document.querySelector('#paper-input').value")) === "essay by Ada Lovelace", JSON.stringify(await coveredIn("#paper-input")));
+  await shot("names-edit.png");
+  await key("b", "ctrl");
+  await key("Enter");
+  await settle("document.querySelector('#paper-input') === null");
+  const typedEdit = await invoke("mark_list", { workId: hidFile.id });
+  check("The edit is saved as typed, in plain words", typedEdit.length === 1 && typedEdit[0].replacement === "essay by Ada Lovelace" && typedEdit[0].quote === "paper", JSON.stringify(typedEdit));
+  await invoke("mark_delete", { id: typedEdit[0].id });
   // Leaving and coming back keeps what was hidden.
   await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${hid.id}, studentId: ${id.Bo} })), 1`);
   await wait(500);

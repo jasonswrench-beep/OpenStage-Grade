@@ -408,9 +408,15 @@ html.large-text .grade-score { margin-left: 0; }
 .textLayer br::selection { background: transparent; }
 .paper-tools { display: inline-flex; gap: 0.4rem; }
 /* Hidden names: a box over the page, or over the letters where the paper is shown as words. */
+.new-student { margin-top: 0.35rem; }
+.new-student input { width: 100%; min-width: 14rem; }
 .name-tools { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 0.4rem; font-size: 0.9rem; }
 .page-marks > .name-cover { background: #1b1b1b; border: 1px solid #1b1b1b; border-radius: 2px; forced-color-adjust: none; }
 .name-block { color: var(--text); background: var(--text); border-radius: 2px; user-select: text; }
+/* The same in a box being typed in, where the words stay as they are underneath. */
+::highlight(hidden-name) { color: transparent; background-color: var(--text); text-decoration: none; }
+.rich-box.covers::selection, .rich-box.covers ::selection { background-color: #1554c059; }
+@media (forced-colors: active) { .rich-box.covers { forced-color-adjust: none; } }
 .name-stand-in { user-select: none; }
 .class-style { max-height: 34vh; overflow-y: auto; }
 .class-style th[scope="row"] { font-weight: normal; }

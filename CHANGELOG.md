@@ -5,11 +5,14 @@
 - Hide names, on the grading page: a code in place of each student's name, and names covered where they are found on the papers,
   in page headers too. Show names brings them back, after asking. An author cited with the same surname stays readable. Select
   any name that was missed and choose Hide this. Names in pictures are not found, so check each paper yourself. The files, and
-  the feedback you return, are not changed. Assignments that used blind grading now cover names on the papers as well.
+  the feedback you return, are not changed. Names in the boxes you type in are covered on the screen too, but a screen reader still reads
+  what the box holds. Assignments that used blind grading now cover names on the papers as well.
 - Save copies without names, on the assignment page for the whole class or on the grading page for one paper: a new PDF of each
   paper with names blacked out where they are found, named by the student's code. The names are gone from the file, not only
   covered, and comments, scores and hidden details are not in it. A list afterwards says what to look at on each copy. Some names
   may be missed, so look over every copy before you share it. Scans are left out, since their words cannot be read.
+- A paper from a student who is not on the roster: when you add papers, choose New student beside it. The name comes from the file and you
+  can change it, and the student is added to the roster.
 - Ready to return, on the assignment page above Export: lists students whose grading has begun and has something unfinished. It looks for rows
   with no score, papers with no comments, style comments added with the whole class on papers not opened since, and a classmate's name in the
   comments or note. Each has a button that opens the student. Nothing stops you from returning the work. Nicknames and misspelled names are

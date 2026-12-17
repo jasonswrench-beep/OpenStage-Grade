@@ -8,7 +8,7 @@ import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, typ
 import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, timestampsIn } from "../logic.ts";
 import { COVER, NameFinder } from "../names.ts";
 import { dressed, plainText } from "../rich.ts";
-import { formatButtons, richBox, richNodes, type RichBox } from "../richbox.ts";
+import { forgetCovers, formatButtons, richBox, richNodes, type RichBox } from "../richbox.ts";
 import { go } from "../state.ts";
 import { dialog, fail, field, flushSaves, h, icon, pickSave, queued, status } from "../ui.ts";
 import { editComment } from "./comments.ts";
@@ -91,6 +91,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const students = a.blind ? students0.map((s) => ({ ...s, name: code.get(s.id!) ?? "S-????" })).sort((x, y) => x.name.localeCompare(y.name)) : students0;
   /** While names are hidden: finds them on the paper and in what is said about it, so they can be covered. */
   const names = a.blind ? new NameFinder(students0.find((s) => s.id === studentId)!, students0) : null;
+  forgetCovers();
   const hideIn = (t: string) => (names ? names.mask(t, "note") : t);
   /** A comment as it looks, names covered while they are hidden. */
   const shown = (t: string) => richNodes(dressed(t, hideIn(plainText(t))));
@@ -231,6 +232,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     };
     showLib();
     const box = richBox({ rows: 2, "aria-label": `${r.label}, comment`, "data-row": r.key });
+    if (names) box.cover(hideIn);
     box.value = s?.comment ?? "";
     commentBoxes.set(r.key, box);
     const desc = h("p", { class: "level-desc", id: `desc-${r.key.replace(":", "-")}` });
@@ -338,6 +340,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   });
 
   const additional = richBox({ rows: 6, id: "additional" });
+  if (names) additional.cover(hideIn);
   additional.value = sheet.additional;
   wireCommentBox(additional, (text) => api.gradeSetAdditional(assignmentId, studentId, text));
   additional.addEventListener("focus", () => {
@@ -629,6 +632,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       names.setHidden(list);
       undoHide.hidden = !list.length;
       paper?.rename();
+      for (const box of [...commentBoxes.values(), additional]) box.recover();
       drawOverall();
       status(said);
       if (undoHide.hidden && document.activeElement === document.body) hideThis.focus();

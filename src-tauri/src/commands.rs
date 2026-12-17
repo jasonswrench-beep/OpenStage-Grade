@@ -415,6 +415,8 @@ pub struct MatchResult {
     matched: Vec<WorkFile>,
     /// Papers whose names point to no student or to several; the window asks who each one belongs to.
     unmatched: Vec<Incoming>,
+    /// For each unmatched paper, the name its file or folder gives, offered when the paper is from a student not on the roster.
+    names: Vec<String>,
     /// What was left out and why (files the app cannot show, for instance).
     skipped: Vec<String>,
 }
@@ -435,7 +437,8 @@ fn work_match(state: State<AppState>, assignment_id: i64, paths: Vec<String>) ->
                 None => unmatched.push(inc),
             }
         }
-        Ok(MatchResult { matched, unmatched, skipped })
+        let names = unmatched.iter().map(incoming::student_label).collect();
+        Ok(MatchResult { matched, unmatched, names, skipped })
     })
 }
 

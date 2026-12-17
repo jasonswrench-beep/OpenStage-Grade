@@ -164,7 +164,7 @@ export const api = {
   workList: (assignmentId: number) => invoke<WorkFile[]>("work_list", { assignmentId }),
   workAdd: (assignmentId: number, studentId: number, paths: string[]) => invoke<WorkFile[]>("work_add", { assignmentId, studentId, paths }),
   /** Files, folders or .zip downloads; papers are matched to students by the names in them. */
-  workMatch: (assignmentId: number, paths: string[]) => invoke<{ matched: WorkFile[]; unmatched: Incoming[]; skipped: string[] }>("work_match", { assignmentId, paths }),
+  workMatch: (assignmentId: number, paths: string[]) => invoke<{ matched: WorkFile[]; unmatched: Incoming[]; names: string[]; skipped: string[] }>("work_match", { assignmentId, paths }),
   workAddIncoming: (assignmentId: number, studentId: number, items: Incoming[]) => invoke<WorkFile[]>("work_add_incoming", { assignmentId, studentId, items }),
   workMove: (id: number, studentId: number) => invoke<WorkFile>("work_move", { id, studentId }),
   workRemove: (id: number) => invoke<void>("work_remove", { id }),

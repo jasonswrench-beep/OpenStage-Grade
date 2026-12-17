@@ -2,7 +2,7 @@
 // Run with `npm test` (Node 22.6 or later runs TypeScript directly).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves, backupStamp, backupDay } from "../src/logic.ts";
+import { typedName, parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves, backupStamp, backupDay } from "../src/logic.ts";
 import { align, letters } from "../src/match.ts";
 import { drawnLetters } from "../src/glyphs.ts";
 import { NameFinder, opening } from "../src/names.ts";
@@ -275,4 +275,11 @@ test("bold and italic in a comment: pairs of tags count, anything else is words"
   assert.equal(tagged(pasted("The  Journal of\nSpeech, 3", [s("The\n Journal of Speech", false, true), s(", 3")])), "<i>The  Journal of\nSpeech</i>, 3");
   assert.equal(tagged(pasted("one two", [s("one", true), s(" three")])), "one two");
   assert.deepEqual(classmatesNamed("Nice, <b>Maria</b>.", pupil(1, "Ada Lovelace"), [pupil(2, "Maria Lopez")]), ["Maria"]);
+});
+
+test("a typed name is split only at one comma", () => {
+  assert.deepEqual(typedName(" Lovelace,  Ada "), { name: "Ada Lovelace", firstName: "Ada", lastName: "Lovelace" });
+  assert.deepEqual(typedName("Ada  Lovelace"), { name: "Ada Lovelace", firstName: "", lastName: "" });
+  assert.deepEqual(typedName("Byron, Lovelace, Ada"), { name: "Byron, Lovelace, Ada", firstName: "", lastName: "" });
+  assert.equal(typedName("  ").name, "");
 });

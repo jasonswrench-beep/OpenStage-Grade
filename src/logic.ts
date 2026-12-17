@@ -105,6 +105,14 @@ export function namesIn(text: string, students: { name: string; firstName: strin
   return [...names].filter((n) => new RegExp(`(?<![\\p{L}\\p{M}])${n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![\\p{L}\\p{M}])`, "u").test(text));
 }
 
+/** A typed name as the roster keeps it: "Lovelace, Ada" gives both parts; anything else is kept as it is. */
+export function typedName(text: string): { name: string; firstName: string; lastName: string } {
+  const t = text.trim().replace(/\s+/g, " ");
+  const [last, first, more] = t.split(",").map((p) => p.trim());
+  if (last && first && more === undefined) return { name: `${first} ${last}`, firstName: first, lastName: last };
+  return { name: t, firstName: "", lastName: "" };
+}
+
 export type Status = "graded" | "in progress" | "not started";
 
 export function gradingStatus(scoredRows: number, complete: boolean): Status {

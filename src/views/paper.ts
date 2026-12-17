@@ -378,8 +378,10 @@ export function createPaper(o: PaperOptions): Paper {
     };
     const what = s.start === s.end ? "at this point" : `“${shorten(words(s), 40)}”`;
     const label = kind === "edit" ? (s.start === s.end ? "Insert at this point" : `Replace ${what} with`) : `Comment on ${what}`;
-    const input = kind === "edit" ? h("input", { type: "text", id: "paper-input" }) : richBox({ rows: 4, id: "paper-input" });
+    // A one-line box cannot cover part of what it holds, so while names are hidden an edit is typed in the other kind.
+    const input = kind === "edit" && !names ? h("input", { type: "text", id: "paper-input" }) : richBox({ rows: kind === "edit" ? 1 : 4, id: "paper-input" }, kind === "edit");
     input.value = initial;
+    if (names) (input as RichBox).cover(told);
     let chosen: number | null = existing?.commentId ?? null;
     const commit = async () => {
       try {
@@ -443,7 +445,7 @@ export function createPaper(o: PaperOptions): Paper {
     popover = box;
     place(box, s, existing);
     input.focus();
-    if (kind === "edit") (input as HTMLInputElement).setSelectionRange(input.value.length, input.value.length);
+    if (kind === "edit") input.setSelectionRange(input.value.length, input.value.length);
     box.scrollIntoView({ block: "nearest" });
   }
   function changeMark(m: Mark): void {
@@ -597,6 +599,7 @@ export function createPaper(o: PaperOptions): Paper {
       maskAll();
       pages?.cover();
       draw();
+      popover?.querySelector<RichBox>(".rich-box")?.recover();
     },
     hidden: () => (pages ? pages.covered() : seen.reduce((n, t) => n + (t.match(/█+(\s+█+)*/g)?.length ?? 0), 0)),
     close() {

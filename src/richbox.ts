@@ -15,7 +15,22 @@ export interface RichBox extends HTMLDivElement {
   setSelectionRange(start: number, end: number): void;
   /** Puts a stored comment in place of the words between two places, with the caret after it. */
   insert(start: number, end: number, text: string): void;
+  /** Covers words on the screen from now on; what the box holds is not changed. `mask` gives the same words with covered letters replaced. */
+  cover(mask: (words: string) => string): void;
+  /** Covers them again, after what there is to cover changed. */
+  recover(): void;
 }
+
+/** The covered stretches of every box, painted over by the browser (::highlight in style.css) so that typing and places are untouched. */
+const HIGHLIGHT = "hidden-name";
+function covers(): Highlight | null {
+  if (typeof Highlight === "undefined" || !CSS.highlights) return null;
+  let all = CSS.highlights.get(HIGHLIGHT);
+  if (!all) CSS.highlights.set(HIGHLIGHT, (all = new Highlight()));
+  return all;
+}
+/** Lets go of the covers of boxes no longer on the page. Called before a page makes its own boxes. */
+export const forgetCovers = (): void => covers()?.clear();
 
 /** A comment for reading, with its bold and italic words. */
 export function richNodes(spans: Span[] | string): Node[] {
@@ -65,10 +80,10 @@ function read(root: Node, stop?: { node: Node; offset: number }): Span[] {
 
 const escaped = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 
-/** `rows` is the height it starts with; it grows with what is typed. */
-export function richBox(attrs: Record<string, string | number | null | undefined> = {}): RichBox {
+/** `rows` is the height it starts with; it grows with what is typed. `plainOnly`: words alone, with no bold or italic. */
+export function richBox(attrs: Record<string, string | number | null | undefined> = {}, plainOnly = false): RichBox {
   const { rows = 2, ...rest } = attrs;
-  const box = h("div", { ...rest, class: "rich-box", contenteditable: "true", role: "textbox", "aria-multiline": "true", spellcheck: "true", "aria-keyshortcuts": "Control+B Control+I" }) as unknown as RichBox;
+  const box = h("div", { ...rest, class: "rich-box", contenteditable: "true", role: "textbox", "aria-multiline": String(!plainOnly), spellcheck: "true", "aria-keyshortcuts": plainOnly ? null : "Control+B Control+I" }) as unknown as RichBox;
   box.style.setProperty("--rows", String(rows));
   let start = 0;
   let end = 0;
@@ -83,7 +98,8 @@ export function richBox(attrs: Record<string, string | number | null | undefined
   };
   const length = () => spans().reduce((n, s) => n + s.text.length, 0);
   const fill = (text: string) => {
-    const shown = joined(spansOf(text.replace(/\r\n?/g, "\n")));
+    const words = text.replace(/\r\n?/g, "\n");
+    const shown = joined(plainOnly ? [{ text: words, bold: false, italic: false }] : spansOf(words));
     box.replaceChildren(...shown.map((s) => {
       const t: Node = document.createTextNode(s.text);
       const i = s.italic ? h("i", {}, t) : t;
@@ -91,6 +107,7 @@ export function richBox(attrs: Record<string, string | number | null | undefined
     }));
     if (shown[shown.length - 1]?.text.endsWith("\n")) box.append("\n");
     given = { stored: text, shown: tagged(spans()) };
+    paint();
   };
   const placeOf = (node: Node, offset: number) => Math.min(length(), read(box, { node, offset }).reduce((n, s) => n + s.text.length, 0));
   const note = () => {
@@ -117,6 +134,38 @@ export function richBox(attrs: Record<string, string | number | null | undefined
     }
     return last ? [last, last.length] : [box, box.childNodes.length];
   };
+  let mask: ((words: string) => string) | null = null;
+  let painted: Range[] = [];
+  const paint = () => {
+    const all = mask && covers();
+    if (!mask || !all) return;
+    for (const r of painted) all.delete(r);
+    painted = [];
+    const words = Array.from(box.words);
+    const seen = Array.from(mask(box.words));
+    let at = 0;
+    let from = -1;
+    for (let i = 0; i <= words.length; i++) {
+      const hidden = i < words.length && seen[i] !== words[i];
+      if (hidden && from < 0) from = at;
+      if (!hidden && from >= 0) {
+        const r = document.createRange();
+        r.setStart(...spot(from));
+        r.setEnd(...spot(at));
+        all.add(r);
+        painted.push(r);
+        from = -1;
+      }
+      at += words[i]?.length ?? 0;
+    }
+  };
+  box.cover = (m) => {
+    mask = m;
+    box.classList.add("covers");
+    paint();
+  };
+  box.recover = paint;
+  box.addEventListener("input", paint);
   const show = () => {
     const r = document.createRange();
     r.setStart(...spot(start));
@@ -129,6 +178,7 @@ export function richBox(attrs: Record<string, string | number | null | undefined
   Object.defineProperties(box, {
     value: {
       get: () => {
+        if (plainOnly) return box.words;
         const now = tagged(spans());
         return now === given.shown ? given.stored : now;
       },
@@ -182,11 +232,11 @@ export function richBox(attrs: Record<string, string | number | null | undefined
     if (k !== "b" && k !== "i") return;
     e.preventDefault();
     e.stopPropagation();
-    format(box, k === "b" ? "bold" : "italic");
+    if (!plainOnly) format(box, k === "b" ? "bold" : "italic");
   });
   box.addEventListener("beforeinput", (e) => {
     // Bold and italic are the only looks a comment keeps.
-    if (e.inputType.startsWith("format") && e.inputType !== "formatBold" && e.inputType !== "formatItalic") e.preventDefault();
+    if (e.inputType.startsWith("format") && (plainOnly || e.inputType !== "formatBold" && e.inputType !== "formatItalic")) e.preventDefault();
     if (e.inputType === "insertParagraph") {
       e.preventDefault();
       document.execCommand("insertLineBreak");
@@ -196,7 +246,7 @@ export function richBox(attrs: Record<string, string | number | null | undefined
     e.preventDefault();
     const plain = (data?.getData("text/plain") ?? "").replace(/\r\n?/g, "\n");
     if (!plain) return;
-    const html = data?.getData("text/html") ?? "";
+    const html = plainOnly ? "" : data?.getData("text/html") ?? "";
     // Read without running or loading anything in it.
     const styled = html ? read(new DOMParser().parseFromString(html, "text/html").body) : [];
     const look = pasted(plain, styled).map((s) => {
