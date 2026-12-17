@@ -23,6 +23,14 @@
   student and the comment library. They show as you type and carry into the graded PDF, the PDF forms and the comments in annotated Word
   copies. Words pasted from Word or a web page keep their bold and italic and nothing else. Grade files for a learning management system
   take plain words only, so they leave the formatting out. Comments written before are unchanged.
+- Security: a course folder made by someone else could make Grade write or delete files outside that folder, when its lock was removed or a
+  paper or student was deleted. Every path and file name in a course is now checked, and a course whose own folders are links to other
+  places is not opened. Versions 0.1.0 to 0.2.0 have this problem, so in those versions open only courses from people you trust.
+- Security: links to outside files are taken out of the copy of a paper that Word is given to show its pages, so a paper cannot make Word
+  contact another computer. A linked picture that is not stored in the paper does not show. A paper with a web page or other document kept
+  whole inside it shows its words instead of its pages. The student's own file is not changed.
+- Locking a course names any readable paper it could not remove because another program had it open, and removes it when the course is next
+  opened. The course is not backed up until then.
 - Security: PDF.js, which shows papers, is updated to 6.2.108. The version before it could let a harmful PDF run a script in programs that
   use PDF scripting (CVE-2026-16633). Grade never turned that on, and its window blocks scripts from outside the app. Version 0.2.0 did not
   include PDF.js.

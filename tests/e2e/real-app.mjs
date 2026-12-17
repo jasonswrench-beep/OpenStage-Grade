@@ -1133,7 +1133,21 @@ async function run() {
   check("Force-quitting half a second after typing loses no score or comment", !!typedRow && bo.rows.some((r) => r.score === 3000), `${rowBefore}: ${JSON.stringify(bo.rows)}`);
 
   // Locked course: sealed on disk, media still plays.
+  // One paper is open in another program meanwhile, so its readable copy cannot be removed until that program lets go.
+  const firstFile = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) { const p = path.join(d, e.name); const f = e.isDirectory() ? firstFile(p) : p; if (f) return f; } return null; };
+  const heldFile = firstFile(path.join(course, "originals"));
+  const holder = spawn("powershell", ["-NoProfile", "-Command", "$f = [IO.File]::Open($env:OSG_HELD, 'Open', 'Read', 'Read'); [Console]::Out.WriteLine('held'); [void][Console]::In.ReadLine(); $f.Close()"], { env: { ...process.env, OSG_HELD: heldFile } });
+  await new Promise((r) => holder.stdout.once("data", r));
   await invoke("course_lock", { passphrase: "synthetic test phrase 42" });
+  await js("location.reload(), 1");
+  await settle("document.querySelector('.course-name')?.textContent === 'E2E Course'");
+  await click("header button", "Settings and privacy");
+  check("A readable paper that a lock could not remove is named in Settings", await settle(`document.querySelector('[aria-labelledby=lock-h] .notice')?.textContent.includes(${JSON.stringify(path.basename(heldFile))})`));
+  await shot("left-behind.png");
+  holder.stdin.end("\n");
+  await new Promise((r) => holder.once("exit", r));
+  const reopened = await invoke("course_open", { dir: fwd(course), passphrase: "synthetic test phrase 42" });
+  check("It is removed when the course is next opened", reopened.leftBehind.length === 0 && !fs.existsSync(heldFile), JSON.stringify(reopened));
   await js("location.reload(), 1");
   await settle("document.querySelector('.course-name')?.textContent === 'E2E Course'");
   await openGrading("Bo Chen");

@@ -147,10 +147,12 @@ pub struct CourseInfo {
     sync_warning: Option<SyncWarning>,
     /// The course is locked with a passphrase (encryption at rest).
     locked: bool,
+    /// Files the lock could not remove, which are still readable.
+    left_behind: Vec<String>,
 }
 
 fn info(p: &Project) -> Result<CourseInfo> {
-    Ok(CourseInfo { name: p.course_name()?, dir: p.dir.to_string_lossy().into_owned(), sync_warning: privacy::sync_warning(&p.dir), locked: p.is_locked() })
+    Ok(CourseInfo { name: p.course_name()?, dir: p.dir.to_string_lossy().into_owned(), sync_warning: privacy::sync_warning(&p.dir), locked: p.is_locked(), left_behind: if p.is_locked() { p.left_behind()? } else { vec![] } })
 }
 
 /// Lets the window show the course's own student files (PDFs, images) and nothing else.

@@ -88,6 +88,11 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(folder).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.is_file()).collect()
 }
 
+/// The copies kept from before an update.
+pub(crate) fn kept_before_update(dir: &Path) -> Vec<PathBuf> {
+    files_in(&dir.join(BEFORE_UPDATE))
+}
+
 impl Project {
     /// Removes the copy kept from before an update, overwriting it first.
     pub(crate) fn forget_before_update(&self) {
@@ -107,6 +112,13 @@ impl Project {
         let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
         if real(parent).starts_with(real(&self.dir)) {
             return Err("Choose a folder outside this course's own folder, so the backup is safe if that folder is lost.".into());
+        }
+        if self.is_locked() {
+            self.clear_left_behind()?;
+            let left = self.left_behind()?;
+            if !left.is_empty() {
+                return Err(format!("The backup was not made, because it would hold readable copies of: {}. Close the program that has them open, then try again.", left.join(", ")));
+            }
         }
         let name = self.course_name()?;
         // A backup opened and backed up again is not called a backup twice.

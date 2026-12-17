@@ -5,7 +5,7 @@
 type Any = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const db: Any = {
-  course: { name: "COMM 101 (sample)", dir: "C:/Grading/COMM 101", syncWarning: null, locked: false },
+  course: { name: "COMM 101 (sample)", dir: "C:/Grading/COMM 101", syncWarning: null, locked: false, leftBehind: [] },
   rubrics: [
     {
       id: 1, name: "Informative speech outline", weighted: false,

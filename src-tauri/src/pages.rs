@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A paper's pages exactly as they were handed in, as a PDF. A PDF is its own pages. For a Word paper, the copy of Word on this computer
 //! makes them: Word opens a temporary copy, read only and with macros off, and the copy is deleted straight away. Nothing is sent
-//! anywhere. Word is slow to start, so one hidden Word stays for a short while after each paper, ready for the next. The pages are kept in memory while the course is open and never written to the course folder.
+//! anywhere, and links to outside files are taken out first (word_links.rs), so Word fetches nothing. Word is slow to start, so one
+//! hidden Word stays for a short while after each paper, ready for the next. The pages are kept in memory while the course is open and
+//! never written to the course folder.
 
 use crate::project::Result;
 use sha2::{Digest, Sha256};
@@ -42,7 +44,7 @@ pub fn of_word(docx: &[u8]) -> Result<Arc<Vec<u8>>> {
         return Ok(p);
     }
     let course = CLOSED.load(Ordering::SeqCst);
-    let pages = Arc::new(make(docx)?);
+    let pages = Arc::new(make(&crate::word_links::without_links(docx)?)?);
     if let (Ok(mut k), true) = (kept().lock(), course == CLOSED.load(Ordering::SeqCst)) {
         if k.len() >= 60 {
             k.clear();

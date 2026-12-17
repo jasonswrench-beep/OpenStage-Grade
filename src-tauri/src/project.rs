@@ -232,6 +232,7 @@ impl Project {
         if !db.is_file() {
             return Err(format!("No course was found in {}. Pick the course folder (the one that holds {DB_NAME}).", dir.display()));
         }
+        no_links(dir)?;
         let conn = Connection::open(&db).map_err(err)?;
         configure(&conn)?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(err)?;
@@ -251,6 +252,9 @@ impl Project {
         };
         std::fs::create_dir_all(dir.join(ORIGINALS)).map_err(err)?;
         let p = Project { dir: dir.to_path_buf(), conn, cipher };
+        if p.is_locked() {
+            p.clear_left_behind()?;
+        }
         p.catalog_sync()?;
         p.checks_seed()?;
         p.patterns_seed()?;
@@ -322,6 +326,55 @@ fn key_box(conn: &Connection) -> Result<Option<KeyBox>> {
     }
 }
 
+/// A file name with nothing in it that could lead to another folder: what follows the last slash, with the characters Windows keeps for
+/// itself replaced. Names come from .zip files and from course files made by others, so none is trusted as it is.
+pub(crate) fn bare_name(name: &str) -> String {
+    let last = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let clean: String = last.chars().map(|c| if ":*?\"<>|".contains(c) || c.is_control() { '_' } else { c }).collect();
+    let clean = clean.trim_end_matches(['.', ' ']);
+    if clean.trim().is_empty() {
+        return "paper".into();
+    }
+    // Windows gives these names to devices, whatever their extension.
+    let stem = clean.split('.').next().unwrap_or("").trim().to_uppercase();
+    let device = ["CON", "PRN", "AUX", "NUL"].contains(&stem.as_str())
+        || (stem.chars().count() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.ends_with(|c: char| c.is_ascii_digit()));
+    if device { format!("_{clean}") } else { clean.to_string() }
+}
+
+/// The place of a stored path in the course folder. A course file can be made by anyone, so a path that leads out of `tops` (the folders
+/// it may be in) is refused: a full path, another computer's, or one that climbs with "..".
+fn inside(dir: &Path, rel: &str, tops: &[&str]) -> Result<PathBuf> {
+    let parts: Vec<&str> = rel.split(['/', '\\']).collect();
+    let plain = |p: &&str| !p.trim_matches([' ', '.']).is_empty() && !(cfg!(windows) && p.contains(':')) && !p.contains('\0');
+    if parts.len() < 2 || !tops.contains(&parts[0]) || !parts.iter().all(plain) {
+        return Err("This course names a student file outside its own folder, so the file was not opened or changed. Use this course only if you trust who made it.".into());
+    }
+    Ok(parts.iter().fold(dir.to_path_buf(), |d, p| d.join(p)))
+}
+
+/// Refuses a course whose own files or folders are links to somewhere else (a Windows junction, a Mac or Linux symbolic link). What Grade
+/// writes or deletes in the course would happen there instead.
+fn no_links(dir: &Path) -> Result<()> {
+    fn look(folder: &Path, ours: &dyn Fn(&str) -> bool) -> Result<()> {
+        for e in std::fs::read_dir(folder).map_err(err)? {
+            let e = e.map_err(err)?;
+            if !ours(&e.file_name().to_string_lossy().to_lowercase()) {
+                continue;
+            }
+            let kind = e.file_type().map_err(err)?;
+            if kind.is_symlink() {
+                return Err(format!("This course was not opened, because \"{}\" in its folder is a link to another place, and Grade could change or delete files there. Use this course only if you trust who made it.", e.file_name().to_string_lossy()));
+            }
+            if kind.is_dir() {
+                look(&e.path(), &|_| true)?;
+            }
+        }
+        Ok(())
+    }
+    look(dir, &|name| name.starts_with(DB_NAME) || name == ORIGINALS || name == crate::backup::BEFORE_UPDATE)
+}
+
 /// A file name in `folder` that is not taken: `name`, or "stem (2).ext" and so on.
 pub(crate) fn free_name(folder: &Path, name: &str) -> PathBuf {
     let mut target = folder.join(name);
@@ -348,7 +401,8 @@ fn sealed_name() -> String {
 }
 
 /// Overwrites a file's bytes with zeros before removing it. On solid-state drives the old blocks may survive; the lock is the protection.
-pub(crate) fn wipe(path: &Path) {
+/// False when the file is still there, as when another program has it open.
+pub(crate) fn wipe(path: &Path) -> bool {
     if let Ok(meta) = std::fs::metadata(path) {
         if let Ok(mut f) = std::fs::OpenOptions::new().write(true).open(path) {
             use std::io::Write;
@@ -365,7 +419,11 @@ pub(crate) fn wipe(path: &Path) {
         }
     }
     let _ = std::fs::remove_file(path);
+    std::fs::symlink_metadata(path).is_err()
 }
+
+/// Where a course keeps the list of files a lock still has to remove.
+const LEFT_BEHIND: &str = "left_behind";
 
 const STUDENT_FIELDS: [&str; 9] = [
     "students.name",
@@ -397,6 +455,7 @@ impl Project {
     pub fn unlock_permanently(&mut self, passphrase: &str) -> Result<()> {
         let kb = key_box(&self.conn)?.ok_or("This course is not locked.")?;
         Cipher::unlock(&kb, passphrase)?;
+        self.clear_left_behind()?;
         self.rewrite(None, None)
     }
 
@@ -409,6 +468,40 @@ impl Project {
             .map_err(err)?;
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
         self.forget_before_update();
+        Ok(())
+    }
+
+    /// The readable files a lock could not remove, by their stored paths.
+    fn left_behind_paths(&self) -> Result<Vec<String>> {
+        let v: Option<String> = self.conn.query_row("SELECT value FROM meta WHERE key = ?1", params![LEFT_BEHIND], |r| r.get(0)).optional().map_err(err)?;
+        match v {
+            Some(v) => serde_json::from_str(&self.get("meta.left_behind", v)?).map_err(err),
+            None => Ok(vec![]),
+        }
+    }
+
+    /// The names of readable files still in a locked course because another program had them open.
+    pub fn left_behind(&self) -> Result<Vec<String>> {
+        Ok(self.left_behind_paths()?.iter().map(|p| bare_name(p)).collect())
+    }
+
+    /// Removes the readable files a lock left, as far as it can, and keeps the list of those still there.
+    pub(crate) fn clear_left_behind(&self) -> Result<()> {
+        let before = self.left_behind_paths()?;
+        if before.is_empty() {
+            return Ok(());
+        }
+        let in_use: Vec<PathBuf> = self.work_query("SELECT id, assignment_id, student_id, original_name, rel_path FROM work_files", [])?.into_iter().map(|w| PathBuf::from(w.path)).collect();
+        let still: Vec<&String> = before
+            .iter()
+            .filter(|rel| inside(&self.dir, rel, &[ORIGINALS, crate::backup::BEFORE_UPDATE]).is_ok_and(|p| !in_use.contains(&p) && !wipe(&p)))
+            .collect();
+        if still.is_empty() {
+            self.conn.execute("DELETE FROM meta WHERE key = ?1", params![LEFT_BEHIND]).map_err(err)?;
+        } else {
+            let list = self.put("meta.left_behind", &serde_json::to_string(&still).map_err(err)?)?;
+            self.conn.execute("UPDATE meta SET value = ?1 WHERE key = ?2", params![list, LEFT_BEHIND]).map_err(err)?;
+        }
         Ok(())
     }
 
@@ -522,6 +615,18 @@ impl Project {
                         .map_err(err)?,
                     None => self.conn.execute("DELETE FROM meta WHERE key = 'encryption'", []).map_err(err)?,
                 };
+                // Listed with the lock itself, so a readable file is not forgotten if the app stops before it is removed.
+                self.conn.execute("DELETE FROM meta WHERE key = ?1", params![LEFT_BEHIND]).map_err(err)?;
+                if self.cipher.is_some() {
+                    let plain: Vec<String> = files
+                        .iter()
+                        .map(|w| PathBuf::from(&w.path))
+                        .chain(crate::backup::kept_before_update(&self.dir))
+                        .filter_map(|p| p.strip_prefix(&self.dir).ok().map(|r| r.to_string_lossy().replace('\\', "/")))
+                        .collect();
+                    let list = self.put("meta.left_behind", &serde_json::to_string(&plain).map_err(err)?)?;
+                    self.conn.execute("INSERT INTO meta(key, value) VALUES (?1, ?2)", params![LEFT_BEHIND, list]).map_err(err)?;
+                }
                 Ok(())
             })();
             match r {
@@ -539,8 +644,12 @@ impl Project {
             }
             return Err(e);
         }
-        for w in &files {
-            wipe(Path::new(&w.path));
+        if self.cipher.is_some() {
+            self.clear_left_behind()?;
+        } else {
+            for w in &files {
+                wipe(Path::new(&w.path));
+            }
         }
         // Rebuild the project file so no earlier (plain or sealed) copy of a value is left in free pages or the log.
         self.conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM; PRAGMA wal_checkpoint(TRUNCATE);").map_err(err)?;
@@ -1093,10 +1202,7 @@ impl Project {
 
     /// Adds a paper from its contents (one read from inside a .zip, for instance) under the file name `name`.
     pub fn work_add_bytes(&self, assignment_id: i64, student_id: i64, name: &str, bytes: &[u8]) -> Result<WorkFile> {
-        let name = name.rsplit(['/', '\\']).next().unwrap_or(name).to_string();
-        if name.is_empty() {
-            return Err("That is not a file.".into());
-        }
+        let name = bare_name(name);
         let folder = self.work_folder(assignment_id, student_id)?;
         let target = match &self.cipher {
             Some(c) => {
@@ -1143,8 +1249,8 @@ impl Project {
                     id,
                     assignment_id,
                     student_id,
-                    original_name: self.get("work_files.original_name", name)?,
-                    path: self.dir.join(self.get("work_files.rel_path", rel)?).to_string_lossy().into_owned(),
+                    original_name: bare_name(&self.get("work_files.original_name", name)?),
+                    path: inside(&self.dir, &self.get("work_files.rel_path", rel)?, &[ORIGINALS])?.to_string_lossy().into_owned(),
                 })
             })
             .collect()
@@ -2939,6 +3045,110 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A course whose one paper has the stored path or name given, beside a file of the instructor's own.
+    fn made_by_someone_else(d: &Path, column: &str, value: &str) -> (Project, i64, i64) {
+        let p = Project::create(&d.join("docs").join("course"), "C").unwrap();
+        let a = p.assignment_create("A", None).unwrap().id;
+        let s = p.student_save(&Student::named("Made Up")).unwrap();
+        let w = p.work_add_bytes(a, s, "paper.txt", b"planted").unwrap().id;
+        std::fs::write(d.join("mine.txt"), "mine").unwrap();
+        p.conn.execute(&format!("UPDATE work_files SET {column} = ?1 WHERE id = ?2"), params![value, w]).unwrap();
+        (p, s, w)
+    }
+
+    #[test]
+    fn a_stored_path_outside_the_course_is_never_read_changed_or_deleted() {
+        let full = |d: &Path| d.join("mine.txt").to_string_lossy().into_owned();
+        let n = if cfg!(windows) { 7 } else { 4 };
+        for i in 0..n {
+            let d = tempfile::tempdir().unwrap();
+            let path = [full(d.path()), "../../mine.txt".into(), "originals/../../../mine.txt".into(), "originals/.. /../../mine.txt".into(), r"\\localhost\none\mine.txt".into(), "C:mine.txt".into(), "originals/C:mine.txt".into()][i].clone();
+            let (mut p, s, w) = made_by_someone_else(d.path(), "rel_path", &path);
+            assert!(p.work_get(w).unwrap_err().contains("outside its own folder"), "{path}");
+            assert!(p.work_remove(w).is_err() && p.student_delete(s).is_err() && p.work_move(w, s).is_err(), "{path}");
+            assert!(p.lock("a long enough passphrase").is_err() && !p.is_locked(), "{path}");
+            assert_eq!(std::fs::read_to_string(d.path().join("mine.txt")).unwrap(), "mine", "{path}");
+        }
+    }
+
+    #[test]
+    fn removing_a_lock_writes_only_inside_the_course() {
+        for name in ["../../../../../planted.bat", r"..\..\..\..\..\planted.bat"] {
+            let d = tempfile::tempdir().unwrap();
+            let (mut p, _, w) = made_by_someone_else(d.path(), "original_name", name);
+            p.lock("a long enough passphrase").unwrap();
+            // As a course locked by someone else's program would hold it.
+            let sealed = p.put("work_files.original_name", name).unwrap();
+            p.conn.execute("UPDATE work_files SET original_name = ?1", params![sealed]).unwrap();
+            p.unlock_permanently("a long enough passphrase").unwrap();
+            let w = p.work_get(w).unwrap();
+            assert_eq!(w.original_name, "planted.bat");
+            assert!(Path::new(&w.path).starts_with(p.dir.join(ORIGINALS)), "{}", w.path);
+            assert!(!d.path().join("planted.bat").exists());
+        }
+    }
+
+    #[test]
+    fn a_course_with_a_folder_that_is_a_link_is_not_opened() {
+        let link = |at: &Path, to: &Path| {
+            #[cfg(windows)]
+            assert!(std::process::Command::new("cmd").args(["/c", "mklink", "/J"]).arg(at).arg(to).output().unwrap().status.success());
+            #[cfg(not(windows))]
+            std::os::unix::fs::symlink(to, at).unwrap();
+        };
+        for place in [PathBuf::from(crate::backup::BEFORE_UPDATE), Path::new(ORIGINALS).join("9")] {
+            let d = tempfile::tempdir().unwrap();
+            let (p, _, _) = made_by_someone_else(d.path(), "original_name", "x.txt");
+            // An older course, so that opening it would clear out the folder for earlier copies.
+            p.conn.pragma_update(None, "user_version", FORMAT_VERSION - 1).unwrap();
+            let dir = p.dir.clone();
+            drop(p);
+            let mine = d.path().join("mine");
+            std::fs::create_dir(&mine).unwrap();
+            std::fs::write(mine.join("notes.txt"), "mine").unwrap();
+            link(&dir.join(&place), &mine);
+            assert!(Project::open(&dir).err().unwrap().contains("link to another place"), "{place:?}");
+            assert_eq!(std::fs::read_to_string(mine.join("notes.txt")).unwrap(), "mine", "{place:?}");
+        }
+    }
+
+    #[test]
+    fn file_names_are_made_bare() {
+        for (given, kept) in [("essay one.docx", "essay one.docx"), ("a/b\\c.pdf", "c.pdf"), ("C:paper.docx", "C_paper.docx"), ("..", "paper"), ("x/", "paper"), ("nul.docx", "_nul.docx"), ("Łukasik – draft.docx", "Łukasik – draft.docx"), ("a.txt:b.docx", "a.txt_b.docx")] {
+            assert_eq!(bare_name(given), kept);
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (p, s, w) = made_by_someone_else(d.path(), "original_name", "x.txt");
+        let a = p.work_get(w).unwrap().assignment_id;
+        let w = p.work_add_bytes(a, s, "C:paper.docx", b"x").unwrap();
+        assert!(Path::new(&w.path).starts_with(p.dir.join(ORIGINALS)) && Path::new(&w.path).exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_paper_open_elsewhere_while_locking_is_reported_and_removed_later() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let (mut p, s, w) = made_by_someone_else(d.path(), "original_name", "quizzically.txt");
+        let w = p.work_get(w).unwrap();
+        // Held as Word holds a paper: others may read it, not change or delete it.
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&w.path).unwrap();
+        p.lock("a long enough passphrase").unwrap();
+        assert_eq!(p.left_behind().unwrap(), ["paper.txt"]);
+        let usb = d.path().join("usb");
+        std::fs::create_dir(&usb).unwrap();
+        assert!(p.backup(&usb, "2026-12-16 1015").unwrap_err().contains("paper.txt"));
+        let dir = p.dir.clone();
+        drop(p);
+        let p = Project::open_with(&dir, Some("a long enough passphrase")).unwrap();
+        assert_eq!(p.left_behind().unwrap(), ["paper.txt"], "still open, so still listed");
+        drop((p, held));
+        let p = Project::open_with(&dir, Some("a long enough passphrase")).unwrap();
+        assert!(p.left_behind().unwrap().is_empty() && !Path::new(&w.path).exists());
+        assert_eq!(p.work_bytes(&p.work_list(w.assignment_id).unwrap()[0]).unwrap(), b"planted");
+        assert_eq!(p.student_list().unwrap()[0].id, Some(s));
     }
 
     #[test]

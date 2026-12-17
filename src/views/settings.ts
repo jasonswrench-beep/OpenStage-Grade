@@ -5,6 +5,14 @@ import { api } from "../api.ts";
 import { app, leaveSettings, prefs } from "../state.ts";
 import { errorText, field, h, status } from "../ui.ts";
 
+/** Says which readable files a lock could not remove, and what to do. */
+export function leftBehindNote(names: string[]): HTMLElement {
+  return h("div", { class: "notice" },
+    h("p", {}, h("strong", {}, "Warning: "), "these files in the course folder can still be read without the passphrase, because another program had them open:"),
+    h("ul", {}, names.map((n) => h("li", {}, n))),
+    h("p", {}, "Close the program that has them open, then close this course and open it again. Grade removes them as it opens. The encrypted copies are safe."));
+}
+
 export async function settingsView(main: HTMLElement): Promise<void> {
   const theme = h("select", {}, [["system", "Match the computer"], ["light", "Light"], ["dark", "Dark"]].map(([v, l]) => h("option", { value: v, selected: prefs.theme === v }, l)));
   theme.addEventListener("change", () => (prefs.theme = theme.value));
@@ -37,7 +45,8 @@ export async function settingsView(main: HTMLElement): Promise<void> {
       if (a.value !== b.value) return status("The two passphrases are not the same.", "error");
       if (!sure.checked) return status("Tick the box to confirm you understand a lost passphrase cannot be recovered.", "error");
       app.course = await api.courseLock(a.value);
-      status("The course is locked. Its student data and files are now encrypted on disk.");
+      if (app.course.leftBehind.length) status("The course is locked, but some readable files could not be removed. See the list on this page.", "error");
+      else status("The course is locked. Its student data and files are now encrypted on disk.");
       main.replaceChildren();
       await settingsView(main);
     }));
@@ -68,7 +77,8 @@ export async function settingsView(main: HTMLElement): Promise<void> {
     }));
     lockSection = h("section", { "aria-labelledby": "lock-h" },
       h("h2", { id: "lock-h" }, `${app.course.name} is locked`),
-      h("p", {}, "Student data and files in this course are encrypted on disk. They are readable only while the course is open in this app."),
+      app.course.leftBehind.length ? leftBehindNote(app.course.leftBehind)
+        : h("p", {}, "Student data and files in this course are encrypted on disk. They are readable only while the course is open in this app."),
       h("h3", {}, "Change the passphrase"),
       h("div", { class: "grid-form" }, field("Current passphrase", old), field("New passphrase", n1), field("Type the new one again", n2)),
       h("div", { class: "button-row" }, change),

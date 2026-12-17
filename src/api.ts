@@ -5,7 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 export type Milli = number;
 
-export interface CourseInfo { name: string; dir: string; syncWarning: SyncWarning | null; locked: boolean }
+export interface CourseInfo { name: string; dir: string; syncWarning: SyncWarning | null; locked: boolean; leftBehind: string[] }
 /** The error a locked course gives when opened without its passphrase (crypto.rs NEEDS_PASSPHRASE). */
 export const NEEDS_PASSPHRASE = "This course is locked. Enter its passphrase to open it.";
 export interface SyncWarning { service: string; message: string }

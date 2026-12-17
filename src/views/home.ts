@@ -5,12 +5,16 @@ import { api, NEEDS_PASSPHRASE, type CourseInfo } from "../api.ts";
 import { app, go, prefs } from "../state.ts";
 import { dialog, errorText, fail, field, h, pickFolder, status, empty } from "../ui.ts";
 import { pickPapers, skippedList } from "./papers.ts";
+import { leftBehindNote } from "./settings.ts";
 
 export async function opened(info: CourseInfo): Promise<void> {
   app.course = info;
   prefs.addRecent(info.dir);
   if (info.syncWarning) {
     await dialog("This course folder is synced to the cloud", h("p", {}, info.syncWarning.message), [{ label: "I understand", primary: true, run: () => undefined }]);
+  }
+  if (info.leftBehind.length) {
+    await dialog("Some readable files are still in this locked course", leftBehindNote(info.leftBehind), [{ label: "I understand", primary: true, run: () => undefined }]);
   }
   status(`Opened ${info.name}.`);
   await go({ view: "assignments" });

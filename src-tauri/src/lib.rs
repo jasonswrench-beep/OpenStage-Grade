@@ -25,6 +25,7 @@ pub mod roster;
 pub mod rubric_import;
 pub mod score;
 pub mod work;
+pub mod word_links;
 pub mod workbook;
 
 mod commands;
