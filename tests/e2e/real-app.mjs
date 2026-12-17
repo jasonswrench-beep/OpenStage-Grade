@@ -960,6 +960,35 @@ async function run() {
   await js("window.fetch = window.realFetch; return 1");
   const leftOn = Object.values(await clsMarks()).flat();
   check("The batch can be taken back, and a comment changed since stays", took && leftOn.length === 1 && leftOn[0].note === "My own words.", `${await statusText()} / ${leftOn.length}`);
+
+  // A check whose answer comes after its page was left says nothing on the page shown now, whether it worked or failed.
+  const expanded = "document.querySelector('.evaluation-rail button[aria-expanded=true]')?.textContent ?? ''";
+  let toolBefore = null;
+  const openClsPaper = async () => { await js(`import("/src/state.ts").then((m) => m.go({ view: "grade", assignmentId: ${cls.id}, studentId: ${id.Ada} })), 1`); await settle("document.querySelector('h1')?.textContent === 'Grading: Ada Lovelace' && document.querySelector('.paper [data-para]') !== null"); };
+  for (const [command, tool] of [["grammar_check", "Grammar check"], ["apa_review", "Style check"], ["patterns_check", "Writing patterns"]]) {
+    for (const fails of [false, true]) {
+      // The real reply (or a made-up failure) is kept back until heldGo is called.
+      await js(`window.realFetch = window.fetch; window.held = []; window.heldOpen = new Promise((r) => { window.heldGo = r; });
+        window.fetch = (u, o) => { if (!String(u).includes(${JSON.stringify(command)})) return window.realFetch(u, o);
+          const reply = (async () => { const r = ${fails} ? new Response('"A made-up failure."', { headers: { "Content-Type": "application/json", "Tauri-Response": "error" } }) : await window.realFetch(u, o); await window.heldOpen; return r; })();
+          window.held.push(reply); return reply; }; return 1`);
+      await openClsPaper();
+      toolBefore ??= await js(expanded);
+      if (!(await js(expanded)).includes(tool)) await railOpen(tool);
+      const asked = await settle("window.held.length > 0", 20000);
+      await openCls();
+      await js(`import("/src/ui.ts").then((m) => m.status("A newer message.")), 1`);
+      const newer = await settle("document.querySelector('[role=status]').innerText === 'A newer message.'");
+      await js("window.heldGo(); await Promise.all(window.held); return 1");
+      await wait(600);
+      check(`${tool}: ${fails ? "a failure" : "a result"} that comes after the page was left does not replace a newer message`, asked && newer && (await statusText()) === "A newer message.", `${asked} / ${newer} / ${await statusText()}`);
+      await js("window.fetch = window.realFetch; return 1");
+    }
+  }
+  // The panel open before is left open again for the steps below.
+  await openClsPaper();
+  if ((await js(expanded)) !== toolBefore) await click(".evaluation-rail button", toolBefore || (await js(expanded)));
+  await openCls();
   await invoke("assignment_delete", { id: cls.id });
 
   // Hide names: codes for names, and names covered on the paper where they are found.

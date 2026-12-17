@@ -930,11 +930,16 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     return out.map((t) => h("p", { class: "hint" }, t));
   }
 
+  /** Whether a check's answer still has a place to go: this page is on screen, with the same paper. The answer can come after the
+   * instructor has opened another file, another student or another page, and must not write over what is said there. */
+  const stillShown = (w: WorkFile) => main.isConnected && currentWork?.id === w.id;
+
   /** Runs the style's review (APA 7, MLA 9, Chicago 18 or Turabian 10) once for the file shown and fills both the Style check and the Citations panels. */
   async function runApa(again = false): Promise<void> {
     if (findings && !again) return;
-    const why = !currentWork ? "There is no work file to review." : !readable() ? `The ${style.label} review reads Word, PDF, text and Markdown files. This work file is another kind.` : null;
-    if (why) {
+    const w = currentWork;
+    const why = !w ? "There is no work file to review." : !readable() ? `The ${style.label} review reads Word, PDF, text and Markdown files. This work file is another kind.` : null;
+    if (!w || why) {
       apaOut.replaceChildren(h("p", { class: "hint" }, why));
       citeOut.replaceChildren(h("p", { class: "hint" }, why));
       return;
@@ -943,10 +948,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     citeOut.replaceChildren(h("p", { class: "hint" }, "Checking…"));
     try {
       const review = { "MLA Style": api.mlaReview, "Chicago Style": api.chicagoReview, Turabian: api.turabianReview }[style.subject ?? ""] ?? api.apaReview;
-      const w = currentWork!;
       const [got, sources] = await Promise.all([review(w.id), a.annotated ? api.workSources(w.id) : null]);
-      // Another file may have been opened meanwhile.
-      if (currentWork?.id !== w.id) return;
+      if (!stillShown(w)) return;
       findings = got;
       const own = findings.filter((f) => !CITATION_RULES.has(f.rule));
       const cites = findings.filter((f) => CITATION_RULES.has(f.rule));
@@ -966,6 +969,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       const n = (k: number) => `${k} item${k === 1 ? "" : "s"}`;
       status(`${style.label} review: ${n(own.length)} in Style check and ${n(cites.length)} in Citations. These are suggestions; you decide.`);
     } catch (e) {
+      if (!stillShown(w)) return;
       apaOut.replaceChildren();
       citeOut.replaceChildren();
       fail(e);
@@ -984,12 +988,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     grammarOut.replaceChildren(h("p", { class: "hint" }, "Checking…"));
     try {
       const items = await api.grammarCheck(w.id);
-      // Another file or student may have been opened meanwhile.
-      if (currentWork?.id !== w.id) return;
+      if (!stillShown(w)) return;
       drawGrammar(w.id, items);
       status(`Grammar check: ${items.length} suggestion${items.length === 1 ? "" : "s"}. You decide on each one.`);
     } catch (e) {
-      if (currentWork?.id !== w.id) return;
+      if (!stillShown(w)) return;
       grammarFor = null;
       grammarOut.replaceChildren();
       fail(e);
@@ -1007,11 +1010,11 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
     patternsOut.replaceChildren(h("p", { class: "hint" }, "Reading…"));
     try {
       const items = await api.patternsCheck(w.id);
-      if (currentWork?.id !== w.id) return;
+      if (!stillShown(w)) return;
       drawGrammar(w.id, items, patternsOut, true);
       status(`Writing patterns: ${items.length} passage${items.length === 1 ? "" : "s"} to weigh. This is not an AI detector; patterns do not show that AI was used.`);
     } catch (e) {
-      if (currentWork?.id !== w.id) return;
+      if (!stillShown(w)) return;
       patternsFor = null;
       patternsOut.replaceChildren();
       fail(e);
@@ -1289,6 +1292,8 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   };
   /** Runs the check whose panel is open on the file shown, if it has not been run yet. */
   function checkShown(): void {
+    // The page can be left while its paper is still opening.
+    if (!main.isConnected) return;
     if (openTool === "apa" || openTool === "citations") void runApa();
     if (openTool === "grammar") void runGrammar();
     if (openTool === "patterns") void runPatterns();

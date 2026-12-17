@@ -42,6 +42,8 @@
 - Security: the part that reads the text in Word and Excel files (quick-xml) is updated to 0.42. A file made for the purpose could keep the
   version before it busy for minutes or hours (RUSTSEC-2026-0194). A second fault fixed with it (RUSTSEC-2026-0195) was in a part Grade does
   not use. Papers, comments and grade files read the same as before.
+- Fixed: a style, citation, grammar or writing pattern check that finished after you left the grading page put its message over a newer
+  one on the page you had moved to. A check now says nothing once its page is closed.
 - Back up this course, on the Assignments page: a dated copy of the whole course, student files included, in a folder you pick. The copy
   is checked as it is made and opens like any course, named as a backup. A locked course's backup is locked too, and you are warned when
   the folder is synced to a cloud service. Backups are yours to look after: purging or locking a course does not change them.
