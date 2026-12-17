@@ -36,6 +36,12 @@
   include PDF.js.
 - Security: two old copies of the zip library, asked for by the grammar checker and by a part that is listed but never built, are replaced by
   the fixed version 9 that Grade already reads Word files with. Grade did not open any file with the old copies.
+- Security: the part that stores courses is updated to SQLite 3.54.1. In the version before it, a course file prepared by someone else could
+  make SQLite read leftover pieces of the program's own memory (CVE-2026-119375). Grade also now refuses anything written into a course
+  file that tries to use more of SQLite than a course needs. Courses open as before, and nothing in them changes.
+- Security: the part that reads the text in Word and Excel files (quick-xml) is updated to 0.42. A file made for the purpose could keep the
+  version before it busy for minutes or hours (RUSTSEC-2026-0194). A second fault fixed with it (RUSTSEC-2026-0195) was in a part Grade does
+  not use. Papers, comments and grade files read the same as before.
 - Back up this course, on the Assignments page: a dated copy of the whole course, student files included, in a folder you pick. The copy
   is checked as it is made and opens like any course, named as a backup. A locked course's backup is locked too, and you are warned when
   the folder is synced to a cloud service. Backups are yours to look after: purging or locking a course does not change them.

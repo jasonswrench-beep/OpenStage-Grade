@@ -196,6 +196,22 @@ pub struct Project {
     pub cipher: Option<Cipher>,
 }
 
+/// Opens a course file to read and write. Every course file is opened here or by `open_db_to_read`. It may have been made by someone else,
+/// so the views, triggers and defaults written in it may not use functions or tables that can do more than work out a value.
+pub(crate) fn open_db(path: &Path) -> Result<Connection> {
+    distrust(Connection::open(path).map_err(err)?)
+}
+
+/// The same, for a file that is only read.
+fn open_db_to_read(path: &Path) -> Result<Connection> {
+    distrust(Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?)
+}
+
+fn distrust(conn: Connection) -> Result<Connection> {
+    conn.execute_batch("PRAGMA trusted_schema = OFF;").map_err(err)?;
+    Ok(conn)
+}
+
 fn configure(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;").map_err(err)
 }
@@ -208,7 +224,7 @@ impl Project {
         if db.exists() {
             return Err("This folder already holds a course. Open it instead.".into());
         }
-        let conn = Connection::open(&db).map_err(err)?;
+        let conn = open_db(&db)?;
         configure(&conn)?;
         conn.execute_batch(SCHEMA).map_err(err)?;
         conn.pragma_update(None, "user_version", 1).map_err(err)?;
@@ -233,7 +249,7 @@ impl Project {
             return Err(format!("No course was found in {}. Pick the course folder (the one that holds {DB_NAME}).", dir.display()));
         }
         no_links(dir)?;
-        let conn = Connection::open(&db).map_err(err)?;
+        let conn = open_db(&db)?;
         configure(&conn)?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(err)?;
         if version > FORMAT_VERSION {
@@ -269,7 +285,7 @@ impl Project {
         if !db.is_file() {
             return Err(format!("No course was found in {}. Pick the course folder (the one that holds {DB_NAME}).", dir.display()));
         }
-        let conn = Connection::open_with_flags(&db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        let conn = open_db_to_read(&db)?;
         let version: i32 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).map_err(err)?;
         if version > FORMAT_VERSION {
             return Err(format!("That course was saved by a newer OpenStage Grade (format {version}). Update the app to read it."));
@@ -282,7 +298,7 @@ impl Project {
 
     /// True when the course folder holds a locked course (read without opening it).
     pub fn is_locked_at(dir: &Path) -> Result<bool> {
-        let conn = Connection::open_with_flags(dir.join(DB_NAME), rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(err)?;
+        let conn = open_db_to_read(&dir.join(DB_NAME))?;
         let has_meta: bool = conn.query_row("SELECT COUNT(*) FROM sqlite_master WHERE name = 'meta'", [], |r| r.get::<_, i64>(0)).map_err(err)? > 0;
         Ok(has_meta && key_box(&conn)?.is_some())
     }
@@ -2915,6 +2931,35 @@ mod tests {
         let made = mine.rubric_save(&copy).unwrap();
         assert_eq!(made.criteria.len(), saved.criteria.len());
         assert!(Project::open_for_rubrics(d.path()).is_err());
+    }
+
+    #[test]
+    fn a_course_file_cannot_reach_past_itself() {
+        // A view and a trigger as someone else's course file could hold them, using a table that tells of the files open on this computer.
+        let plant = |p: &Project, sql: &str| p.conn.execute_batch(sql).unwrap();
+        let refused = |p: &Project| {
+            let e = p.conn.query_row("SELECT name FROM planted", [], |r| r.get::<_, String>(0)).unwrap_err().to_string();
+            assert!(e.contains("unsafe use"), "{e}");
+        };
+        let (d, p) = temp();
+        plant(&p, "CREATE VIEW planted AS SELECT file AS name FROM pragma_database_list;");
+        refused(&p);
+        drop(p);
+        let dir = d.path().join("course");
+        let p = Project::open(&dir).unwrap();
+        refused(&p);
+        refused(&Project::open_for_rubrics(&dir).unwrap());
+        // Set off only by what a backup writes in its copy.
+        plant(&p, "CREATE TRIGGER t AFTER UPDATE ON meta BEGIN INSERT INTO meta(key, value) SELECT 'planted', file FROM pragma_database_list; END;");
+        let usb = d.path().join("usb");
+        std::fs::create_dir(&usb).unwrap();
+        assert!(p.backup(&usb, "2026-12-16 1015").unwrap_err().contains("unsafe use"));
+        // Read before anything else is, to see whether the course is locked.
+        drop(p);
+        let outside = Connection::open(dir.join(DB_NAME)).unwrap();
+        outside.execute_batch("ALTER TABLE meta RENAME TO kept; CREATE VIEW meta AS SELECT key, value FROM kept UNION ALL SELECT name, file FROM pragma_database_list;").unwrap();
+        drop(outside);
+        assert!(Project::is_locked_at(&dir).unwrap_err().contains("unsafe use"));
     }
 
     #[test]

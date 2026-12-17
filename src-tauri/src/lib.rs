@@ -27,6 +27,7 @@ pub mod score;
 pub mod work;
 pub mod word_links;
 pub mod workbook;
+mod xml;
 
 mod commands;
 

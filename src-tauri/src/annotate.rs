@@ -15,8 +15,9 @@
 //! it before any span is placed; if they ever differ, span comments are left out rather than put in the wrong place.
 
 use crate::project::{err, Result};
+use crate::xml::{self, Reader};
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::{Reader, Writer};
+use quick_xml::Writer;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::{Read, Write};
 
@@ -116,36 +117,36 @@ fn scan(doc: &str) -> Result<Scan> {
     let mut r = Reader::from_str(doc);
     let mut w = Walk::default();
     let mut text = String::new();
-    let mut stack: Vec<Vec<u8>> = Vec::new();
+    let mut stack: Vec<String> = Vec::new();
     let mut run_plain = false;
     let mut pieces = Vec::new();
     let mut paras = Vec::new();
     loop {
         match r.read_event().map_err(|e| format!("The Word file could not be read: {e}"))? {
             Event::Start(e) => {
-                let name = e.name().as_ref().to_vec();
-                match name.as_slice() {
-                    b"w:p" => {
+                let name = e.name().as_ref().to_string();
+                match name.as_str() {
+                    "w:p" => {
                         w.in_p = true;
                         text.clear();
                         w.seg += 1;
                         w.offset = 0;
                     }
-                    b"w:pPr" if w.in_p => w.in_ppr = true,
-                    b"w:r" => run_plain = stack.last().is_some_and(|p| p.as_slice() == b"w:p"),
-                    b"w:t" => w.in_t = true,
-                    b"w:del" => w.in_del += 1,
+                    "w:pPr" if w.in_p => w.in_ppr = true,
+                    "w:r" => run_plain = stack.last().is_some_and(|p| p == "w:p"),
+                    "w:t" => w.in_t = true,
+                    "w:del" => w.in_del += 1,
                     _ => {}
                 }
                 stack.push(name);
             }
             Event::Empty(e) => match e.name().as_ref() {
-                b"w:tab" if w.in_p && !w.in_ppr && w.in_del == 0 => {
+                "w:tab" if w.in_p && !w.in_ppr && w.in_del == 0 => {
                     pieces.push(Piece { seg: w.seg, offset: w.offset, len: 1, plain_run: false, is_text: false });
                     text.push('\t');
                     w.offset += 1;
                 }
-                b"w:br" | b"w:cr" if w.in_p && w.in_del == 0 => {
+                "w:br" | "w:cr" if w.in_p && w.in_del == 0 => {
                     pieces.push(Piece { seg: w.seg, offset: w.offset, len: 1, plain_run: false, is_text: false });
                     text.push('\n');
                     w.offset += 1;
@@ -153,7 +154,7 @@ fn scan(doc: &str) -> Result<Scan> {
                 _ => {}
             },
             Event::Text(t) if w.in_t && w.in_del == 0 => {
-                let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                let s = xml::text(&t);
                 let n = s.chars().count();
                 pieces.push(Piece { seg: w.seg, offset: w.offset, len: n, plain_run: run_plain, is_text: true });
                 text.push_str(&s);
@@ -161,10 +162,10 @@ fn scan(doc: &str) -> Result<Scan> {
             }
             Event::End(e) => {
                 match e.name().as_ref() {
-                    b"w:t" => w.in_t = false,
-                    b"w:pPr" => w.in_ppr = false,
-                    b"w:del" => w.in_del = w.in_del.saturating_sub(1),
-                    b"w:p" if w.in_p => {
+                    "w:t" => w.in_t = false,
+                    "w:pPr" => w.in_ppr = false,
+                    "w:del" => w.in_del = w.in_del.saturating_sub(1),
+                    "w:p" if w.in_p => {
                         w.in_p = false;
                         paras.push((w.seg, std::mem::take(&mut text)));
                         w.seg += 1;
@@ -215,12 +216,12 @@ fn marks_xml(m: &Marks) -> String {
 }
 
 fn tag_xml(e: &BytesStart, preserve: bool) -> String {
-    let mut s = format!("<{}", String::from_utf8_lossy(e.name().as_ref()));
+    let mut s = format!("<{}", e.name().as_ref());
     for a in e.attributes().flatten() {
-        if preserve && a.key.as_ref() == b"xml:space" {
+        if preserve && a.key.as_ref() == "xml:space" {
             continue;
         }
-        s.push_str(&format!(r#" {}="{}""#, String::from_utf8_lossy(a.key.as_ref()), String::from_utf8_lossy(&a.value)));
+        s.push_str(&format!(r#" {}="{}""#, a.key.as_ref(), a.value));
     }
     if preserve {
         s.push_str(r#" xml:space="preserve""#);
@@ -295,10 +296,10 @@ pub fn annotate(docx: &[u8], plan: &Plan) -> Result<(Vec<u8>, Report)> {
         let mut r = Reader::from_str(&rels);
         while let Ok(ev) = r.read_event() {
             match ev {
-                Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == b"Relationship" => {
-                    let get = |k: &[u8]| e.attributes().flatten().find(|a| a.key.as_ref() == k).map(|a| String::from_utf8_lossy(&a.value).into_owned());
-                    if get(b"Type").as_deref() == Some(COMMENTS_TYPE) {
-                        target = get(b"Target");
+                Event::Empty(e) | Event::Start(e) if e.local_name().as_ref() == "Relationship" => {
+                    let get = |k: &str| e.attributes().flatten().find(|a| a.key.as_ref() == k).map(|a| a.value.to_string());
+                    if get("Type").as_deref() == Some(COMMENTS_TYPE) {
+                        target = get("Target");
                     }
                 }
                 Event::Eof => break,
@@ -552,9 +553,9 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
                 }
                 Event::End(e) => {
                     in_rpr -= 1;
-                    rpr.push_str(&format!("</{}>", String::from_utf8_lossy(e.name().as_ref())));
+                    rpr.push_str(&format!("</{}>", e.name().as_ref()));
                 }
-                Event::Text(t) => rpr.push_str(&String::from_utf8_lossy(t)),
+                Event::Text(t) => rpr.push_str(t),
                 _ => {}
             }
             out.write_event(ev).map_err(err)?;
@@ -562,24 +563,24 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
         }
         match ev {
             Event::Start(e) => {
-                let name = e.name().as_ref().to_vec();
-                match name.as_slice() {
-                    b"w:p" => {
+                let name = e.name().as_ref().to_string();
+                match name.as_str() {
+                    "w:p" => {
                         w.in_p = true;
                         w.seg += 1;
                         w.offset = 0;
                         last_run = None;
                     }
-                    b"w:pPr" if w.in_p => w.in_ppr = true,
-                    b"w:r" => {
+                    "w:pPr" if w.in_p => w.in_ppr = true,
+                    "w:r" => {
                         run_start = Some(tag_xml(&e, false));
                         rpr.clear();
                     }
-                    b"w:rPr" if run_start.is_some() && !w.in_ppr => {
+                    "w:rPr" if run_start.is_some() && !w.in_ppr => {
                         in_rpr = 1;
                         rpr.push_str(&tag_xml(&e, false));
                     }
-                    b"w:t" => {
+                    "w:t" => {
                         w.in_t = true;
                         let preserve = busy.contains(&w.seg);
                         let tag = tag_xml(&e, preserve);
@@ -587,15 +588,15 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
                         raw(&mut out, &tag);
                         continue;
                     }
-                    b"w:del" => w.in_del += 1,
+                    "w:del" => w.in_del += 1,
                     _ => {}
                 }
                 out.write_event(Event::Start(e)).map_err(err)?;
             }
             Event::Empty(e) => {
                 let counted = match e.name().as_ref() {
-                    b"w:tab" => w.in_p && !w.in_ppr && w.in_del == 0,
-                    b"w:br" | b"w:cr" => w.in_p && w.in_del == 0,
+                    "w:tab" => w.in_p && !w.in_ppr && w.in_del == 0,
+                    "w:br" | "w:cr" => w.in_p && w.in_del == 0,
                     _ => false,
                 };
                 if counted {
@@ -611,7 +612,7 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
                 out.write_event(Event::Empty(e)).map_err(err)?;
             }
             Event::Text(t) if w.in_t && w.in_del == 0 => {
-                let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                let s = xml::text(&t);
                 let chars: Vec<char> = s.chars().collect();
                 let mut buf = String::new();
                 let mut i = 0;
@@ -703,18 +704,18 @@ fn rewrite(doc: &str, marks: &BTreeMap<(usize, usize), Marks>, fixes: &HashMap<(
             }
             Event::End(e) => {
                 match e.name().as_ref() {
-                    b"w:t" => {
+                    "w:t" => {
                         w.in_t = false;
                         t_start = None;
                     }
-                    b"w:r" => {
+                    "w:r" => {
                         if let Some(rs) = run_start.take() {
                             last_run = Some((rs, rpr.clone()));
                         }
                     }
-                    b"w:pPr" => w.in_ppr = false,
-                    b"w:del" => w.in_del = w.in_del.saturating_sub(1),
-                    b"w:p" if w.in_p => {
+                    "w:pPr" => w.in_ppr = false,
+                    "w:del" => w.in_del = w.in_del.saturating_sub(1),
+                    "w:p" if w.in_p => {
                         // An insertion at the end of the paragraph, in the formatting of its last run, with any comment around it.
                         let key = (w.seg, w.offset);
                         if let (Some(f), Some((rs, lrpr))) = (fixes.get(&key).filter(|f| f.end == key.1 && !fixed.contains(&key)), &last_run) {

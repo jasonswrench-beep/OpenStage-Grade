@@ -7,8 +7,8 @@
 //! Reading an Excel file: the first sheet, with the same headings as the CSV import.
 
 use crate::project::{err, Result};
+use crate::xml::{self, Reader};
 use quick_xml::events::Event;
-use quick_xml::Reader;
 use std::io::{Read, Write};
 use std::path::Path;
 
@@ -29,10 +29,6 @@ fn part(path: &Path, name: &str) -> Result<Option<String>> {
     Ok(out)
 }
 
-fn text_of(t: &quick_xml::events::BytesText) -> String {
-    t.unescape().map(|c| c.into_owned()).unwrap_or_default()
-}
-
 /// Word: (tables, paragraphs outside tables). Line breaks inside a paragraph become "\n"; paragraphs inside one cell join with "\n".
 pub fn read_docx(path: &Path) -> Result<(Vec<Table>, Vec<String>)> {
     let doc = part(path, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
@@ -49,32 +45,32 @@ pub fn read_docx(path: &Path) -> Result<(Vec<Table>, Vec<String>)> {
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match e.name().as_ref() {
-                b"w:tbl" => {
+                "w:tbl" => {
                     depth += 1;
                     if depth == 1 {
                         tables.push(Vec::new());
                     }
                 }
-                b"w:tr" if depth == 1 => row = Vec::new(),
-                b"w:tc" if depth == 1 => {
+                "w:tr" if depth == 1 => row = Vec::new(),
+                "w:tc" if depth == 1 => {
                     cell.clear();
                     cell_paras = 0;
                 }
-                b"w:p" => para.clear(),
-                b"w:t" => in_t = true,
-                b"w:del" => in_del += 1,
+                "w:p" => para.clear(),
+                "w:t" => in_t = true,
+                "w:del" => in_del += 1,
                 _ => {}
             },
             Ok(Event::Empty(e)) => match e.name().as_ref() {
-                b"w:br" | b"w:cr" if in_del == 0 => para.push('\n'),
-                b"w:tab" if in_del == 0 => para.push('\t'),
+                "w:br" | "w:cr" if in_del == 0 => para.push('\n'),
+                "w:tab" if in_del == 0 => para.push('\t'),
                 _ => {}
             },
-            Ok(Event::Text(t)) if in_t && in_del == 0 => para.push_str(&text_of(&t)),
+            Ok(Event::Text(t)) if in_t && in_del == 0 => para.push_str(&xml::text(&t)),
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:t" => in_t = false,
-                b"w:del" => in_del = in_del.saturating_sub(1),
-                b"w:p" => {
+                "w:t" => in_t = false,
+                "w:del" => in_del = in_del.saturating_sub(1),
+                "w:p" => {
                     if depth >= 1 {
                         if cell_paras > 0 {
                             cell.push('\n');
@@ -85,13 +81,13 @@ pub fn read_docx(path: &Path) -> Result<(Vec<Table>, Vec<String>)> {
                         paras.push(para.clone());
                     }
                 }
-                b"w:tc" if depth == 1 => row.push(std::mem::take(&mut cell)),
-                b"w:tr" if depth == 1 => {
+                "w:tc" if depth == 1 => row.push(std::mem::take(&mut cell)),
+                "w:tr" if depth == 1 => {
                     if let Some(t) = tables.last_mut() {
                         t.push(std::mem::take(&mut row));
                     }
                 }
-                b"w:tbl" => depth = depth.saturating_sub(1),
+                "w:tbl" => depth = depth.saturating_sub(1),
                 _ => {}
             },
             Ok(Event::Eof) => break,
@@ -126,12 +122,12 @@ pub fn xlsx_sheets(path: &Path) -> Result<Vec<(String, String)>> {
     let mut r = Reader::from_str(&rels);
     loop {
         match r.read_event() {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == b"Relationship" => {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == "Relationship" => {
                 let (mut id, mut target) = (String::new(), String::new());
                 for a in e.attributes().flatten() {
                     match a.key.as_ref() {
-                        b"Id" => id = String::from_utf8_lossy(&a.value).into_owned(),
-                        b"Target" => target = String::from_utf8_lossy(&a.value).into_owned(),
+                        "Id" => id = a.value.to_string(),
+                        "Target" => target = a.value.to_string(),
                         _ => {}
                     }
                 }
@@ -149,13 +145,13 @@ pub fn xlsx_sheets(path: &Path) -> Result<Vec<(String, String)>> {
     let mut r = Reader::from_str(&wb);
     loop {
         match r.read_event() {
-            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == b"sheet" => {
+            Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.local_name().as_ref() == "sheet" => {
                 let (mut name, mut rid) = (String::new(), String::new());
                 for a in e.attributes().flatten() {
                     match a.key.as_ref() {
-                        b"name" => name = a.unescape_value().map(|v| v.into_owned()).unwrap_or_default(),
+                        "name" => name = xml::value(&a).unwrap_or_default(),
                         // The relationship ID, whatever prefix the file gives its namespace (r:id, or another).
-                        _ if a.key.local_name().as_ref() == b"id" && a.key.prefix().is_some() => rid = String::from_utf8_lossy(&a.value).into_owned(),
+                        _ if a.key.local_name().as_ref() == "id" && a.key.prefix().is_some() => rid = a.value.to_string(),
                         _ => {}
                     }
                 }
@@ -180,20 +176,20 @@ fn shared_strings(path: &Path) -> Result<Vec<String>> {
             loop {
                 match r.read_event() {
                     Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                        b"si" => {
+                        "si" => {
                             in_si = true;
                             cur.clear();
                         }
-                        b"t" if in_si => in_t = true,
-                        b"rPh" => in_rph = true,
+                        "t" if in_si => in_t = true,
+                        "rPh" => in_rph = true,
                         _ => {}
                     },
-                    Ok(Event::Empty(e)) if e.local_name().as_ref() == b"si" => out.push(String::new()),
-                    Ok(Event::Text(t)) if in_t && !in_rph => cur.push_str(&text_of(&t)),
+                    Ok(Event::Empty(e)) if e.local_name().as_ref() == "si" => out.push(String::new()),
+                    Ok(Event::Text(t)) if in_t && !in_rph => cur.push_str(&xml::text(&t)),
                     Ok(Event::End(e)) => match e.local_name().as_ref() {
-                        b"t" => in_t = false,
-                        b"rPh" => in_rph = false,
-                        b"si" => {
+                        "t" => in_t = false,
+                        "rPh" => in_rph = false,
+                        "si" => {
                             in_si = false;
                             out.push(cur.clone());
                         }
@@ -226,27 +222,27 @@ fn read_sheet_part(path: &Path, part_name: &str) -> Result<Table> {
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match e.local_name().as_ref() {
-                b"row" => row = Vec::new(),
-                b"c" => {
+                "row" => row = Vec::new(),
+                "c" => {
                     kind = String::new();
                     val.clear();
                     for a in e.attributes().flatten() {
                         match a.key.as_ref() {
-                            b"r" => col = col_of(&String::from_utf8_lossy(&a.value)),
-                            b"t" => kind = String::from_utf8_lossy(&a.value).into_owned(),
+                            "r" => col = col_of(&a.value),
+                            "t" => kind = a.value.to_string(),
                             _ => {}
                         }
                     }
                 }
-                b"v" => in_v = true,
-                b"t" => in_t = true,
+                "v" => in_v = true,
+                "t" => in_t = true,
                 _ => {}
             },
-            Ok(Event::Text(t)) if in_v || in_t => val.push_str(&text_of(&t)),
+            Ok(Event::Text(t)) if in_v || in_t => val.push_str(&xml::text(&t)),
             Ok(Event::End(e)) => match e.local_name().as_ref() {
-                b"v" => in_v = false,
-                b"t" => in_t = false,
-                b"c" => {
+                "v" => in_v = false,
+                "t" => in_t = false,
+                "c" => {
                     let text = if kind == "s" { val.trim().parse::<usize>().ok().and_then(|i| shared.get(i).cloned()).unwrap_or_default() } else { val.clone() };
                     while row.len() < col {
                         row.push(String::new());
@@ -254,7 +250,7 @@ fn read_sheet_part(path: &Path, part_name: &str) -> Result<Table> {
                     row.push(text);
                     col += 1;
                 }
-                b"row" => rows.push(std::mem::take(&mut row)),
+                "row" => rows.push(std::mem::take(&mut row)),
                 _ => {}
             },
             Ok(Event::Eof) => break,

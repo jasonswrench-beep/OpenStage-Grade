@@ -5,8 +5,8 @@
 
 use crate::checks::Checks;
 use crate::project::{err, Result};
+use crate::xml::{self, Reader};
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::Reader;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::io::Read;
@@ -184,7 +184,7 @@ fn zip_part(bytes: &[u8], name: &str) -> Result<Option<String>> {
 }
 
 fn attr(e: &BytesStart, key: &str) -> Option<String> {
-    e.attributes().flatten().find(|a| a.key.as_ref() == key.as_bytes()).and_then(|a| a.unescape_value().ok().map(|v| v.into_owned()))
+    e.attributes().flatten().find(|a| a.key.as_ref() == key).and_then(|a| xml::value(&a))
 }
 
 fn on_off(e: &BytesStart) -> bool {
@@ -194,8 +194,8 @@ fn on_off(e: &BytesStart) -> bool {
 /// Applies one property element (inside pPr or rPr) to `p`.
 fn apply_prop(e: &BytesStart, p: &mut Props) {
     match e.name().as_ref() {
-        b"w:jc" => p.jc = attr(e, "w:val"),
-        b"w:ind" => {
+        "w:jc" => p.jc = attr(e, "w:val"),
+        "w:ind" => {
             if let Some(v) = attr(e, "w:firstLine").and_then(|v| v.parse().ok()) {
                 p.first_line = Some(v);
             }
@@ -206,7 +206,7 @@ fn apply_prop(e: &BytesStart, p: &mut Props) {
                 p.left = Some(v);
             }
         }
-        b"w:spacing" => {
+        "w:spacing" => {
             if let Some(line) = attr(e, "w:line").and_then(|v| v.parse::<f32>().ok()) {
                 let rule = attr(e, "w:lineRule").unwrap_or_else(|| "auto".into());
                 if rule == "auto" {
@@ -214,15 +214,15 @@ fn apply_prop(e: &BytesStart, p: &mut Props) {
                 }
             }
         }
-        b"w:rFonts" => {
+        "w:rFonts" => {
             if let Some(f) = attr(e, "w:ascii").or_else(|| attr(e, "w:hAnsi")) {
                 p.font = Some(f);
             }
         }
-        b"w:sz" => p.size = attr(e, "w:val").and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.0),
-        b"w:b" => p.bold = Some(on_off(e)),
-        b"w:i" => p.italic = Some(on_off(e)),
-        b"w:outlineLvl" => p.outline = attr(e, "w:val").and_then(|v| v.parse::<u8>().ok()).map(|v| v + 1),
+        "w:sz" => p.size = attr(e, "w:val").and_then(|v| v.parse::<f32>().ok()).map(|v| v / 2.0),
+        "w:b" => p.bold = Some(on_off(e)),
+        "w:i" => p.italic = Some(on_off(e)),
+        "w:outlineLvl" => p.outline = attr(e, "w:val").and_then(|v| v.parse::<u8>().ok()).map(|v| v + 1),
         _ => {}
     }
 }
@@ -237,20 +237,20 @@ fn read_styles(xml: &str) -> (Props, HashMap<String, Style>, Option<String>) {
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match e.name().as_ref() {
-                b"w:docDefaults" => in_defaults = true,
-                b"w:style" => {
+                "w:docDefaults" => in_defaults = true,
+                "w:style" => {
                     let id = attr(&e, "w:styleId").unwrap_or_default();
                     if attr(&e, "w:type").as_deref() == Some("paragraph") && attr(&e, "w:default").as_deref() == Some("1") {
                         default_para = Some(id.clone());
                     }
                     cur = Some((id, Style::default()));
                 }
-                b"w:name" => {
+                "w:name" => {
                     if let Some((_, s)) = cur.as_mut() {
                         s.name = attr(&e, "w:val").unwrap_or_default();
                     }
                 }
-                b"w:basedOn" => {
+                "w:basedOn" => {
                     if let Some((_, s)) = cur.as_mut() {
                         s.based_on = attr(&e, "w:val");
                     }
@@ -264,8 +264,8 @@ fn read_styles(xml: &str) -> (Props, HashMap<String, Style>, Option<String>) {
                 }
             },
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:docDefaults" => in_defaults = false,
-                b"w:style" => {
+                "w:docDefaults" => in_defaults = false,
+                "w:style" => {
                     if let Some((id, s)) = cur.take() {
                         styles.insert(id, s);
                     }
@@ -324,7 +324,7 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) => match e.name().as_ref() {
-                b"w:p" => {
+                "w:p" => {
                     in_p = true;
                     break_here = false;
                     carried = std::mem::take(&mut break_next);
@@ -334,14 +334,14 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                     runs.clear();
                     text.clear();
                 }
-                b"w:pPr" if in_p => in_ppr = true,
-                b"w:tbl" => tables += 1,
+                "w:pPr" if in_p => in_ppr = true,
+                "w:tbl" => tables += 1,
                 // A section break in a paragraph's properties: the next section starts on a new page unless it says otherwise.
-                b"w:sectPr" if in_ppr => break_next = true,
-                b"w:rPr" if in_p && !in_ppr => in_rpr = true,
-                b"w:r" => run = Props::default(),
-                b"w:t" => in_t = true,
-                b"w:del" => in_del += 1,
+                "w:sectPr" if in_ppr => break_next = true,
+                "w:rPr" if in_p && !in_ppr => in_rpr = true,
+                "w:r" => run = Props::default(),
+                "w:t" => in_t = true,
+                "w:del" => in_del += 1,
                 _ => {
                     if in_rpr {
                         apply_prop(&e, &mut run);
@@ -351,20 +351,20 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                 }
             },
             Ok(Event::Empty(e)) => match e.name().as_ref() {
-                b"w:pStyle" if in_ppr => style_id = attr(&e, "w:val"),
-                b"w:footnoteReference" | b"w:endnoteReference" if in_p && in_del == 0 => {
+                "w:pStyle" if in_ppr => style_id = attr(&e, "w:val"),
+                "w:footnoteReference" | "w:endnoteReference" if in_p && in_del == 0 => {
                     if let Some(id) = attr(&e, "w:id") {
-                        note_refs.push((text.chars().count(), id, e.name().as_ref() == b"w:endnoteReference"));
+                        note_refs.push((text.chars().count(), id, e.name().as_ref() == "w:endnoteReference"));
                     }
                 }
-                b"w:pageBreakBefore" if in_ppr => break_here = attr(&e, "w:val").is_none_or(|v| v != "0" && v != "false"),
-                b"w:type" if in_ppr => {
+                "w:pageBreakBefore" if in_ppr => break_here = attr(&e, "w:val").is_none_or(|v| v != "0" && v != "false"),
+                "w:type" if in_ppr => {
                     // A section break that does not start a new page.
                     if attr(&e, "w:val").as_deref() == Some("continuous") {
                         break_next = false;
                     }
                 }
-                b"w:br" if in_p && in_del == 0 && attr(&e, "w:type").as_deref() == Some("page") => {
+                "w:br" if in_p && in_del == 0 && attr(&e, "w:type").as_deref() == Some("page") => {
                     if text.trim().is_empty() {
                         break_here = true;
                     } else {
@@ -373,16 +373,16 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                     text.push('\n');
                     runs.push((1, run.clone()));
                 }
-                b"w:tab" if in_p && !in_ppr && in_del == 0 => {
+                "w:tab" if in_p && !in_ppr && in_del == 0 => {
                     text.push('\t');
                     runs.push((1, run.clone()));
                 }
-                b"w:br" | b"w:cr" if in_p && in_del == 0 => {
+                "w:br" | "w:cr" if in_p && in_del == 0 => {
                     text.push('\n');
                     runs.push((1, run.clone()));
                 }
                 // A character style such as Emphasis: its italics, unless the run says otherwise after it.
-                b"w:rStyle" if in_rpr => {
+                "w:rStyle" if in_rpr => {
                     if let Some(i) = attr(&e, "w:val").map(|s| resolve(&styles, &s, 0).italic).flatten() {
                         run.italic = Some(i);
                     }
@@ -396,17 +396,17 @@ pub fn read_docx_bytes(bytes: &[u8]) -> Result<Vec<Para>> {
                 }
             },
             Ok(Event::Text(t)) if in_t && in_del == 0 => {
-                let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                let s = xml::text(&t);
                 runs.push((s.chars().count(), run.clone()));
                 text.push_str(&s);
             }
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:t" => in_t = false,
-                b"w:pPr" => in_ppr = false,
-                b"w:rPr" => in_rpr = false,
-                b"w:del" => in_del = in_del.saturating_sub(1),
-                b"w:tbl" => tables = tables.saturating_sub(1),
-                b"w:p" if in_p => {
+                "w:t" => in_t = false,
+                "w:pPr" => in_ppr = false,
+                "w:rPr" => in_rpr = false,
+                "w:del" => in_del = in_del.saturating_sub(1),
+                "w:tbl" => tables = tables.saturating_sub(1),
+                "w:p" if in_p => {
                     in_p = false;
                     let sid = style_id.clone().or(default_para.clone());
                     let style_props = sid.as_deref().map(|s| resolve(&styles, s, 0)).unwrap_or_default();
@@ -651,7 +651,7 @@ pub fn read_margins(bytes: &[u8]) -> Result<Vec<[i32; 4]>> {
     let mut r = Reader::from_str(&doc);
     loop {
         match r.read_event() {
-            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == b"w:pgMar" => {
+            Ok(Event::Empty(e)) | Ok(Event::Start(e)) if e.name().as_ref() == "w:pgMar" => {
                 let v = |k: &str| attr(&e, k).and_then(|s| s.parse::<i32>().ok()).unwrap_or(1440);
                 out.push([v("w:top"), v("w:right"), v("w:bottom"), v("w:left")]);
             }
@@ -664,23 +664,23 @@ pub fn read_margins(bytes: &[u8]) -> Result<Vec<[i32; 4]>> {
 }
 
 pub fn read_headers(bytes: &[u8]) -> Result<Vec<apa7::Header>> {
-    read_running(bytes, b"w:headerReference")
+    read_running(bytes, "w:headerReference")
 }
 
 /// The page footers, read the same way as the headers. Chicago and Turabian allow the page number at the foot of the page.
 pub fn read_footers(bytes: &[u8]) -> Result<Vec<apa7::Header>> {
-    read_running(bytes, b"w:footerReference")
+    read_running(bytes, "w:footerReference")
 }
 
 /// The headers (`w:headerReference`) or footers (`w:footerReference`) the paper's sections use.
-fn read_running(bytes: &[u8], reference: &[u8]) -> Result<Vec<apa7::Header>> {
+fn read_running(bytes: &[u8], reference: &str) -> Result<Vec<apa7::Header>> {
     let doc = zip_part(bytes, "word/document.xml")?.ok_or("This file has no document part; it may not be a Word file.")?;
     let mut targets: HashMap<String, String> = HashMap::new();
     if let Some(rels) = zip_part(bytes, "word/_rels/document.xml.rels")? {
         let mut r = Reader::from_str(&rels);
         loop {
             match r.read_event() {
-                Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == b"Relationship" => {
+                Ok(Event::Start(e)) | Ok(Event::Empty(e)) if e.name().as_ref() == "Relationship" => {
                     if let (Some(id), Some(t)) = (attr(&e, "Id"), attr(&e, "Target")) {
                         targets.insert(id, t.strip_prefix('/').map(str::to_string).unwrap_or_else(|| format!("word/{t}")));
                     }
@@ -698,12 +698,12 @@ fn read_running(bytes: &[u8], reference: &[u8]) -> Result<Vec<apa7::Header>> {
     loop {
         match r.read_event() {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match e.name().as_ref() {
-                b"w:sectPr" if !in_old => {
+                "w:sectPr" if !in_old => {
                     in_sect = true;
                     title_page = false;
                 }
-                b"w:sectPrChange" => in_old = true,
-                b"w:titlePg" if in_sect && !in_old => title_page = on_off(&e),
+                "w:sectPrChange" => in_old = true,
+                "w:titlePg" if in_sect && !in_old => title_page = on_off(&e),
                 n if n == reference && in_sect && !in_old => {
                     let part = attr(&e, "r:id").and_then(|id| targets.get(&id).cloned());
                     match attr(&e, "w:type").as_deref() {
@@ -715,8 +715,8 @@ fn read_running(bytes: &[u8], reference: &[u8]) -> Result<Vec<apa7::Header>> {
                 _ => {}
             },
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:sectPrChange" => in_old = false,
-                b"w:sectPr" if !in_old => {
+                "w:sectPrChange" => in_old = false,
+                "w:sectPr" if !in_old => {
                     in_sect = false;
                     for h in [title_page.then(|| (first.clone(), true)), Some((main.clone(), false))].into_iter().flatten() {
                         if !used.contains(&h) {
@@ -760,19 +760,19 @@ fn header_text(xml: &str) -> (String, bool) {
         let empty = matches!(ev, Ok(Event::Empty(_)));
         match ev {
             Ok(Event::Start(e)) | Ok(Event::Empty(e)) => match e.name().as_ref() {
-                b"w:t" => in_t = !empty,
-                b"w:instrText" => in_instr = !empty,
-                b"w:del" | b"mc:Fallback" if !empty => skip += 1,
-                b"w:pgNum" if skip == 0 => page = true,
-                b"w:tab" | b"w:br" if skip == 0 => text.push(' '),
-                b"w:fldSimple" => {
+                "w:t" => in_t = !empty,
+                "w:instrText" => in_instr = !empty,
+                "w:del" | "mc:Fallback" if !empty => skip += 1,
+                "w:pgNum" if skip == 0 => page = true,
+                "w:tab" | "w:br" if skip == 0 => text.push(' '),
+                "w:fldSimple" => {
                     let instr = attr(&e, "w:instr").unwrap_or_default();
                     page |= skip == 0 && is_page(&instr);
                     if !empty {
                         fields.push(instr);
                     }
                 }
-                b"w:fldChar" => match attr(&e, "w:fldCharType").as_deref() {
+                "w:fldChar" => match attr(&e, "w:fldCharType").as_deref() {
                     Some("begin") => fields.push(String::new()),
                     Some("end") => {
                         if let Some(f) = fields.pop() {
@@ -784,7 +784,7 @@ fn header_text(xml: &str) -> (String, bool) {
                 _ => {}
             },
             Ok(Event::Text(t)) => {
-                let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                let s = xml::text(&t);
                 if in_instr {
                     if let Some(f) = fields.last_mut() {
                         f.push_str(&s);
@@ -794,11 +794,11 @@ fn header_text(xml: &str) -> (String, bool) {
                 }
             }
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:t" => in_t = false,
-                b"w:instrText" => in_instr = false,
-                b"w:del" | b"mc:Fallback" => skip = skip.saturating_sub(1),
-                b"w:p" => text.push(' '),
-                b"w:fldSimple" => {
+                "w:t" => in_t = false,
+                "w:instrText" => in_instr = false,
+                "w:del" | "mc:Fallback" => skip = skip.saturating_sub(1),
+                "w:p" => text.push(' '),
+                "w:fldSimple" => {
                     fields.pop();
                 }
                 _ => {}
@@ -1102,7 +1102,7 @@ pub fn to_apa(paras: &[Para]) -> apa7::Document {
 /// The footnotes and endnotes of a Word paper by (endnote, id): each note's text, without its number, and its italic stretches.
 pub fn read_notes(bytes: &[u8]) -> Result<HashMap<(bool, String), (String, Vec<(usize, usize)>)>> {
     let mut out = HashMap::new();
-    for (endnote, part, tag) in [(false, "word/footnotes.xml", b"w:footnote".as_slice()), (true, "word/endnotes.xml", b"w:endnote".as_slice())] {
+    for (endnote, part, tag) in [(false, "word/footnotes.xml", "w:footnote"), (true, "word/endnotes.xml", "w:endnote")] {
         let Some(xml) = zip_part(bytes, part)? else { continue };
         let mut r = Reader::from_str(&xml);
         let mut cur: Option<String> = None;
@@ -1118,14 +1118,14 @@ pub fn read_notes(bytes: &[u8]) -> Result<HashMap<(bool, String), (String, Vec<(
                     text.clear();
                     spans.clear();
                 }
-                Ok(Event::Start(e)) if e.name().as_ref() == b"w:r" => italic = false,
-                Ok(Event::Empty(e)) if e.name().as_ref() == b"w:i" => italic = attr(&e, "w:val").is_none_or(|v| v != "0" && v != "false"),
-                Ok(Event::Start(e)) if e.name().as_ref() == b"w:t" => in_t = true,
-                Ok(Event::End(e)) if e.name().as_ref() == b"w:t" => in_t = false,
-                Ok(Event::End(e)) if e.name().as_ref() == b"w:p" && cur.is_some() && !text.is_empty() => text.push(' '),
-                Ok(Event::Empty(e)) if e.name().as_ref() == b"w:tab" && cur.is_some() => text.push(' '),
+                Ok(Event::Start(e)) if e.name().as_ref() == "w:r" => italic = false,
+                Ok(Event::Empty(e)) if e.name().as_ref() == "w:i" => italic = attr(&e, "w:val").is_none_or(|v| v != "0" && v != "false"),
+                Ok(Event::Start(e)) if e.name().as_ref() == "w:t" => in_t = true,
+                Ok(Event::End(e)) if e.name().as_ref() == "w:t" => in_t = false,
+                Ok(Event::End(e)) if e.name().as_ref() == "w:p" && cur.is_some() && !text.is_empty() => text.push(' '),
+                Ok(Event::Empty(e)) if e.name().as_ref() == "w:tab" && cur.is_some() => text.push(' '),
                 Ok(Event::Text(t)) if in_t && cur.is_some() => {
-                    let s = t.unescape().map(|c| c.into_owned()).unwrap_or_default();
+                    let s = xml::text(&t);
                     let at = text.chars().count();
                     let n = s.chars().count();
                     if italic && n > 0 {

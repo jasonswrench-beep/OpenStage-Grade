@@ -7,7 +7,7 @@
 //! keeps is removed when the course is locked, its passphrase changed, a student removed or the course purged, as it holds the data
 //! those steps are meant to clear.
 
-use crate::project::{err, free_name, wipe, Project, Result, DB_NAME, ORIGINALS};
+use crate::project::{err, free_name, open_db, wipe, Project, Result, DB_NAME, ORIGINALS};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -35,7 +35,7 @@ pub struct BackupMade {
 /// A whole copy of an open database, with its write-ahead log taken in, read back and checked.
 fn copy_db(conn: &Connection, to: &Path) -> Result<()> {
     conn.execute("VACUUM INTO ?1", params![to.to_string_lossy()]).map_err(err)?;
-    let copy = Connection::open(to).map_err(err)?;
+    let copy = open_db(to)?;
     let ok: String = copy.query_row("PRAGMA integrity_check", [], |r| r.get(0)).map_err(err)?;
     let version = |c: &Connection| c.pragma_query_value(None, "user_version", |r| r.get::<_, i32>(0)).map_err(err);
     if ok != "ok" || version(&copy)? != version(conn)? {
@@ -131,7 +131,7 @@ impl Project {
             let db = part.join(DB_NAME);
             copy_db(&self.conn, &db)?;
             {
-                let copy = Connection::open(&db).map_err(err)?;
+                let copy = open_db(&db)?;
                 let day = stamp.split(' ').next().unwrap_or(stamp);
                 copy.execute("UPDATE meta SET value = ?1 WHERE key = 'course_name'", params![format!("{name} (backup {day})")]).map_err(err)?;
             }

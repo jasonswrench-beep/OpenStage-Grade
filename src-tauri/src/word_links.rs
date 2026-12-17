@@ -67,18 +67,18 @@ fn clean_list(body: &[u8]) -> Result<Vec<u8>> {
     let mut out = String::from(r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">"#);
     loop {
         match r.read_event().map_err(|_| REFUSED.to_string())? {
-            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == b"Relationship" => {
+            Event::Start(e) | Event::Empty(e) if e.local_name().as_ref() == "Relationship" => {
                 let (mut id, mut kind, mut target, mut mode) = (None, None, None, None);
                 for a in e.attributes().with_checks(false) {
                     let a = a.map_err(|_| REFUSED.to_string())?;
                     let slot = match a.key.as_ref() {
-                        b"Id" => &mut id,
-                        b"Type" => &mut kind,
-                        b"Target" => &mut target,
-                        b"TargetMode" => &mut mode,
+                        "Id" => &mut id,
+                        "Type" => &mut kind,
+                        "Target" => &mut target,
+                        "TargetMode" => &mut mode,
                         _ => continue,
                     };
-                    if slot.replace(a.unescape_value().map_err(|_| REFUSED.to_string())?.into_owned()).is_some() {
+                    if slot.replace(crate::xml::value(&a).ok_or_else(|| REFUSED.to_string())?).is_some() {
                         return Err(REFUSED.into());
                     }
                 }
