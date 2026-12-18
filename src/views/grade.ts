@@ -5,7 +5,7 @@
 
 import { convertFileSrc } from "@tauri-apps/api/core";
 import { api, STYLE_PARTS, STYLES, type Para, type Assignment, type Comment, type Criterion, type Finding, type GradeSheet, type Level, type Mark, type CatalogSubject, type Rubric, type Student, type Subrow, type Suggested, type View, type WorkFile } from "../api.ts";
-import { fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, timestampsIn } from "../logic.ts";
+import { altKey, fitOf, codeBeforeCaret, formatClock, formatFixed, formatMilli, matches, parseMilli, timestampsIn } from "../logic.ts";
 import { COVER, NameFinder } from "../names.ts";
 import { dressed, plainText } from "../rich.ts";
 import { forgetCovers, formatButtons, richBox, richNodes, type RichBox } from "../richbox.ts";
@@ -1220,7 +1220,7 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
   const patternsBody = h("div", {},
     h("p", { class: "notice" }, h("strong", {}, "This is not an AI detector. "),
       "It points out writing patterns commonly associated with AI writing and AI editing. A pattern can suggest possible AI use; it never shows that a student used AI, and students write this way on their own too. Do not use it as evidence of academic dishonesty."),
-    h("p", { class: "hint" }, "Each passage comes with writing advice you can put on the paper as a comment. There is no score. Choose a passage to see it. To switch patterns off or add your own, go to the Comments page."),
+    h("p", { class: "hint" }, "Each passage comes with writing advice you can put on the paper as a comment. There is no score. Choose a passage to see it. To switch patterns off or add your own, go to the Comment library page."),
     h("button", { type: "button", class: "small", onclick: () => runPatterns(true) }, "Read again"),
     patternsOut,
   );
@@ -1367,9 +1367,9 @@ export async function gradeView(main: HTMLElement, assignmentId: number, student
       const opening = openTool !== "rubric";
       if (opening) setTool("rubric", false);
       focusRow(opening ? 0 : e.key === "ArrowDown" ? 1 : -1);
-    } else if (e.altKey && !e.ctrlKey && /^[tkjl]$/i.test(e.key) && player) {
+    } else if (e.altKey && !e.ctrlKey && /^[tkjl]$/.test(altKey(e)) && player) {
       e.preventDefault();
-      const k = e.key.toLowerCase();
+      const k = altKey(e);
       if (k === "t") stampComment();
       else if (k === "k") void (player.paused ? player.play().catch(() => undefined) : player.pause());
       else player.currentTime = Math.max(0, player.currentTime + (k === "j" ? -5 : 5));

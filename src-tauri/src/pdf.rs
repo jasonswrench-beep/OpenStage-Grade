@@ -1636,8 +1636,16 @@ fn role_name(r: StructRole) -> &'static str {
     }
 }
 
-/// Today's date as YYYY-MM-DD, from the system clock (local offset is not known without a time library; the date is UTC).
+/// Today's date as YYYY-MM-DD on this computer's own clock and time zone, so a form made in the evening carries that evening's date.
+/// SQLite reads the local time from the system, as the Quick grade folder name does; UTC is the fallback if that ever fails.
 pub fn today() -> String {
+    rusqlite::Connection::open_in_memory()
+        .and_then(|c| c.query_row("SELECT date('now', 'localtime')", [], |r| r.get::<_, String>(0)))
+        .unwrap_or_else(|_| utc_today())
+}
+
+/// Today's date in UTC, from the system clock.
+fn utc_today() -> String {
     let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
     let days = secs.div_euclid(86_400);
     // Civil from days (Howard Hinnant's algorithm).
@@ -1701,9 +1709,10 @@ mod tests {
 
     #[test]
     fn date_format() {
-        let d = today();
-        assert_eq!(d.len(), 10);
-        assert!(d.starts_with("20"));
+        for d in [today(), utc_today()] {
+            assert_eq!(d.len(), 10);
+            assert!(d.starts_with("20"));
+        }
     }
 
     #[test]

@@ -7,12 +7,15 @@ import { dialog, errorText, fail, field, h, pickFolder, status, empty } from "..
 import { pickPapers, skippedList } from "./papers.ts";
 import { leftBehindNote } from "./settings.ts";
 
+/** The warning shown when a course folder sits in a folder a cloud service copies. */
+async function syncWarningDialog(message: string): Promise<void> {
+  await dialog("This course folder is synced to the cloud", h("p", {}, message), [{ label: "I understand", primary: true, run: () => undefined }]);
+}
+
 export async function opened(info: CourseInfo): Promise<void> {
   app.course = info;
   prefs.addRecent(info.dir);
-  if (info.syncWarning) {
-    await dialog("This course folder is synced to the cloud", h("p", {}, info.syncWarning.message), [{ label: "I understand", primary: true, run: () => undefined }]);
-  }
+  if (info.syncWarning) await syncWarningDialog(info.syncWarning.message);
   if (info.leftBehind.length) {
     await dialog("Some readable files are still in this locked course", leftBehindNote(info.leftBehind), [{ label: "I understand", primary: true, run: () => undefined }]);
   }
@@ -129,6 +132,7 @@ async function quickGrade(): Promise<void> {
     const r = await api.quickGrade(paths);
     app.course = r.course;
     prefs.addRecent(r.course.dir);
+    if (r.course.syncWarning) await syncWarningDialog(r.course.syncWarning.message);
     status(`Ready: ${r.papers} paper(s) for ${r.students} student(s). Next, choose or build a rubric.`);
     if (r.skipped.length) await dialog("Some files were left out", h("div", {}, skippedList(r.skipped)), [{ label: "OK", primary: true, run: () => undefined }]);
     await go({ view: "assignment", id: r.assignmentId });

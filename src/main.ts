@@ -3,8 +3,9 @@
 
 import "./style.css";
 import { api } from "./api.ts";
+import { altKey } from "./logic.ts";
 import { app, applyPrefs, go, setRenderer, type Route } from "./state.ts";
-import { fail, h, icon, status } from "./ui.ts";
+import { fail, flushSaves, h, icon, status } from "./ui.ts";
 import { homeView } from "./views/home.ts";
 import { assignmentsView, assignmentView } from "./views/assignments.ts";
 import { rosterView } from "./views/roster.ts";
@@ -41,7 +42,7 @@ function header(): HTMLElement {
     h(
       "div",
       { class: "header-actions" },
-      app.course ? h("button", { type: "button", onclick: async () => { await api.courseClose(); app.course = null; go({ view: "home" }); } }, "Close course") : null,
+      app.course ? h("button", { type: "button", onclick: async () => { await flushSaves(); await api.courseClose(); app.course = null; go({ view: "home" }); } }, "Close course") : null,
       h("button", { type: "button", class: settingsActive ? "tab active" : "tab", "aria-current": settingsActive ? "page" : null, onclick: () => go({ view: "settings" }) }, "Settings and privacy"),
     ),
   );
@@ -93,7 +94,8 @@ async function start(): Promise<void> {
   setRenderer(render);
   document.addEventListener("keydown", (e) => {
     if (e.altKey && !e.ctrlKey && app.course) {
-      const s = sections.find((x) => x.key === e.key);
+      const k = altKey(e);
+      const s = sections.find((x) => x.key === k);
       if (s) {
         e.preventDefault();
         go(s.route);

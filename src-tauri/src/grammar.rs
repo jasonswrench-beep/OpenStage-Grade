@@ -136,7 +136,11 @@ fn own_checks<'a>(doc: &Document, checks: &'a [Check]) -> Vec<(usize, usize, &'a
                         // The next word, past any adverb ("This, however, is..."), is a verb: nothing names what "This" stands for.
                         let next = words.iter().enumerate().skip(n).find(|(_, t)| !matches!(&t.kind, TokenKind::Word(Some(m)) if format!("{:?}", m.pos_tag) == "Some(ADV)"));
                         if let Some((k, TokenKind::Word(Some(m)))) = next.map(|(k, t)| (k, &t.kind)) {
-                            if matches!(format!("{:?}", m.pos_tag).as_str(), "Some(VERB)" | "Some(AUX)") {
+                            // "This annotated bibliography", "This growing problem": a participle before a noun describes the noun,
+                            // and the noun says what "This" is.
+                            let describes = (texts[k].ends_with("ed") || texts[k].ends_with("ing"))
+                                && words.get(k + 1).is_some_and(|t| matches!(&t.kind, TokenKind::Word(Some(m)) if matches!(format!("{:?}", m.pos_tag).as_str(), "Some(NOUN)" | "Some(PROPN)")));
+                            if matches!(format!("{:?}", m.pos_tag).as_str(), "Some(VERB)" | "Some(AUX)") && !describes {
                                 hits.push((0, k));
                             }
                         }
@@ -243,6 +247,21 @@ fn fix_for(cs: &[char], start: usize, end: usize, s: &Suggestion) -> Option<Fix>
 }
 
 /// Checks a paper. `serial_comma` is for styles that call for one (all the built-in manuals do).
+/// A paragraph that is a source on its own, as in an annotated bibliography, where sources stand among the student's annotations with no
+/// reference-list heading above them: names, a date in parentheses, and a link or page numbers. Its words are the source's, not the
+/// student's.
+fn is_source_entry(text: &str) -> bool {
+    crate::checks::starts_source(text) && crate::checks::has_signal(text) && text.split_whitespace().count() <= 80
+}
+
+/// Where links and DOIs stand in a paragraph, in characters: "https://doi.org/10.5555/jchs.2023.0182" is not words to spell.
+fn links(text: &str) -> Vec<(usize, usize)> {
+    static LINK: OnceLock<regex::Regex> = OnceLock::new();
+    let re = LINK.get_or_init(|| regex::Regex::new(r"(?i)(?:https?://|www\.|\bdoi:\s?)\S+|\b10\.\d{4,9}/\S+").expect("a fixed pattern"));
+    let chars = |b: usize| text[..b].chars().count();
+    re.find_iter(text).map(|m| (chars(m.start()), chars(m.end()))).collect()
+}
+
 /// `checks` are the course's own checks and the built-in ones; those switched off are skipped.
 pub fn check(paras: &[Para], serial_comma: bool, checks: &[Check]) -> Vec<Suggested> {
     // Made afresh each time: the engine remembers passages it has seen, and a student's words should not stay in memory.
@@ -259,9 +278,10 @@ pub fn check(paras: &[Para], serial_comma: bool, checks: &[Check]) -> Vec<Sugges
             break;
         }
         let cs: Vec<char> = p.text.chars().collect();
-        if p.text.trim().is_empty() {
+        if p.text.trim().is_empty() || is_source_entry(&p.text) {
             continue;
         }
+        let links = links(&p.text);
         // Headings and title-page lines are not sentences; only their spelling is checked.
         let sentence = p.heading_level.is_none() && (p.text.trim_end().ends_with(['.', '?', '!', '”', '"', ')', ':']) || p.text.split_whitespace().count() > 12);
         let quotes = quoted(&cs);
@@ -274,7 +294,11 @@ pub fn check(paras: &[Para], serial_comma: bool, checks: &[Check]) -> Vec<Sugges
             }
             for l in lints {
                 let (start, end) = (l.span.start, l.span.end);
-                if start >= end || end > cs.len() || quotes.iter().any(|q| start < q.1 && q.0 < end && rule != LONG_SENTENCE) {
+                if start >= end
+                    || end > cs.len()
+                    || quotes.iter().any(|q| start < q.1 && q.0 < end && rule != LONG_SENTENCE)
+                    || links.iter().any(|q| start < q.1 && q.0 < end && rule != LONG_SENTENCE)
+                {
                     continue;
                 }
                 let quote: String = cs[start..end].iter().collect();
@@ -382,6 +406,7 @@ mod tests {
         let b = built_in();
         assert_eq!(own("This shows that sleep matters. This study shows more.", &b), ["This shows"]);
         assert_eq!(own("This, however, is wrong. This change matters.", &b), ["This, however, is"]);
+        assert_eq!(own("This annotated bibliography looks at sleep. This growing problem matters.", &b), Vec::<String>::new());
         assert_eq!(own("It is clear that students sleep less.", &b), ["It"]);
         assert_eq!(own("The authors changed it. Later they kept them (Lee, 2020).", &b), ["it", "them"]);
         assert_eq!(own("Readers will notice this.", &b), ["this"]);
@@ -452,6 +477,24 @@ mod tests {
         let text = "The “café” survey — as planned — was an university project.";
         let got = run(text);
         assert_eq!(fixed(text, &got[0]), "The “café” survey — as planned — was a university project.");
+    }
+
+    #[test]
+    fn sources_and_links_in_an_annotated_bibliography_are_left_alone() {
+        // A source with no reference-list heading above it, then the student's annotation, which is still read.
+        let paras: Vec<Para> = [
+            "Alvarez, R., & Kim, J. (2023). Late-night scrolling and sleep quality in first-year students. Journal of Campus Health Studies, 18(2), 45\u{2013}61. https://doi.org/10.5555/jchs.2023.0182",
+            "The authors surveyed students about there phones and sleep.",
+        ]
+        .iter()
+        .map(|t| Para { text: (*t).into(), ..Default::default() })
+        .collect();
+        let got = check(&paras, true, &[]);
+        assert!(got.iter().all(|s| s.paragraph == 1), "{got:?}");
+        assert!(got.iter().any(|s| s.quote == "there"), "{got:?}");
+        // A link inside a sentence of the student's own is not spelled either.
+        assert!(run("The study is at https://doi.org/10.5555/jchs.2023.0182 and it was clear.").iter().all(|s| !s.quote.contains("jchs") && s.quote != "doi"));
+        assert_eq!(links("See doi:10.1/x and www.ex.org."), [(4, 14), (19, 30)]);
     }
 
     #[test]

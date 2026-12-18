@@ -5,6 +5,7 @@
 import { api, type RubricMapping, type SheetInfo } from "../api.ts";
 import { go } from "../state.ts";
 import { dialog, field, h, pickFiles, status } from "../ui.ts";
+import { fileStem } from "../logic.ts";
 
 const PARTS: [keyof RubricMapping, string, boolean][] = [
   ["criterion", "Criterion", true],
@@ -20,7 +21,7 @@ export async function importWorkbook(): Promise<void> {
   if (!path) return;
   const sheets: SheetInfo[] = await api.workbookSheets(path);
   if (!sheets.length) return status("That workbook has no sheets.", "error");
-  const base = path.split(/[\/]/).pop()!.replace(/\.xlsx$/i, "");
+  const base = fileStem(path, /\.xlsx$/i);
 
   const sheetSelect = (label: string, kind: string) =>
     h("select", { "aria-label": label },

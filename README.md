@@ -71,7 +71,7 @@ From Phase 2, already in:
   file kept automatically before a new version updates it.
 - Dual scoring: a strict and a liberal read of every row, side by side, each totalled. The gradebook gets the read chosen for the
   assignment, or per student, or a final score typed by hand.
-- Feedback paragraph: "what worked" and "what was lacking", built from the chosen levels and added to Additional comments for editing.
+- Feedback paragraph: "what worked" and "what was lacking", built from the chosen levels and added to the Note to the student for editing.
 - Grading workbook import: a rubric from one sheet (one row per level, columns mapped on import) and canned comments from another.
 - Course lock (encryption at rest): a passphrase seals each piece of student data in the project file and each student file with
   AES-256-GCM, under a course key that Argon2id derives the passphrase key for. A forgotten passphrase cannot be recovered. Exports are
@@ -87,7 +87,7 @@ From Phase 3, already in:
   column; rows that match no one, more than one student, or a student another row also matches are settled in a review before
   anything is saved. Rows OpenAssess left unsettled are skipped unless chosen.
 - Audio and video work: MP3, M4A, WAV, Ogg, FLAC, MP4 and WebM play in the grading screen (other codecs inside .mov or .mp4 may
-  not). Alt+T pauses and starts a line such as "[02:15] " in Additional comments, for typed text or a library comment by code; a
+  not). Alt+T pauses and starts a line such as "[02:15] " in the Note to the student, for typed text or a library comment by code; a
   list of the timed comments jumps the player to each one. Alt+K plays or pauses, Alt+J and Alt+L go back and forward 5 seconds.
   In a locked course the file is unsealed into memory only and played through the app's own address, never written out.
 

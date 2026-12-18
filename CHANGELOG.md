@@ -1,5 +1,21 @@
 # Changes
 
+## Unreleased
+
+- The feedback paragraph no longer doubles its stops when a level's description ends in one ("format.;" and "way.." are gone).
+- PDF grading forms carry the date on this computer's clock, not the UTC date, so a form made in the evening is not dated tomorrow.
+- Quick grade shows the same cloud-sync warning as New course and Open course when its folder is in OneDrive, iCloud and the like.
+- Close course waits for anything still being saved.
+- The grammar check leaves sources in an annotated bibliography alone (they have no References heading above them), never spells
+  links and DOIs, and no longer takes "This annotated bibliography" for a vague "This".
+- The student lists when papers are added or moved follow the roster's order (last names), not first names.
+- Importing a grading workbook on Windows names the rubric after the file, not after the whole path.
+- Alt shortcuts (Alt+1 to 4, Alt+T, K, J, L) read the key itself, so Option works for them on a Mac.
+- The Writing patterns hint names the Comment library page as the tab does.
+- The style check's finding for an italic comma after a journal title no longer suggests comment APA-135, which is about title case
+  and italics in general. The finding still shows, with no comment, until one fits.
+- README: "Note to the student" in place of "Additional comments"; the profiles README says where the profiles folder is.
+
 ## 0.3.0
 
 - Hide names, on the grading page: a code in place of each student's name, and names covered where they are found on the papers,

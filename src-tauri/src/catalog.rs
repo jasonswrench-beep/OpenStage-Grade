@@ -189,5 +189,7 @@ mod tests {
         }
         assert_eq!(palette_map().get("apa-missing-ref").map(String::as_str), Some("APA-115"));
         assert_eq!(palette_map().get("apa-uncited-ref").map(String::as_str), Some("APA-116"));
+        // APA-135 is about title case and italics in general, not the italic comma, so that finding suggests no comment (2026-12-17).
+        assert_eq!(palette_map().get("apa-journal-comma"), None);
     }
 }

@@ -198,3 +198,17 @@ export function backupDay(stamp: string): string {
   const d = new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5]);
   return `${d.toLocaleDateString("en-US", { dateStyle: "long" })} at ${d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" })}`;
 }
+
+/** A file's name without its folder or extension, for a path written with either slash: "C:\Rubrics\Essay.xlsx" gives "Essay". */
+export function fileStem(path: string, extension: RegExp): string {
+  return (path.split(/[\\/]/).pop() ?? "").replace(extension, "");
+}
+
+/**
+ * The key pressed with Alt (Option on a Mac), read from the key's place on the keyboard rather than the character it types: Option+1
+ * types "¡" and Option+T "†" on a Mac, so e.key alone never matches there. Gives "1" to "9" and "a" to "z", or the key itself.
+ */
+export function altKey(e: { key: string; code: string }): string {
+  const m = /^(?:Digit|Numpad)(\d)$|^Key([A-Z])$/.exec(e.code);
+  return m ? (m[1] ?? m[2].toLowerCase()) : e.key.toLowerCase();
+}

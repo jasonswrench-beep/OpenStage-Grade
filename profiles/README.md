@@ -1,7 +1,8 @@
 # Grade export profiles
 
 Each JSON file here shapes the grade CSV for one learning management system. The app ships these four; an instructor can add more by
-putting a profile file in the app's own profiles folder (Settings shows where). No profile connects to anything: the app writes a file and
+putting a profile file in a folder named `profiles` in the app's settings folder: `%APPDATA%\org.openstage.grade\profiles` on Windows,
+`~/Library/Application Support/org.openstage.grade/profiles` on a Mac. No profile connects to anything: the app writes a file and
 the instructor uploads it by hand.
 
 Fields:

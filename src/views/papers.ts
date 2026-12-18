@@ -36,7 +36,8 @@ export async function addMatchedPapers(a: Assignment, rows: OverviewRow[], paths
 }
 
 async function assignUnmatched(a: Assignment, rows: OverviewRow[], matched: WorkFile[], unmatched: Incoming[], names: string[], skipped: string[]): Promise<void> {
-  const sorted = [...rows].sort((x, y) => x.name.localeCompare(y.name));
+  // The rows come in the roster's order (by last name, or by code when names are hidden), as the Roster page lists them.
+  const sorted = rows;
   const hint = h("p", { class: "hint", id: "new-student-hint", hidden: true }, "New students are added to the roster. The name comes from the file, so check it. Type it as Last, First to sort it by last name. Two papers with the same new name go to one student.");
   const picks = unmatched.map((inc, i) => {
     const sel = h("select", { "aria-label": `Student who wrote ${inc.label}` },
@@ -115,7 +116,7 @@ async function assignUnmatched(a: Assignment, rows: OverviewRow[], matched: Work
 
 /** Moves one paper to another student, chosen from a list. */
 export async function movePaper(file: WorkFile, label: string, rows: OverviewRow[]): Promise<boolean> {
-  const sel = h("select", {}, [...rows].sort((x, y) => x.name.localeCompare(y.name)).filter((r) => r.studentId !== file.studentId).map((r) => h("option", { value: String(r.studentId) }, r.name)));
+  const sel = h("select", {}, rows.filter((r) => r.studentId !== file.studentId).map((r) => h("option", { value: String(r.studentId) }, r.name)));
   let moved = false;
   await dialog(
     "Move this paper to another student",

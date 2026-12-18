@@ -216,6 +216,24 @@ fn configure(conn: &Connection) -> Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA secure_delete = ON;").map_err(err)
 }
 
+/// One row of "What was lacking": its title, and the level's description without its own closing stop, so the list does not read
+/// "…format.;" or "…the way..".
+fn lacking_item(title: &str, description: &str) -> String {
+    let d = description.trim().trim_end_matches(['.', ';', ',']).trim_end();
+    if d.is_empty() {
+        title.to_string()
+    } else {
+        format!("{title}: {d}")
+    }
+}
+
+/// "What worked: a; b." A list that already ends in "?" or "!" gets no stop after it.
+fn feedback_line(head: &str, items: &[String]) -> String {
+    let body = items.join("; ");
+    let stop = if body.ends_with(['.', '?', '!']) { "" } else { "." };
+    format!("{head}: {body}{stop}")
+}
+
 impl Project {
     /// Makes a new course folder (or uses an empty one) and its database.
     pub fn create(dir: &Path, course_name: &str) -> Result<Project> {
@@ -1938,19 +1956,16 @@ impl Project {
                 if max > 0 && score as i128 * 5 >= max as i128 * 4 {
                     worked.push(title);
                 } else {
-                    match level.filter(|l| !l.description.trim().is_empty()) {
-                        Some(l) => lacked.push(format!("{title}: {}", l.description.trim())),
-                        None => lacked.push(title),
-                    }
+                    lacked.push(lacking_item(&title, level.map_or("", |l| l.description.as_str())));
                 }
             }
         }
         let mut out = Vec::new();
         if !worked.is_empty() {
-            out.push(format!("What worked: {}.", worked.join("; ")));
+            out.push(feedback_line("What worked", &worked));
         }
         if !lacked.is_empty() {
-            out.push(format!("What was lacking: {}.", lacked.join("; ")));
+            out.push(feedback_line("What was lacking", &lacked));
         }
         Ok(out.join("\n"))
     }
@@ -3068,6 +3083,22 @@ mod tests {
             p.feedback_paragraph(a.id, s).unwrap(),
             "What worked: Introduction (Thesis).\nWhat was lacking: Introduction (Attention): Weak work; Delivery: Fair work."
         );
+    }
+
+    #[test]
+    fn feedback_lines_do_not_double_their_stops() {
+        let lacked = vec![
+            lacking_item("Organization", "Ideas are not in order or format."),
+            lacking_item("Style", "Errors get in the way. "),
+            lacking_item("Sources", ""),
+            lacking_item("Voice", "Is the voice the writer's own?"),
+        ];
+        assert_eq!(
+            feedback_line("What was lacking", &lacked),
+            "What was lacking: Organization: Ideas are not in order or format; Style: Errors get in the way; Sources; Voice: Is the voice the writer's own?"
+        );
+        assert_eq!(feedback_line("What worked", &["Thesis".into()]), "What worked: Thesis.");
+        assert_eq!(feedback_line("What was lacking", &[lacking_item("Style", "Errors get in the way...")]), "What was lacking: Style: Errors get in the way.");
     }
 
     /// Fails if any file under `dir`, or any file name, holds one of `needles`.

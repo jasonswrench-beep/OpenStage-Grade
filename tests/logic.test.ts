@@ -2,7 +2,7 @@
 // Run with `npm test` (Node 22.6 or later runs TypeScript directly).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { typedName, parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves, backupStamp, backupDay } from "../src/logic.ts";
+import { typedName, parseMilli, formatMilli, formatFixed, codeBeforeCaret, splice, letterFor, evenLevels, matches, gradingStatus, scaleMilli, formatClock, timestampsIn, rowOf, fitOf, namesIn, queued, flushSaves, backupStamp, backupDay, fileStem, altKey } from "../src/logic.ts";
 import { align, letters } from "../src/match.ts";
 import { drawnLetters } from "../src/glyphs.ts";
 import { NameFinder, opening } from "../src/names.ts";
@@ -282,4 +282,18 @@ test("a typed name is split only at one comma", () => {
   assert.deepEqual(typedName("Ada  Lovelace"), { name: "Ada Lovelace", firstName: "", lastName: "" });
   assert.deepEqual(typedName("Byron, Lovelace, Ada"), { name: "Byron, Lovelace, Ada", firstName: "", lastName: "" });
   assert.equal(typedName("  ").name, "");
+});
+
+test("fileStem takes the name from Windows and Mac paths", () => {
+  assert.equal(fileStem("C:\\Users\\me\\Rubrics\\Essay rubric.xlsx", /\.xlsx$/i), "Essay rubric");
+  assert.equal(fileStem("/Users/me/Rubrics/Essay rubric.XLSX", /\.xlsx$/i), "Essay rubric");
+  assert.equal(fileStem("Essay.xlsx", /\.xlsx$/i), "Essay");
+});
+
+test("altKey reads the key's place, so Option works on a Mac", () => {
+  assert.equal(altKey({ key: "¡", code: "Digit1" }), "1");
+  assert.equal(altKey({ key: "†", code: "KeyT" }), "t");
+  assert.equal(altKey({ key: "1", code: "Digit1" }), "1");
+  assert.equal(altKey({ key: "T", code: "KeyT" }), "t");
+  assert.equal(altKey({ key: "ArrowRight", code: "ArrowRight" }), "arrowright");
 });
